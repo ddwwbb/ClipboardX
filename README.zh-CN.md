@@ -79,7 +79,7 @@
 | :--- | :--- |
 | **Windows (x86_64)** | `clipboardx-windows-x86_64-setup.exe`（安装器） · `clipboardx-windows-x86_64-portable.zip`（便携版） |
 | **macOS (Apple Silicon)** | `clipboardx-macos-aarch64.dmg` · `clipboardx-macos-aarch64.zip` |
-| **Linux (x86_64)** | `clipboardx-linux-x86_64.AppImage` · `clipboardx-linux-x86_64.tar.gz` |
+| **Linux (arm64)** | `clipboardx-linux-aarch64.AppImage` · `clipboardx-linux-aarch64.tar.gz` |
 
 > **macOS 首次打开说明**：开源发布包采用 ad-hoc 签名（无付费 Apple 公证）。若从浏览器下载后 Gatekeeper 提示「无法打开 / 已损坏」，将 `ClipboardX.app` 拖入 `/Applications` 后在终端执行一次：
 > ```bash

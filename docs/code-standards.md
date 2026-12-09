@@ -72,4 +72,4 @@
 - 正式发版只有在同时满足以下条件后才算完成：
   1. 目标提交对应的 GitHub Actions CI 完整通过（`cancelled` 不算通过）；
   2. 打 Tag 前先 `git fetch --tags` 确认版本号唯一无冲突；
-  3. GitHub Releases 页面确认 Windows / macOS (`aarch64` & `x86_64`) / Linux 全部构建产物、`SHA256SUMS.txt` 与签名清单 `clipboardx-manifest.json` 均已上传且标记为 `Latest`。
+  3. GitHub Releases 页面确认 Windows (`x86_64`) / macOS (`aarch64`) / Linux (`aarch64`) 全部构建产物、`SHA256SUMS.txt` 与签名清单 `clipboardx-manifest.json` 均已上传且标记为 `Latest`。

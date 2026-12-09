@@ -79,7 +79,7 @@ Pre-built binaries are available on [GitHub Releases](https://github.com/GXSZone
 | :--- | :--- |
 | **Windows (x86_64)** | `clipboardx-windows-x86_64-setup.exe` (Installer) · `clipboardx-windows-x86_64-portable.zip` (Portable) |
 | **macOS (Apple Silicon)** | `clipboardx-macos-aarch64.dmg` · `clipboardx-macos-aarch64.zip` |
-| **Linux (x86_64)** | `clipboardx-linux-x86_64.AppImage` · `clipboardx-linux-x86_64.tar.gz` |
+| **Linux (arm64)** | `clipboardx-linux-aarch64.AppImage` · `clipboardx-linux-aarch64.tar.gz` |
 
 > **macOS First Launch Note**: Release builds use ad-hoc signing (not Apple notarized). If macOS Gatekeeper blocks the downloaded app, run once after dragging `ClipboardX.app` into `/Applications`:
 > ```bash

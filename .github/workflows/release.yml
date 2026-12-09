@@ -26,13 +26,12 @@ jobs:
           - os: macos-15
             target: macos-aarch64
             bin: clipboardx
-          - os: macos-15
-            target: macos-x86_64
-            rust_target: x86_64-apple-darwin
+          # Linux arm64 builds natively on the arm64 hosted runner.
+          - os: ubuntu-24.04-arm
+            target: linux-aarch64
             bin: clipboardx
-          - os: ubuntu-latest
-            target: linux-x86_64
-            bin: clipboardx
+            appimage_tool: appimagetool-aarch64.AppImage
+            appimage_arch: aarch64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -49,17 +48,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
-      - name: Install cross-compilation target
-        if: matrix.rust_target != ''
-        run: rustup target add ${{ matrix.rust_target }}
-
       - name: Build release binary
-        run: |
-          if [ -n "${{ matrix.rust_target }}" ]; then
-            cargo build --release --target ${{ matrix.rust_target }} -p cbx-app --bin clipboardx
-          else
-            cargo build --release -p cbx-app --bin clipboardx
-          fi
+        run: cargo build --release -p cbx-app --bin clipboardx
         shell: bash
 
       - name: Package Windows Portable ZIP & NSIS Setup Installer
@@ -167,12 +157,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           mkdir -p dist ClipboardX.app/Contents/MacOS ClipboardX.app/Contents/Resources ClipboardX.iconset
-          if [ -n "${{ matrix.rust_target }}" ]; then
-            BIN_PATH="target/${{ matrix.rust_target }}/release/${{ matrix.bin }}"
-          else
-            BIN_PATH="target/release/${{ matrix.bin }}"
-          fi
-          cp "$BIN_PATH" ClipboardX.app/Contents/MacOS/ClipboardX
+          cp "target/release/${{ matrix.bin }}" ClipboardX.app/Contents/MacOS/ClipboardX
           chmod +x ClipboardX.app/Contents/MacOS/ClipboardX
 
           BASE_PNG="assets/brand/app_icon_1024.png"
@@ -225,7 +210,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           mkdir -p dist AppDir/usr/bin AppDir/usr/share/icons/hicolor/scalable/apps
-          tar -C target/release -czf dist/clipboardx-linux-x86_64.tar.gz ${{ matrix.bin }}
+          tar -C target/release -czf dist/clipboardx-${{ matrix.target }}.tar.gz ${{ matrix.bin }}
           cp target/release/${{ matrix.bin }} AppDir/usr/bin/clipboardx
           chmod +x AppDir/usr/bin/clipboardx
           cp assets/brand/app_icon.svg AppDir/clipboardx.svg
@@ -245,9 +230,9 @@ jobs:
           exec "$HERE/usr/bin/clipboardx" "$@"
           EOF
           chmod +x AppDir/AppRun
-          curl -f -L -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          curl -f -L -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/${{ matrix.appimage_tool }}
           chmod +x appimagetool
-          ARCH=x86_64 ./appimagetool --appimage-extract-and-run AppDir dist/clipboardx-linux-x86_64.AppImage
+          ARCH=${{ matrix.appimage_arch }} ./appimagetool --appimage-extract-and-run AppDir dist/clipboardx-${{ matrix.target }}.AppImage
 
       - uses: actions/upload-artifact@v4
         with:
