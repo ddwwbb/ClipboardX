@@ -5,13 +5,12 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
 use cbx_model::{UpdateReleaseInfo, UpdaterError};
 use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
-use crate::http::send_get_with_fallback;
+use crate::http::send_get_streaming_with_fallback;
 use crate::macos_bundle::StagedBundle;
 use crate::manifest::{canonical_asset_signing_bytes, verify_ed25519_hex};
 
@@ -151,12 +150,8 @@ pub fn download_and_verify_release_with_progress(
     let unverified_part = unique_part_path(staging_dir, &info.version);
     let verified_archive = unique_verified_archive_path(staging_dir, &info.version);
 
-    let mut response = send_get_with_fallback(
-        Duration::from_secs(120),
-        "ClipboardX-Updater",
-        &info.download_url,
-        None,
-    )?;
+    let mut response =
+        send_get_streaming_with_fallback("ClipboardX-Updater", &info.download_url, None)?;
 
     let total_bytes = response.body().content_length();
     let mut reader = response.body_mut().as_reader();
