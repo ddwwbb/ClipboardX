@@ -86,7 +86,6 @@ impl Drop for TempDirGuard {
 
 struct ManifestVerifyPolicy<'a> {
     verifying_key_hex: Option<&'a str>,
-    require_signature: bool,
     enforce_https_asset: bool,
 }
 
@@ -302,7 +301,6 @@ impl OcrPluginManager {
             trimmed_url,
             ManifestVerifyPolicy {
                 verifying_key_hex: Some(public_key_hex),
-                require_signature: true,
                 enforce_https_asset: true,
             },
             on_progress,
@@ -324,7 +322,6 @@ impl OcrPluginManager {
             let custom_key = std::env::var("CLIPBOARDX_RAPIDOCR_PUBLIC_KEY")
                 .ok()
                 .filter(|s| !s.trim().is_empty());
-            let require_sig = custom_key.is_some();
             let manifest_agent =
                 build_http_agent(Duration::from_secs(10), Duration::from_secs(20), None, true);
             let download_agent = build_http_agent(
@@ -339,7 +336,6 @@ impl OcrPluginManager {
                 trimmed_url,
                 ManifestVerifyPolicy {
                     verifying_key_hex: custom_key.as_deref(),
-                    require_signature: require_sig,
                     enforce_https_asset: true,
                 },
                 on_progress,
@@ -475,7 +471,6 @@ impl OcrPluginManager {
             &raw,
             &target_key,
             policy.verifying_key_hex,
-            policy.require_signature,
             policy.enforce_https_asset,
         )?;
 
@@ -892,7 +887,6 @@ mod tests {
             &manifest_url,
             ManifestVerifyPolicy {
                 verifying_key_hex: Some(&pub_hex),
-                require_signature: true,
                 enforce_https_asset: false,
             },
             |_, _, _| {},
@@ -1154,5 +1148,85 @@ mod tests {
         if OsKind::from_std_env().is_windows() {
             assert!(supports_automatic_rapidocr_download());
         }
+    }
+
+    #[test]
+    fn manifest_asset_always_requires_valid_ed25519_signature_even_without_custom_key() {
+        let valid_sha = "a".repeat(64);
+        let unsigned_manifest = serde_json::json!({
+            "id": "rapidocr.onnx",
+            "version": "0.2.0",
+            "platforms": {
+                "macos-aarch64": {
+                    "url": "https://mirror.example/rapidocr.zip",
+                    "sha256": valid_sha
+                }
+            }
+        })
+        .to_string();
+
+        // Missing signature MUST be rejected whether custom verifying key is omitted or provided.
+        assert!(
+            parse_and_verify_manifest_asset(
+                unsigned_manifest.as_bytes(),
+                "macos-aarch64",
+                None,
+                true,
+            )
+            .is_err()
+        );
+
+        let signing_key = SigningKey::from_bytes(&[73u8; 32]);
+        let pub_hex = hex::encode(signing_key.verifying_key().to_bytes());
+        assert!(
+            parse_and_verify_manifest_asset(
+                unsigned_manifest.as_bytes(),
+                "macos-aarch64",
+                Some(&pub_hex),
+                true,
+            )
+            .is_err()
+        );
+
+        // Signed with custom key: MUST fail against default key (None) and pass only with matching key.
+        let msg = canonical_ocr_plugin_signing_bytes(
+            "rapidocr.onnx",
+            "0.2.0",
+            "macos-aarch64",
+            &valid_sha,
+        );
+        let sig_hex = hex::encode(signing_key.sign(&msg).to_bytes());
+        let signed_manifest = serde_json::json!({
+            "id": "rapidocr.onnx",
+            "version": "0.2.0",
+            "platforms": {
+                "macos-aarch64": {
+                    "url": "https://mirror.example/rapidocr.zip",
+                    "sha256": valid_sha,
+                    "signature_hex": sig_hex
+                }
+            }
+        })
+        .to_string();
+
+        assert!(
+            parse_and_verify_manifest_asset(
+                signed_manifest.as_bytes(),
+                "macos-aarch64",
+                None,
+                true,
+            )
+            .is_err()
+        );
+        let verified = parse_and_verify_manifest_asset(
+            signed_manifest.as_bytes(),
+            "macos-aarch64",
+            Some(&pub_hex),
+            true,
+        );
+        assert_eq!(
+            verified.ok(),
+            Some(("https://mirror.example/rapidocr.zip".to_owned(), valid_sha))
+        );
     }
 }

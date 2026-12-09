@@ -88,7 +88,6 @@ pub(crate) fn parse_and_verify_manifest_asset(
     raw: &[u8],
     target_key: &str,
     verifying_key_hex: Option<&str>,
-    require_signature: bool,
     enforce_https_asset: bool,
 ) -> Result<(String, String), OcrError> {
     let manifest_json: serde_json::Value = serde_json::from_slice(raw)
@@ -121,20 +120,21 @@ pub(crate) fn parse_and_verify_manifest_asset(
         .ok_or_else(|| OcrError::PluginInvalid("manifest missing asset sha256".to_owned()))?;
     validate_sha256_hex(sha256)?;
 
-    let sig_opt = asset
+    let signature_hex = asset
         .get("signature_hex")
         .or_else(|| asset.get("signature"))
         .and_then(serde_json::Value::as_str)
-        .filter(|s| !s.trim().is_empty());
-
-    if require_signature || sig_opt.is_some() {
-        let signature_hex = sig_opt.ok_or_else(|| {
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
             OcrError::PluginInvalid("signed OCR manifest is missing asset signature_hex".to_owned())
         })?;
-        let key_hex = verifying_key_hex.unwrap_or(DEFAULT_OCR_MANIFEST_PUBLIC_KEY_HEX);
-        let msg = canonical_ocr_plugin_signing_bytes(plugin_id, version, target_key, sha256);
-        verify_ocr_manifest_ed25519_hex(key_hex, &msg, signature_hex)?;
-    }
+    let key_hex = verifying_key_hex
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_OCR_MANIFEST_PUBLIC_KEY_HEX);
+    let msg = canonical_ocr_plugin_signing_bytes(plugin_id, version, target_key, sha256);
+    verify_ocr_manifest_ed25519_hex(key_hex, &msg, signature_hex)?;
 
     Ok((url.trim().to_owned(), sha256.trim().to_owned()))
 }
