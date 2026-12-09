@@ -107,7 +107,6 @@ pub fn detect_self_update_strategy_for_os(os: OsKind, exe_path: &Path) -> SelfUp
             let snap = std::env::var_os("SNAP");
             let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from);
             detect_linux_strategy(
-                exe_path,
                 flatpak_info_exists,
                 flatpak_id.as_deref(),
                 snap.as_deref(),
@@ -153,7 +152,6 @@ fn detect_macos_bundle_strategy(bundle_path: &Path) -> SelfUpdateStrategy {
 }
 
 fn detect_linux_strategy(
-    exe_path: &Path,
     flatpak_info_exists: bool,
     flatpak_id: Option<&OsStr>,
     snap: Option<&OsStr>,
@@ -164,33 +162,15 @@ fn detect_linux_strategy(
         return SelfUpdateStrategy::ExternalManual;
     }
 
-    if let Some(appimage_path) = appimage.filter(|p| !p.as_os_str().is_empty()) {
-        return if is_writable_appimage_target(appimage_path) {
-            SelfUpdateStrategy::LinuxAppImageSwap
-        } else {
-            SelfUpdateStrategy::ExternalManual
-        };
-    }
-
-    // Never attempt to overwrite an extracted binary inside an AppImage FUSE mount or system package prefix.
-    let raw = exe_path.to_string_lossy();
-    if raw.contains("/.mount_")
-        || exe_path.starts_with("/usr")
-        || exe_path.starts_with("/bin")
-        || exe_path.starts_with("/sbin")
-        || exe_path.starts_with("/nix/store")
+    // Signed Linux release manifests publish `.AppImage` artifacts; only a writable `$APPIMAGE`
+    // runtime can swap in place without overwriting a standalone tarball binary with an AppImage.
+    if let Some(appimage_path) = appimage.filter(|p| !p.as_os_str().is_empty())
+        && is_writable_appimage_target(appimage_path)
     {
-        return SelfUpdateStrategy::ExternalManual;
+        return SelfUpdateStrategy::LinuxAppImageSwap;
     }
 
-    let Some(parent) = exe_path.parent() else {
-        return SelfUpdateStrategy::ExternalManual;
-    };
-    if is_directory_writable(parent) {
-        SelfUpdateStrategy::AtomicBinarySwap
-    } else {
-        SelfUpdateStrategy::ExternalManual
-    }
+    SelfUpdateStrategy::ExternalManual
 }
 
 fn is_writable_appimage_target(appimage_path: &Path) -> bool {
@@ -475,8 +455,8 @@ fn open_and_lock_session_file(data_dir: &Path) -> Option<File> {
 /// - Windows: launches `.msi` installers or atomically swaps the portable executable and relaunches.
 /// - macOS: hands off to the detached `.app` bundle transaction helper.
 /// - Linux AppImage: atomically swaps `$APPIMAGE` (preserving executable permissions) and relaunches.
-/// - Linux user-writable binary: atomically swaps the current executable and relaunches.
-/// - Read-only / sandboxed (`ExternalManual`): opens the release webpage via `system` for manual download.
+/// - Linux non-AppImage (tarball, distro package, sandbox) / read-only installs (`ExternalManual`):
+///   opens the release webpage via `system` for manual download.
 struct ApplyEnv<'a> {
     data_dir: &'a Path,
     current_exe: &'a Path,
@@ -713,20 +693,17 @@ mod tests {
     }
 
     #[test]
-    fn detects_linux_sandbox_appimage_package_manager_and_writable_strategies() {
+    fn detects_linux_sandbox_appimage_and_non_appimage_strategies() {
         let root = temp_test_dir("linux-strategy");
         let appimage = root.join("ClipboardX.AppImage");
-        let exe = root.join("clipboardx-app");
         let _ = fs::write(&appimage, b"appimage");
-        let _ = fs::write(&exe, b"bin");
 
         assert_eq!(
-            detect_linux_strategy(&exe, true, None, None, Some(&appimage)),
+            detect_linux_strategy(true, None, None, Some(&appimage)),
             SelfUpdateStrategy::ExternalManual
         );
         assert_eq!(
             detect_linux_strategy(
-                &exe,
                 false,
                 Some(OsStr::new("dev.clipboardx.app")),
                 None,
@@ -736,7 +713,6 @@ mod tests {
         );
         assert_eq!(
             detect_linux_strategy(
-                &exe,
                 false,
                 None,
                 Some(OsStr::new("/snap/clipboardx/current")),
@@ -745,31 +721,18 @@ mod tests {
             SelfUpdateStrategy::ExternalManual
         );
         assert_eq!(
-            detect_linux_strategy(&exe, false, None, None, Some(&appimage)),
+            detect_linux_strategy(false, None, None, Some(&appimage)),
             SelfUpdateStrategy::LinuxAppImageSwap
         );
         let missing_appimage = root.join("missing.AppImage");
         assert_eq!(
-            detect_linux_strategy(&exe, false, None, None, Some(&missing_appimage)),
+            detect_linux_strategy(false, None, None, Some(&missing_appimage)),
             SelfUpdateStrategy::ExternalManual
         );
+        // Standalone tarball or system binary without `$APPIMAGE` must not overwrite binary with AppImage.
         assert_eq!(
-            detect_linux_strategy(
-                Path::new("/tmp/.mount_Clipbo1234/usr/bin/clipboardx-app"),
-                false,
-                None,
-                None,
-                None
-            ),
+            detect_linux_strategy(false, None, None, None),
             SelfUpdateStrategy::ExternalManual
-        );
-        assert_eq!(
-            detect_linux_strategy(Path::new("/usr/bin/clipboardx"), false, None, None, None),
-            SelfUpdateStrategy::ExternalManual
-        );
-        assert_eq!(
-            detect_linux_strategy(&exe, false, None, None, None),
-            SelfUpdateStrategy::AtomicBinarySwap
         );
 
         let _ = fs::remove_dir_all(&root);
