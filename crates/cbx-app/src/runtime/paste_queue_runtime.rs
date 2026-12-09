@@ -7,7 +7,7 @@ use cbx_model::{ClipItemId, PasteActionMode};
 use cbx_shell_fsm::{PasteQueueSnapshot, QueueAdvanceOutcome};
 
 use super::paste_executor::attach_dual_channel_staged_image;
-use super::{AppRuntime, UiEvent};
+use super::{AppRuntime, HotkeySlot, UiEvent};
 
 impl AppRuntime {
     /// Returns a lock-free point-in-time snapshot of the sequential paste queue for history chrome
@@ -32,9 +32,14 @@ impl AppRuntime {
             .unwrap_or(0);
         if total > 0 {
             let hotkey = self.snapshot_config().queue_paste_hotkey;
-            self.push_toast(
-                crate::t!("queue.enqueued_toast", total = total, hotkey = hotkey).into_owned(),
-            );
+            let hotkey = self
+                .portal_hotkey_trigger(HotkeySlot::QueueAdvance)
+                .unwrap_or_else(|| (!hotkey.trim().is_empty()).then_some(hotkey));
+            let message = match hotkey.filter(|description| !description.is_empty()) {
+                Some(hotkey) => crate::t!("queue.enqueued_toast", total = total, hotkey = hotkey),
+                None => crate::t!("queue.enqueued_toast_manual", total = total),
+            };
+            self.push_toast(message.into_owned());
             self.notify_ui(UiEvent::HistoryUpdated);
         }
         total

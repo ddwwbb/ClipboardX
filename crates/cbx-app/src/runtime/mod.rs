@@ -5,6 +5,7 @@
 mod background_workers;
 pub mod config_persister;
 pub(crate) mod external_editor;
+mod hotkeys;
 mod paste_executor;
 mod paste_queue_runtime;
 mod services;
@@ -30,10 +31,9 @@ use cbx_model::{
 };
 use cbx_ocr::OcrPluginManager;
 use cbx_platform::{
-    CaptureGate, ClipboardWatchSubscription, HotkeyCaptureSubscription,
-    HotkeyRegistrationIssueCallback, HotkeySubscription, HotkeyTriggerStateMachine, PlatformBundle,
-    SelfWriteSuppressor, TrayController, TriggerOutcome, cleanup_stale_temp_drag_pngs,
-    is_reserved_system_hotkey, parse_hotkey,
+    CaptureGate, ClipboardWatchSubscription, HotkeyCaptureSubscription, HotkeyTriggerStateMachine,
+    PlatformBundle, SelfWriteSuppressor, TrayController, TriggerOutcome,
+    cleanup_stale_temp_drag_pngs,
 };
 use cbx_platform_shared::{ShutdownFlushHook, ShutdownHookGuard};
 use cbx_shell_fsm::SequentialPasteQueue;
@@ -46,13 +46,15 @@ use crate::image_registry::{
 };
 
 use self::background_workers::{
-    ClipboardWatcherDeps, OcrWorkerDeps, WorkerOwnedHotkeySubscription, prune_paste_staging_dir,
-    spawn_background_maintenance, spawn_background_ocr_worker, spawn_periodic_update_check,
-    start_background_clipboard_watcher,
+    ClipboardWatcherDeps, OcrWorkerDeps, prune_paste_staging_dir, spawn_background_maintenance,
+    spawn_background_ocr_worker, spawn_periodic_update_check, start_background_clipboard_watcher,
 };
 use self::config_persister::{
     ConfigPersister, PENDING_TOAST_TTL, push_toast_to_slot, take_fresh_toast_from_slot,
 };
+pub use self::hotkeys::HotkeySlot;
+pub(crate) use self::hotkeys::is_win_v;
+use self::hotkeys::{PortalHotkeys, RegisteredHotkeys};
 use self::paste_executor::PasteExecutor;
 pub use self::services::RuntimeEventSink;
 use self::storage_worker::spawn_isolated_engine_actor;
@@ -81,15 +83,6 @@ pub enum UiEvent {
     ActivateExistingInstance,
     TogglePanelFromCli,
     ShutdownAndRelaunch,
-}
-
-/// Identifies one of the four configurable global shortcut bindings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HotkeySlot {
-    Toggle,
-    Compact,
-    Pause,
-    QueueAdvance,
 }
 
 /// Runtime state machine for zero-telemetry background and manual software updates.
@@ -221,12 +214,13 @@ pub struct AppRuntime {
     modal_dialog_depth: Arc<AtomicUsize>,
     pub platform: Arc<PlatformBundle>,
     pub cached_capabilities: PlatformCapabilities,
-    async_portal_hotkey_init: bool,
+    portal_hotkeys_enabled: bool,
     capture_gate: CaptureGate,
     pub suppressor: SelfWriteSuppressor,
     pub paused: Arc<AtomicBool>,
-    hotkey_sub: Mutex<Option<Box<dyn HotkeySubscription>>>,
-    last_hotkey_issue: Arc<Mutex<Option<String>>>,
+    hotkey_sub: RefCell<RegisteredHotkeys>,
+    portal_hotkeys: RefCell<Option<PortalHotkeys>>,
+    last_hotkey_issue: RefCell<Option<String>>,
     pub trigger_sm: Mutex<HotkeyTriggerStateMachine>,
     tray: Mutex<Option<Box<dyn TrayController>>>,
     pub last_foreground: Mutex<Option<ForegroundWindowToken>>,
@@ -307,7 +301,8 @@ impl AppRuntime {
         let platform = Arc::new(PlatformBundle::detect_with_suppressor(suppressor.clone()));
         platform.sync_user_app_paste_rules(&paths.data_dir, &config.app_paste_rules);
         let caps = platform.capabilities();
-        let async_portal_hotkey_init = start_background_workers && caps.portal_global_shortcuts;
+        let portal_hotkeys_enabled =
+            start_background_workers && platform.input.uses_portal_hotkeys();
 
         let (ui_tx, ui_rx) = mpsc::channel();
         let ui_wakeup: UiWakeupSlot = Arc::new(Mutex::new(None));
@@ -444,11 +439,12 @@ impl AppRuntime {
             modal_dialog_depth: Arc::new(AtomicUsize::new(0)),
             platform,
             cached_capabilities: caps,
-            async_portal_hotkey_init,
+            portal_hotkeys_enabled,
             capture_gate: gate,
             suppressor,
             paused,
-            hotkey_sub: Mutex::new(None),
+            hotkey_sub: RefCell::default(),
+            portal_hotkeys: RefCell::default(),
             trigger_sm: Mutex::new(HotkeyTriggerStateMachine::new()),
             tray: Mutex::new(None),
             last_foreground: Mutex::new(None),
@@ -471,7 +467,7 @@ impl AppRuntime {
             pending_toast: Arc::new(Mutex::new(None)),
             pending_auto_paste: Mutex::new(None),
             paste_queue,
-            last_hotkey_issue: Arc::new(Mutex::new(None)),
+            last_hotkey_issue: RefCell::default(),
         }))
     }
 
@@ -486,68 +482,6 @@ impl AppRuntime {
         self.snapshot.load_full()
     }
 
-    fn build_hotkey_issue_callback(&self) -> HotkeyRegistrationIssueCallback {
-        let sink = Arc::clone(&self.last_hotkey_issue);
-        let toast_slot = Arc::clone(&self.pending_toast);
-        let ui_tx = self.ui_tx.clone();
-        let wakeup = Arc::clone(&self.ui_wakeup);
-        Arc::new(move |issue| {
-            tracing::warn!(
-                slot = ?issue.slot,
-                shortcut = %issue.shortcut,
-                reason = %issue.reason,
-                "global hotkey registration reported issue"
-            );
-            if let Ok(mut guard) = sink.lock() {
-                *guard = Some(format!("{}: {}", issue.shortcut, issue.reason));
-            }
-            if issue.slot == Some(HotkeyEventKind::TogglePanelPressed) {
-                let msg = crate::t!(
-                    "toast.toggle_hotkey_conflict",
-                    shortcut = issue.shortcut.as_str()
-                )
-                .into_owned();
-                push_toast_to_slot(&toast_slot, &ui_tx, &wakeup, msg);
-            }
-            let _ = ui_tx.send(UiEvent::ConfigUpdated);
-            if let Ok(guard) = wakeup.lock()
-                && let Some(cb) = guard.as_ref()
-            {
-                cb();
-            }
-        })
-    }
-
-    /// Returns the most recent asynchronous global hotkey registration diagnostic (e.g. Wayland
-    /// Portal cancellation or secondary shortcut conflict), if any.
-    pub fn last_hotkey_issue(&self) -> Option<String> {
-        self.last_hotkey_issue
-            .lock()
-            .ok()
-            .and_then(|guard| guard.clone())
-    }
-
-    fn register_hotkeys_with_slot(
-        &self,
-        toggle: &str,
-        compact: &str,
-        pause: &str,
-        queue: Option<&str>,
-        required_slot: Option<HotkeyEventKind>,
-    ) -> Result<Box<dyn HotkeySubscription>, cbx_model::PlatformError> {
-        if let Ok(mut guard) = self.last_hotkey_issue.lock() {
-            *guard = None;
-        }
-        self.platform.input.register_hotkeys_with_queue(
-            toggle,
-            compact,
-            pause,
-            queue,
-            required_slot,
-            self.build_hotkey_issue_callback(),
-        )
-    }
-
     /// Initializes the OS tray icon and global hotkeys **after** GPUI has started its native
     /// application loop (`Application::run`).
     ///
@@ -556,56 +490,7 @@ impl AppRuntime {
     /// portal permission prompts never block cold-start window rendering.
     pub fn init_desktop_integrations(&self) {
         let cfg = self.snapshot_config();
-        let sub: Option<Box<dyn HotkeySubscription>> = if self.async_portal_hotkey_init {
-            if let Ok(mut guard) = self.last_hotkey_issue.lock() {
-                *guard = None;
-            }
-            let input = Arc::clone(&self.platform.input);
-            let toggle = cfg.toggle_hotkey.clone();
-            let compact = cfg.compact_hotkey.clone();
-            let pause = cfg.pause_hotkey.clone();
-            let queue = cfg.queue_paste_hotkey.clone();
-            let issue_cb = self.build_hotkey_issue_callback();
-            let ui_tx = self.ui_tx.clone();
-            let wakeup = Arc::clone(&self.ui_wakeup);
-            let proxy = WorkerOwnedHotkeySubscription::spawn(
-                move || {
-                    input.register_hotkeys_with_queue(
-                        &toggle,
-                        &compact,
-                        &pause,
-                        Some(&queue),
-                        None,
-                        issue_cb,
-                    )
-                },
-                move || {
-                    let _ = ui_tx.send(UiEvent::ConfigUpdated);
-                    trigger_ui_wakeup(&wakeup);
-                },
-            );
-            Some(Box::new(proxy))
-        } else {
-            match self.register_hotkeys_with_slot(
-                &cfg.toggle_hotkey,
-                &cfg.compact_hotkey,
-                &cfg.pause_hotkey,
-                Some(&cfg.queue_paste_hotkey),
-                None,
-            ) {
-                Ok(sub) => Some(sub),
-                Err(err) => {
-                    tracing::warn!(
-                        error = %err,
-                        "global hotkey registration partially unavailable"
-                    );
-                    None
-                }
-            }
-        };
-        if let Ok(mut guard) = self.hotkey_sub.lock() {
-            *guard = sub;
-        }
+        self.init_hotkeys(&cfg);
 
         if cfg.show_tray_icon {
             let _ = self.ensure_tray_created();
@@ -693,9 +578,8 @@ impl AppRuntime {
     pub fn shutdown_gracefully(&self) {
         self.config_persister.flush_now();
         self.engine.checkpoint_wal_truncate();
-        if let Ok(mut guard) = self.hotkey_sub.lock() {
-            *guard = None;
-        }
+        self.portal_hotkeys.borrow_mut().take();
+        *self.hotkey_sub.borrow_mut() = RegisteredHotkeys::default();
         self.destroy_tray();
     }
 
@@ -993,12 +877,8 @@ impl AppRuntime {
         &self,
         panel_actually_visible: bool,
     ) -> (Option<HotkeyEventKind>, TriggerOutcome) {
+        let ev = self.poll_registered_hotkey();
         let cfg = self.snapshot_config();
-        let ev = self
-            .hotkey_sub
-            .lock()
-            .ok()
-            .and_then(|guard| guard.as_ref().and_then(|sub| sub.poll_event()));
 
         let toggle_outcome = match ev {
             Some(HotkeyEventKind::TogglePanelPressed) => self
@@ -1025,140 +905,6 @@ impl AppRuntime {
         };
 
         (ev, toggle_outcome)
-    }
-
-    /// Returns `true` when at least one `Win+*` hotkey is currently overridden via Windows
-    /// low-level keyboard hook instead of `RegisterHotKey`.
-    pub fn is_hotkey_hook_active(&self) -> bool {
-        self.hotkey_sub
-            .lock()
-            .ok()
-            .and_then(|guard| guard.as_ref().map(|s| s.is_system_hook_active()))
-            .unwrap_or(false)
-    }
-
-    /// Dynamically validates, re-registers, and persists a modified global hotkey binding,
-    /// rolling back to the previous OS registration if the target shortcut is already claimed.
-    pub fn update_hotkey(&self, slot: HotkeySlot, new_spec: String) -> Result<(), String> {
-        parse_hotkey(&new_spec).map_err(|err| err.to_string())?;
-        if is_reserved_system_hotkey(&new_spec) {
-            return Err(format!(
-                "reserved system security shortcut '{new_spec}' cannot be overridden"
-            ));
-        }
-        let prev = self.snapshot_config();
-        let (next_toggle, next_compact, next_pause, next_queue) = match slot {
-            HotkeySlot::Toggle => (
-                new_spec,
-                prev.compact_hotkey.clone(),
-                prev.pause_hotkey.clone(),
-                prev.queue_paste_hotkey.clone(),
-            ),
-            HotkeySlot::Compact => (
-                prev.toggle_hotkey.clone(),
-                new_spec,
-                prev.pause_hotkey.clone(),
-                prev.queue_paste_hotkey.clone(),
-            ),
-            HotkeySlot::Pause => (
-                prev.toggle_hotkey.clone(),
-                prev.compact_hotkey.clone(),
-                new_spec,
-                prev.queue_paste_hotkey.clone(),
-            ),
-            HotkeySlot::QueueAdvance => (
-                prev.toggle_hotkey.clone(),
-                prev.compact_hotkey.clone(),
-                prev.pause_hotkey.clone(),
-                new_spec,
-            ),
-        };
-
-        {
-            let mut guard = self
-                .hotkey_sub
-                .lock()
-                .map_err(|_| "hotkey mutex poisoned".to_owned())?;
-            let required_event = match slot {
-                HotkeySlot::Toggle => HotkeyEventKind::TogglePanelPressed,
-                HotkeySlot::Compact => HotkeyEventKind::ToggleCompactPressed,
-                HotkeySlot::Pause => HotkeyEventKind::TogglePausePressed,
-                HotkeySlot::QueueAdvance => HotkeyEventKind::AdvancePasteQueuePressed,
-            };
-            *guard = None;
-            match self.register_hotkeys_with_slot(
-                &next_toggle,
-                &next_compact,
-                &next_pause,
-                Some(&next_queue),
-                Some(required_event),
-            ) {
-                Ok(sub) => {
-                    *guard = Some(sub);
-                }
-                Err(err) => {
-                    *guard = self
-                        .register_hotkeys_with_slot(
-                            &prev.toggle_hotkey,
-                            &prev.compact_hotkey,
-                            &prev.pause_hotkey,
-                            Some(&prev.queue_paste_hotkey),
-                            None,
-                        )
-                        .ok();
-                    return Err(err.to_string());
-                }
-            }
-        }
-
-        self.update_config(|c| {
-            c.toggle_hotkey = next_toggle;
-            c.compact_hotkey = next_compact;
-            c.pause_hotkey = next_pause;
-            c.queue_paste_hotkey = next_queue;
-        });
-        Ok(())
-    }
-
-    /// Resets all four global hotkeys back to platform defaults and re-registers them.
-    pub fn reset_default_hotkeys(&self) -> Result<(), String> {
-        let defaults = AppConfig::default_for_capabilities(&self.capabilities());
-        let prev = self.snapshot_config();
-        {
-            let mut guard = self
-                .hotkey_sub
-                .lock()
-                .map_err(|_| "hotkey mutex poisoned".to_owned())?;
-            *guard = None;
-            match self.register_hotkeys_with_slot(
-                &defaults.toggle_hotkey,
-                &defaults.compact_hotkey,
-                &defaults.pause_hotkey,
-                Some(&defaults.queue_paste_hotkey),
-                None,
-            ) {
-                Ok(sub) => *guard = Some(sub),
-                Err(err) => {
-                    *guard = self
-                        .register_hotkeys_with_slot(
-                            &prev.toggle_hotkey,
-                            &prev.compact_hotkey,
-                            &prev.pause_hotkey,
-                            Some(&prev.queue_paste_hotkey),
-                            None,
-                        )
-                        .ok();
-                    return Err(err.to_string());
-                }
-            }
-        }
-        self.update_config(|c| {
-            c.toggle_hotkey = defaults.toggle_hotkey;
-            c.compact_hotkey = defaults.compact_hotkey;
-            c.pause_hotkey = defaults.pause_hotkey;
-            c.queue_paste_hotkey = defaults.queue_paste_hotkey;
-        });
-        Ok(())
     }
 }
 

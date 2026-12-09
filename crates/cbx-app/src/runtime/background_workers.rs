@@ -1,11 +1,10 @@
-//! Background worker threads for asynchronous global hotkey portal registration,
-//! clipboard event capture, subprocess-isolated OCR, periodic zero-telemetry update checks,
+//! Background worker threads for clipboard event capture, subprocess-isolated OCR, periodic zero-telemetry update checks,
 //! and single-instance wakeup / OTP / retention / dual-channel image staging maintenance.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -16,14 +15,12 @@ use cbx_engine::{
 };
 use cbx_model::UpdateClient;
 use cbx_model::{
-    AppConfig, ClipItemId, ClipKind, ClipboardPayload, HotkeyEventKind, SingleInstanceWakeup,
-    UpdateChannel,
+    AppConfig, ClipItemId, ClipKind, ClipboardPayload, SingleInstanceWakeup, UpdateChannel,
 };
 use cbx_ocr::{ChildCommandConfigurator, resolve_active_provider_with_configurator};
 use cbx_platform::{
-    CaptureGate, ClipboardWatchSubscription, HotkeySubscription, PlatformBundle,
-    clear_stale_single_instance_wakeup, load_image_file_as_png_bytes, poll_single_instance_wakeup,
-    single_image_file_path_from_payload,
+    CaptureGate, ClipboardWatchSubscription, PlatformBundle, clear_stale_single_instance_wakeup,
+    load_image_file_as_png_bytes, poll_single_instance_wakeup, single_image_file_path_from_payload,
 };
 use cbx_shell_fsm::SequentialPasteQueue;
 use cbx_updater::GitHubUpdateClient;
@@ -35,106 +32,6 @@ const NATIVE_OCR_WORKER_TIMEOUT: Duration = Duration::from_secs(30);
 const UPDATE_CHECK_STARTUP_DELAY: Duration = Duration::from_secs(15);
 const UPDATE_CHECK_RETRY_DELAY: Duration = Duration::from_secs(180);
 const UPDATE_CHECK_PERIODIC_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
-
-enum WorkerHotkeyCommand {
-    Poll(mpsc::SyncSender<Option<HotkeyEventKind>>),
-    Shutdown,
-}
-
-/// Pure-safe [`HotkeySubscription`] proxy keeping a potentially `!Send` OS subscription handle
-/// on the background worker thread that performed blocking XDG Desktop Portal D-Bus shortcut
-/// registration, preventing cold-start UI freezes on Wayland sessions.
-pub(super) struct WorkerOwnedHotkeySubscription {
-    ready: Arc<AtomicBool>,
-    hook_active: Arc<AtomicBool>,
-    cmd_tx: Mutex<Sender<WorkerHotkeyCommand>>,
-}
-
-impl WorkerOwnedHotkeySubscription {
-    pub(super) fn spawn<F>(register_fn: F, on_ready: impl FnOnce() + Send + 'static) -> Self
-    where
-        F: FnOnce() -> Result<Box<dyn HotkeySubscription>, cbx_model::PlatformError>
-            + Send
-            + 'static,
-    {
-        let ready = Arc::new(AtomicBool::new(false));
-        let hook_active = Arc::new(AtomicBool::new(false));
-        let ready_worker = Arc::clone(&ready);
-        let hook_worker = Arc::clone(&hook_active);
-        let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerHotkeyCommand>();
-
-        let _ = thread::Builder::new()
-            .name("clipboardx-portal-hotkey-init".to_owned())
-            .spawn(move || {
-                let sub = match register_fn() {
-                    Ok(sub) => sub,
-                    Err(err) => {
-                        tracing::warn!(
-                            error = %err,
-                            "asynchronous global hotkey registration partially unavailable"
-                        );
-                        return;
-                    }
-                };
-                if matches!(cmd_rx.try_recv(), Ok(WorkerHotkeyCommand::Shutdown)) {
-                    drop(sub);
-                    return;
-                }
-                hook_worker.store(sub.is_system_hook_active(), Ordering::Release);
-                ready_worker.store(true, Ordering::Release);
-                on_ready();
-
-                while let Ok(cmd) = cmd_rx.recv() {
-                    match cmd {
-                        WorkerHotkeyCommand::Poll(reply_tx) => {
-                            let _ = reply_tx.send(sub.poll_event());
-                        }
-                        WorkerHotkeyCommand::Shutdown => break,
-                    }
-                }
-                drop(sub);
-            });
-
-        Self {
-            ready,
-            hook_active,
-            cmd_tx: Mutex::new(cmd_tx),
-        }
-    }
-}
-
-impl HotkeySubscription for WorkerOwnedHotkeySubscription {
-    fn poll_event(&self) -> Option<HotkeyEventKind> {
-        if !self.ready.load(Ordering::Acquire) {
-            return None;
-        }
-        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-        let sent = self
-            .cmd_tx
-            .lock()
-            .ok()
-            .is_some_and(|tx| tx.send(WorkerHotkeyCommand::Poll(reply_tx)).is_ok());
-        if !sent {
-            return None;
-        }
-        reply_rx
-            .recv_timeout(Duration::from_millis(20))
-            .ok()
-            .flatten()
-    }
-
-    fn is_system_hook_active(&self) -> bool {
-        self.hook_active.load(Ordering::Acquire)
-    }
-}
-
-impl Drop for WorkerOwnedHotkeySubscription {
-    fn drop(&mut self) {
-        if let Ok(tx) = self.cmd_tx.lock() {
-            let _ = tx.send(WorkerHotkeyCommand::Shutdown);
-        }
-    }
-}
 
 pub(super) struct ClipboardWatcherDeps {
     pub(super) platform: Arc<PlatformBundle>,
@@ -640,8 +537,7 @@ fn run_isolated_native_ocr(platform: &PlatformBundle, png_bytes: &[u8]) -> Optio
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
-    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
 
@@ -664,74 +560,6 @@ mod tests {
             next_periodic_update_delay(false, false),
             Duration::from_secs(6 * 60 * 60)
         );
-    }
-
-    #[test]
-    fn worker_owned_hotkey_subscription_bridges_non_send_handle_without_blocking_caller() {
-        struct NonSendStubSub {
-            _not_send: Rc<()>,
-            fired: AtomicBool,
-            dropped: Arc<AtomicBool>,
-        }
-
-        impl HotkeySubscription for NonSendStubSub {
-            fn poll_event(&self) -> Option<HotkeyEventKind> {
-                if !self.fired.swap(true, Ordering::AcqRel) {
-                    Some(HotkeyEventKind::TogglePanelPressed)
-                } else {
-                    None
-                }
-            }
-
-            fn is_system_hook_active(&self) -> bool {
-                true
-            }
-        }
-
-        impl Drop for NonSendStubSub {
-            fn drop(&mut self) {
-                self.dropped.store(true, Ordering::Release);
-            }
-        }
-
-        let (release_tx, release_rx) = mpsc::sync_channel::<()>(1);
-        let (ready_tx, ready_rx) = mpsc::sync_channel::<()>(1);
-        let dropped = Arc::new(AtomicBool::new(false));
-        let dropped_in_worker = Arc::clone(&dropped);
-
-        let proxy = WorkerOwnedHotkeySubscription::spawn(
-            move || {
-                let _ = release_rx.recv_timeout(Duration::from_secs(2));
-                Ok(Box::new(NonSendStubSub {
-                    _not_send: Rc::new(()),
-                    fired: AtomicBool::new(false),
-                    dropped: dropped_in_worker,
-                }))
-            },
-            move || {
-                let _ = ready_tx.send(());
-            },
-        );
-
-        assert_eq!(proxy.poll_event(), None);
-        assert!(!proxy.is_system_hook_active());
-
-        let _ = release_tx.send(());
-        assert!(ready_rx.recv_timeout(Duration::from_secs(2)).is_ok());
-
-        assert!(proxy.is_system_hook_active());
-        assert_eq!(
-            proxy.poll_event(),
-            Some(HotkeyEventKind::TogglePanelPressed)
-        );
-        assert_eq!(proxy.poll_event(), None);
-
-        drop(proxy);
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while !dropped.load(Ordering::Acquire) && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(5));
-        }
-        assert!(dropped.load(Ordering::Acquire));
     }
 
     #[test]

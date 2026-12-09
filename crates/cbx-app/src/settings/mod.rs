@@ -621,17 +621,7 @@ impl SettingsView {
                     );
                     return;
                 }
-                match self.runtime.update_hotkey(slot, spec) {
-                    Ok(()) => {
-                        self.hotkey_error = None;
-                    }
-                    Err(err) => {
-                        self.hotkey_error = Some(
-                            crate::t!("settings.general.hotkey_err_conflict", reason = err)
-                                .into_owned(),
-                        );
-                    }
-                }
+                self.hotkey_error = self.runtime.update_hotkey(slot, spec).err();
             }
         }
     }

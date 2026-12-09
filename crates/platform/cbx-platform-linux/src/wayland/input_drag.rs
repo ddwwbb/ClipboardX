@@ -10,9 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use cbx_model::{HotkeyEventKind, MouseTriggerButton, PlatformError, SimulatedKey};
 use cbx_platform_shared::{
-    DragBackend, HotkeyRegistrationIssue, HotkeyRegistrationIssueCallback, HotkeySubscription,
-    InputBackend, NativeDragBadgeVisual, NativeDragData, NativeDragOutcome, PasteShortcut,
-    parse_hotkey,
+    DragBackend, HotkeyRegistrationIssue, HotkeyRegistrationIssueCallback,
+    HotkeySlotSpecsWithQueue, HotkeySubscription, InputBackend, NativeDragBadgeVisual,
+    NativeDragData, NativeDragOutcome, PasteShortcut, parse_hotkey,
 };
 
 pub use crate::ffi::eis::{
@@ -106,6 +106,18 @@ fn shortcuts_conflict(lhs: &str, rhs: &str) -> bool {
     }
 }
 
+struct EmptyPortalShortcuts;
+
+impl HotkeySubscription for EmptyPortalShortcuts {
+    fn poll_event(&self) -> Option<HotkeyEventKind> {
+        None
+    }
+
+    fn portal_shortcuts(&self) -> Option<Vec<(HotkeyEventKind, String)>> {
+        Some(Vec::new())
+    }
+}
+
 impl InputBackend for LinuxWaylandInputBackend {
     fn is_hotkey_modifier_held(&self, _hotkey_spec: &str) -> bool {
         self.toggle_held.load(Ordering::Acquire)
@@ -162,6 +174,10 @@ impl InputBackend for LinuxWaylandInputBackend {
         )))
     }
 
+    fn uses_portal_hotkeys(&self) -> bool {
+        self.portal_enabled
+    }
+
     fn register_hotkeys(
         &self,
         toggle_spec: &str,
@@ -189,44 +205,39 @@ impl InputBackend for LinuxWaylandInputBackend {
         required_slot: Option<HotkeyEventKind>,
         on_issue: HotkeyRegistrationIssueCallback,
     ) -> Result<Box<dyn HotkeySubscription>, PlatformError> {
-        let queue_trimmed = queue_spec.map(str::trim).filter(|s| !s.is_empty());
-        let mut active_specs = vec![toggle_spec, compact_spec, pause_spec];
-        if let Some(q) = queue_trimmed {
-            active_specs.push(q);
-        }
-        for i in 0..active_specs.len() {
-            for j in (i + 1)..active_specs.len() {
-                if shortcuts_conflict(active_specs[i], active_specs[j]) {
-                    return Err(PlatformError::Hotkey(
-                        "duplicate shortcut assigned to multiple actions".to_owned(),
-                    ));
-                }
+        let specs = HotkeySlotSpecsWithQueue {
+            toggle: toggle_spec,
+            compact: compact_spec,
+            pause: pause_spec,
+            queue: queue_spec,
+        };
+        let mut active: Vec<&str> = Vec::with_capacity(4);
+        for (_, spec) in specs.active() {
+            if active.iter().any(|other| shortcuts_conflict(other, spec)) {
+                return Err(PlatformError::Hotkey(
+                    "duplicate shortcut assigned to multiple actions".to_owned(),
+                ));
             }
+            active.push(spec);
+        }
+        if active.is_empty() {
+            return Ok(Box::new(EmptyPortalShortcuts));
         }
 
         #[cfg(target_os = "linux")]
         if self.portal_enabled {
-            match crate::ffi::portal::try_register_portal_hotkeys_with_queue(
-                toggle_spec,
-                compact_spec,
-                pause_spec,
-                queue_trimmed,
-                required_slot,
+            return crate::ffi::portal::try_register_portal_hotkeys(
+                specs,
                 Arc::clone(&self.toggle_held),
-                Arc::clone(&on_issue),
-            ) {
-                Ok(sub) => return Ok(sub),
-                Err(PlatformError::Hotkey(err)) => return Err(PlatformError::Hotkey(err)),
-                Err(PlatformError::Unsupported(_)) => {}
-                Err(other) => return Err(other),
-            }
+                on_issue,
+            );
         }
 
         let shortcut = shortcut_for_requested_slot(
             toggle_spec,
             compact_spec,
             pause_spec,
-            queue_trimmed,
+            queue_spec,
             required_slot,
         );
         let reason = WAYLAND_HOTKEY_LIMITATION_REASON.to_owned();
@@ -336,6 +347,50 @@ mod tests {
 
         let cancelled = evaluate_portal_bound_shortcuts(&requested, &["toggle_panel"], 1);
         assert!(cancelled.is_err());
+    }
+
+    #[test]
+    fn portal_response_keeps_secondary_shortcuts_when_main_is_unbound() -> Result<(), String> {
+        let requested = [
+            (
+                PORTAL_SHORTCUT_ID_TOGGLE,
+                HotkeyEventKind::TogglePanelPressed,
+                "Alt+V",
+            ),
+            (
+                PORTAL_SHORTCUT_ID_PAUSE,
+                HotkeyEventKind::TogglePausePressed,
+                "Ctrl+Alt+P",
+            ),
+        ];
+        let issues = evaluate_portal_bound_shortcuts(&requested, &[PORTAL_SHORTCUT_ID_PAUSE], 0)?;
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].slot, Some(HotkeyEventKind::TogglePanelPressed));
+        assert!(evaluate_portal_bound_shortcuts(&requested, &[], 2).is_err());
+        assert!(
+            evaluate_portal_bound_shortcuts(&requested[1..], &[PORTAL_SHORTCUT_ID_TOGGLE], 0)
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn clearing_every_wayland_slot_succeeds_without_opening_a_portal() -> Result<(), PlatformError>
+    {
+        let input = LinuxWaylandInputBackend::without_portal();
+        let sub = input.register_hotkeys_with_queue(
+            "",
+            "",
+            " ",
+            Some(""),
+            None,
+            Arc::new(|_| {
+                panic!("clearing every slot must not require portal authorization");
+            }),
+        )?;
+        assert_eq!(sub.portal_shortcuts(), Some(Vec::new()));
+        assert_eq!(sub.poll_event(), None);
+        Ok(())
     }
 
     #[test]

@@ -190,6 +190,40 @@ mod tests {
     }
 
     #[test]
+    fn explicit_empty_hotkeys_survive_save_and_reload_while_missing_keys_use_os_defaults()
+    -> TestResult {
+        let dir = std::env::temp_dir().join(format!(
+            "cbx_cfg_empty_hotkeys_{}_{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        fs::create_dir_all(&dir)?;
+        let store = ConfigStore::new(dir.join("config.toml"));
+        let result = (|| -> TestResult {
+            fs::write(store.path(), "toggle_hotkey = ''\npause_hotkey = ''\n")?;
+            let mut cfg = store.load_or_default_for_os(OsKind::MacOs)?;
+            assert_eq!(cfg.toggle_hotkey, "");
+            assert_eq!(cfg.pause_hotkey, "");
+            assert_eq!(
+                cfg.compact_hotkey,
+                AppConfig::default_for_os(OsKind::MacOs).compact_hotkey
+            );
+            assert_eq!(cfg.queue_paste_hotkey, "Cmd+Shift+G");
+            cfg.compact_hotkey.clear();
+            cfg.queue_paste_hotkey.clear();
+            store.save(&cfg)?;
+            let reloaded = store.load_or_default_for_os(OsKind::MacOs)?;
+            assert!(reloaded.toggle_hotkey.is_empty());
+            assert!(reloaded.compact_hotkey.is_empty());
+            assert!(reloaded.pause_hotkey.is_empty());
+            assert!(reloaded.queue_paste_hotkey.is_empty());
+            Ok(())
+        })();
+        fs::remove_dir_all(dir)?;
+        result
+    }
+
+    #[test]
     fn partial_toml_config_fills_missing_fields_from_defaults() -> TestResult {
         let partial: AppConfig = toml::from_str(
             r#"

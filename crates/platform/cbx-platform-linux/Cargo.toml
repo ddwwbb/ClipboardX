@@ -14,7 +14,9 @@ cbx-platform-shared.workspace = true
 image.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+async-io = "2.6"
 crossbeam-channel.workspace = true
+futures-lite = "2.7"
 global-hotkey.workspace = true
 ksni.workspace = true
 tracing.workspace = true

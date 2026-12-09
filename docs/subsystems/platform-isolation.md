@@ -39,6 +39,13 @@
 
 ---
 
+### 全局快捷键绑定
+
+- [共享注册计划](../../crates/platform/cbx-platform-shared/src/input/mod.rs)只提交非空槽位。配置文件中的空字符串代表清除该绑定，缺失字段由[配置加载器](../../crates/cbx-engine/src/config.rs)补入平台默认值。
+- [应用注册事务](../../crates/cbx-app/src/runtime/hotkeys.rs)在切换订阅前检查冲突，确认变更目标及原本可用的保留槽位后写入配置。失败时尝试恢复此前可用的槽位，保留已恢复的绑定并报告仍无法恢复的动作。
+- Wayland 通过 [GlobalShortcuts 会话](../../crates/platform/cbx-platform-linux/src/ffi/portal.rs)绑定非空槽位。设置显示门户返回的绑定及触发说明。变更在后台等待授权，全部清除时关闭原会话即可。
+- Windows 主面板离开 Win+V 时，通过[桌面后端](../../crates/platform/cbx-platform-win/src/desktop.rs)同步移除 Explorer `DisabledHotkeys` 的 `V`，保留其他禁用项。系统接管更新失败会触发快捷键恢复。
+
 ## 2. 单点排障定位表
 
 | 故障现象 | 唯一落刀文件 |

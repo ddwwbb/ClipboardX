@@ -122,7 +122,8 @@ mod win_impl {
 
     use super::{
         GLOBAL_SHUTDOWN_SLOT, build_single_instance_mutex_name, format_binary_sid,
-        is_windows_startup_approved_bytes, update_explorer_disabled_hotkeys_value,
+        is_explorer_win_v_disabled_in_value, is_windows_startup_approved_bytes,
+        update_explorer_disabled_hotkeys_value,
     };
     use crate::ffi::win32_hwnd::{OwnedHandle, encode_utf16_nul};
 
@@ -734,6 +735,9 @@ mod win_impl {
         disable_v: bool,
     ) -> Result<(), PlatformError> {
         let existing = read_disabled_hotkeys_at(subkey)?;
+        if is_explorer_win_v_disabled_in_value(existing.as_deref()) == disable_v {
+            return Ok(());
+        }
         let updated = update_explorer_disabled_hotkeys_value(existing.as_deref(), disable_v);
         let subkey_wide = encode_utf16_nul(subkey);
         let value_wide = encode_utf16_nul(DISABLED_HOTKEYS_VALUE_NAME);
@@ -1228,6 +1232,14 @@ mod tests {
         let step3 = win_impl::read_disabled_hotkeys_at(&subkey)?;
         assert_eq!(step3.as_deref(), Some("SC"));
         assert!(!is_explorer_win_v_disabled_in_value(step3.as_deref()));
+
+        // A disabled takeover leaves an unrelated registry value untouched.
+        seed_reg_sz_value(&subkey, win_impl::DISABLED_HOTKEYS_VALUE_NAME, "sc");
+        win_impl::write_win_v_disabled_at(&subkey, false)?;
+        assert_eq!(
+            win_impl::read_disabled_hotkeys_at(&subkey)?.as_deref(),
+            Some("sc")
+        );
 
         // 4. Disabling when `"V"` is the sole letter -> deletes `DisabledHotkeys` value cleanly.
         seed_reg_sz_value(&subkey, win_impl::DISABLED_HOTKEYS_VALUE_NAME, "V");

@@ -394,9 +394,9 @@ mod imp {
 
     struct X11HotkeySubscription {
         manager: GlobalHotKeyManager,
-        toggle_id: u32,
-        compact_id: u32,
-        pause_id: u32,
+        toggle_id: Option<u32>,
+        compact_id: Option<u32>,
+        pause_id: Option<u32>,
         queue_id: Option<u32>,
         registered: Vec<HotKey>,
         guard: HotkeyDispatchGenerationGuard<'static>,
@@ -411,13 +411,13 @@ mod imp {
                 if ev.state != HotKeyState::Pressed {
                     continue;
                 }
-                if ev.id == self.toggle_id {
+                if self.toggle_id == Some(ev.id) {
                     return Some(HotkeyEventKind::TogglePanelPressed);
                 }
-                if ev.id == self.compact_id {
+                if self.compact_id == Some(ev.id) {
                     return Some(HotkeyEventKind::ToggleCompactPressed);
                 }
-                if ev.id == self.pause_id {
+                if self.pause_id == Some(ev.id) {
                     return Some(HotkeyEventKind::TogglePausePressed);
                 }
                 if self.queue_id == Some(ev.id) {

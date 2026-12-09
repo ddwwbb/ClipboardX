@@ -13,7 +13,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, FontWeight, Window, div, px};
 
 use crate::platform_bridge::ui_weight_bold;
-use crate::runtime::HotkeySlot;
+use crate::runtime::{HotkeySlot, is_win_v};
 
 use super::SettingsView;
 use super::shared::{
@@ -33,7 +33,8 @@ impl SettingsView {
         let bold = ui_weight_bold();
 
         let hotkey_state = self.cached_capabilities.global_hotkey_state();
-        let disabled = !hotkey_state.is_usable();
+        let pending = self.runtime.hotkey_registration_pending();
+        let disabled = pending || !hotkey_state.is_usable();
         let runtime_issue = self.runtime.last_hotkey_issue();
 
         let rt_reset = Rc::clone(&self.runtime);
@@ -53,80 +54,94 @@ impl SettingsView {
             )
         });
 
+        let card = |slot: HotkeySlot,
+                    id: &'static str,
+                    clear_id: &'static str,
+                    cx: &mut Context<'_, Self>| {
+            let spec = slot.spec(cfg);
+            let label = slot.label();
+            let display = match self.runtime.portal_hotkey_trigger(slot) {
+                _ if spec.trim().is_empty() => crate::t!("settings.hotkeys.unset").into_owned(),
+                Some(Some(description)) if description.is_empty() => {
+                    crate::t!("settings.hotkeys.portal_managed").into_owned()
+                }
+                Some(Some(description)) => description,
+                Some(None) if pending => crate::t!("settings.hotkeys.pending").into_owned(),
+                Some(None) => crate::t!("settings.hotkeys.unbound").into_owned(),
+                None => format_hotkey_display(spec),
+            };
+            let clear = (!spec.trim().is_empty() && !pending).then(|| {
+                div()
+                    .debug_selector(move || clear_id.to_owned())
+                    .child(sec_pill_btn(
+                        clear_id,
+                        &crate::t!("settings.hotkeys.clear"),
+                        palette.bg_control_secondary,
+                        palette.text_secondary,
+                        None,
+                        s,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.stop_hotkey_recording();
+                            this.hotkey_error =
+                                this.runtime.update_hotkey(slot, String::new()).err();
+                            cx.notify();
+                        }),
+                    ))
+                    .into_any_element()
+            });
+            hotkey_record_card(
+                id,
+                &label,
+                display,
+                slot == HotkeySlot::Toggle,
+                self.recording_hotkey == Some(slot),
+                disabled,
+                clear,
+                s,
+                palette,
+                cx.listener(move |this, _, window, cx| {
+                    this.begin_hotkey_recording(slot, window, cx);
+                }),
+            )
+        };
         let cards_grid = div()
             .w_full()
             .flex()
             .flex_col()
             .gap(px(spx(s, 8.0)))
             .child(two_col_row(
-                hotkey_record_card(
+                card(
+                    HotkeySlot::Toggle,
                     "hotkey-row-toggle",
-                    bi(cfg.locale, "唤出 / 隐藏主面板", "Toggle Main Panel"),
-                    &cfg.toggle_hotkey,
-                    true,
-                    self.recording_hotkey == Some(HotkeySlot::Toggle),
-                    disabled,
-                    s,
-                    palette,
-                    cx.listener(move |this, _, window, cx| {
-                        if !disabled {
-                            this.begin_hotkey_recording(HotkeySlot::Toggle, window, cx);
-                        }
-                    }),
+                    "hotkey-clear-toggle",
+                    cx,
                 ),
-                hotkey_record_card(
+                card(
+                    HotkeySlot::QueueAdvance,
                     "hotkey-row-queue-advance",
-                    &crate::t!("settings.hotkeys.queue_advance_card"),
-                    &cfg.queue_paste_hotkey,
-                    false,
-                    self.recording_hotkey == Some(HotkeySlot::QueueAdvance),
-                    disabled,
-                    s,
-                    palette,
-                    cx.listener(move |this, _, window, cx| {
-                        if !disabled {
-                            this.begin_hotkey_recording(HotkeySlot::QueueAdvance, window, cx);
-                        }
-                    }),
+                    "hotkey-clear-queue-advance",
+                    cx,
                 ),
                 8.0,
                 s,
             ))
             .child(two_col_row(
-                hotkey_record_card(
+                card(
+                    HotkeySlot::Compact,
                     "hotkey-row-compact",
-                    bi(cfg.locale, "切换单双栏模式", "Toggle Slim / Dual"),
-                    &cfg.compact_hotkey,
-                    false,
-                    self.recording_hotkey == Some(HotkeySlot::Compact),
-                    disabled,
-                    s,
-                    palette,
-                    cx.listener(move |this, _, window, cx| {
-                        if !disabled {
-                            this.begin_hotkey_recording(HotkeySlot::Compact, window, cx);
-                        }
-                    }),
+                    "hotkey-clear-compact",
+                    cx,
                 ),
-                hotkey_record_card(
+                card(
+                    HotkeySlot::Pause,
                     "hotkey-row-pause",
-                    bi(cfg.locale, "暂停 / 恢复监听", "Pause / Resume Watch"),
-                    &cfg.pause_hotkey,
-                    false,
-                    self.recording_hotkey == Some(HotkeySlot::Pause),
-                    disabled,
-                    s,
-                    palette,
-                    cx.listener(move |this, _, window, cx| {
-                        if !disabled {
-                            this.begin_hotkey_recording(HotkeySlot::Pause, window, cx);
-                        }
-                    }),
+                    "hotkey-clear-pause",
+                    cx,
                 ),
                 8.0,
                 s,
-            ))
-            .into_any_element();
+            ));
 
         let trig_spec = SegmentedTrackSpec {
             pill_pad_y: 3.0,
@@ -228,7 +243,7 @@ impl SettingsView {
         let supports_win_v = self.runtime.platform.supports_native_win_v_takeover();
         let win_v_active = supports_win_v
             && self.runtime.platform.is_native_win_v_takeover_enabled()
-            && cfg.toggle_hotkey.eq_ignore_ascii_case("Win+V");
+            && is_win_v(&cfg.toggle_hotkey);
         let win_v_section = supports_win_v.then(|| {
             div()
                 .w_full()
@@ -257,52 +272,7 @@ impl SettingsView {
                             return;
                         }
                         this.stop_hotkey_recording();
-                        let next_enable = !win_v_active;
-                        match this.runtime.platform.set_native_win_v_takeover(next_enable) {
-                            Ok(()) => {
-                                if next_enable {
-                                    match this
-                                        .runtime
-                                        .update_hotkey(HotkeySlot::Toggle, "Win+V".to_owned())
-                                    {
-                                        Ok(()) => {
-                                            this.hotkey_error = None;
-                                        }
-                                        Err(err) => {
-                                            this.hotkey_error = Some(
-                                                crate::t!(
-                                                    "settings.general.hotkey_err_conflict",
-                                                    reason = err
-                                                )
-                                                .into_owned(),
-                                            );
-                                        }
-                                    }
-                                } else {
-                                    this.hotkey_error = None;
-                                    if this
-                                        .runtime
-                                        .snapshot_config()
-                                        .toggle_hotkey
-                                        .eq_ignore_ascii_case("Win+V")
-                                        && let Err(err) = this
-                                            .runtime
-                                            .update_hotkey(HotkeySlot::Toggle, "Alt+V".to_owned())
-                                    {
-                                        this.hotkey_error = Some(
-                                            crate::t!(
-                                                "settings.general.hotkey_err_conflict",
-                                                reason = err
-                                            )
-                                            .into_owned(),
-                                        );
-                                    }
-                                }
-                            }
-                            Err(err) => {
-                                this.hotkey_error = Some(err.to_string());
-                            }
-                        }
+                        this.hotkey_error = this.runtime.set_win_v_takeover(!win_v_active).err();
                         cx.notify();
                     }),
                 ))
@@ -391,11 +361,27 @@ impl SettingsView {
                 palette,
             ))
             .child(cards_grid)
+            .when(cfg.toggle_hotkey.trim().is_empty(), |el| {
+                el.child(hotkey_notice_banner(
+                    &crate::t!("settings.hotkeys.panel_unset_hint"),
+                    false,
+                    s,
+                    palette,
+                ))
+            })
+            .when(pending, |el| {
+                el.child(hotkey_notice_banner(
+                    &crate::t!("settings.hotkeys.waiting_for_portal"),
+                    false,
+                    s,
+                    palette,
+                ))
+            })
             .when_some(self.hotkey_error.clone(), |el, err| {
                 el.child(hotkey_notice_banner(&err, true, s, palette))
             })
             .when_some(
-                runtime_issue.filter(|_| self.hotkey_error.is_none() && !disabled),
+                runtime_issue.filter(|_| self.hotkey_error.is_none() && !pending),
                 |el, issue| el.child(hotkey_notice_banner(&issue, false, s, palette)),
             )
             .when(self.runtime.is_hotkey_hook_active(), |el| {
@@ -448,15 +434,16 @@ impl SettingsView {
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "hotkey recorder card binds id, title, combo, primary/recording/disabled states, scale, theme, and click callback"
+    reason = "hotkey recorder card binds id, title, combo, primary/recording/disabled states, clear action, scale, theme, and click callback"
 )]
 fn hotkey_record_card(
     id: &'static str,
     label: &str,
-    combo: &str,
+    display: String,
     is_primary_slot: bool,
     recording: bool,
     disabled: bool,
+    clear: Option<AnyElement>,
     ui_scale: f32,
     palette: &ThemePalette,
     on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
@@ -464,7 +451,7 @@ fn hotkey_record_card(
     let pill_text = if recording {
         crate::t!("settings.general.hotkey_press_prompt").into_owned()
     } else {
-        format_hotkey_display(combo)
+        display
     };
     let highlighted = recording || is_primary_slot;
     let (pill_bg, pill_fg) = if disabled {
@@ -479,7 +466,7 @@ fn hotkey_record_card(
         .id(id)
         .debug_selector(move || id.to_owned())
         .when(!disabled, |el| el.cursor_pointer())
-        .when(disabled, |el| el.opacity(0.55))
+        .when(disabled && clear.is_none(), |el| el.opacity(0.55))
         .flex_1()
         .min_w_0()
         .min_h(px(spx(ui_scale, 63.0)))
@@ -512,18 +499,27 @@ fn hotkey_record_card(
         )
         .child(
             div()
-                .max_w_full()
-                .rounded(px(spx(ui_scale, 6.0)))
-                .bg(pill_bg)
-                .py(px(spx(ui_scale, 4.5)))
-                .px(px(spx(ui_scale, 9.0)))
-                .font_family(mono_font_family())
-                .text_size(px(spx(ui_scale, 10.5)))
-                .line_height(px(spx(ui_scale, 14.0)))
-                .font_weight(FontWeight::BOLD)
-                .text_color(pill_fg)
-                .truncate()
-                .child(pill_text),
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(spx(ui_scale, 5.0)))
+                .child(
+                    div()
+                        .min_w_0()
+                        .rounded(px(spx(ui_scale, 6.0)))
+                        .bg(pill_bg)
+                        .py(px(spx(ui_scale, 4.5)))
+                        .px(px(spx(ui_scale, 9.0)))
+                        .font_family(mono_font_family())
+                        .text_size(px(spx(ui_scale, 10.5)))
+                        .line_height(px(spx(ui_scale, 14.0)))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(pill_fg)
+                        .truncate()
+                        .child(pill_text),
+                )
+                .when_some(clear, |el, clear| el.child(clear)),
         )
         .into_any_element()
 }
@@ -597,6 +593,8 @@ fn format_hotkey_display(combo: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::TestAppContext;
+
     use super::*;
 
     #[test]
@@ -604,5 +602,80 @@ mod tests {
         assert_eq!(format_hotkey_display("Alt+V"), "Alt + V");
         assert_eq!(format_hotkey_display("Ctrl+Alt+P"), "Ctrl + Alt + P");
         assert_eq!(format_hotkey_display("F9"), "F9");
+    }
+
+    #[gpui_kit::test]
+    fn settings_headless_clears_each_shortcut_without_changing_its_neighbors(
+        cx: &mut TestAppContext,
+    ) {
+        use cbx_model::SettingsTab;
+        use gpui_kit::{AppContext, Modifiers, VisualTestContext, size};
+
+        use crate::headless_ui_tests::{
+            IsolatedTestDir, acquire_headless_ui_test_lock, build_test_runtime,
+            click_debug_selector, ingest_text, redraw_headless,
+        };
+
+        let _serial_guard = acquire_headless_ui_test_lock();
+        let dir = IsolatedTestDir::new("clear_global_hotkeys");
+        let Some(runtime) = build_test_runtime(&dir) else {
+            return;
+        };
+        let initial = runtime.snapshot_config();
+        cx.update(gpui_kit::init);
+        let rt = Rc::clone(&runtime);
+        let handle = cx.open_window(size(px(820.0), px(920.0)), move |window, cx| {
+            let view = cx.new(|cx| {
+                let mut settings = SettingsView::new(rt, Rc::new(|_, _| {}), window, cx);
+                settings.select_tab(SettingsTab::Hotkeys, cx);
+                settings
+            });
+            gpui_kit::base::Root::new(view, window, cx).bg(gpui_kit::transparent_black())
+        });
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        let controls = [
+            (HotkeySlot::Toggle, "hotkey-clear-toggle"),
+            (HotkeySlot::QueueAdvance, "hotkey-clear-queue-advance"),
+            (HotkeySlot::Compact, "hotkey-clear-compact"),
+            (HotkeySlot::Pause, "hotkey-clear-pause"),
+        ];
+
+        for (index, (_, selector)) in controls.iter().enumerate() {
+            redraw_headless(&mut vcx);
+            click_debug_selector(&mut vcx, selector, Modifiers::none());
+            redraw_headless(&mut vcx);
+            assert!(vcx.debug_bounds(selector).is_none());
+            let cfg = runtime.snapshot_config();
+            for (slot, _) in &controls[..=index] {
+                assert!(slot.spec(&cfg).is_empty());
+            }
+            for (slot, _) in &controls[index + 1..] {
+                assert_eq!(slot.spec(&cfg), slot.spec(&initial));
+            }
+        }
+
+        runtime.flush_pending_config();
+        let store = cbx_engine::ConfigStore::new(dir.path().join("config.toml"));
+        let reloaded = store.load_or_default();
+        assert!(
+            reloaded.is_ok_and(|cfg| controls.iter().all(|(slot, _)| slot.spec(&cfg).is_empty()))
+        );
+
+        ingest_text(
+            &runtime,
+            "queue fixture",
+            "ClipboardX test",
+            1_700_000_202_000,
+        );
+        let id = runtime.render_snapshot().clips[0].id;
+        assert_eq!(runtime.enqueue_sequential_paste(vec![id]), 1);
+        assert!(
+            runtime
+                .take_pending_toast()
+                .is_some_and(|toast| toast.contains("立即粘贴") || toast.contains("Paste Now"))
+        );
+
+        runtime.shutdown_gracefully();
+        runtime.engine.shutdown();
     }
 }
