@@ -8,8 +8,8 @@
 //!   `<= 16 MiB` request body ceiling before decoding text or transcoding uploaded images to PNG
 
 use std::io::{Cursor, Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -29,8 +29,72 @@ pub const MAX_LAN_DROP_BODY_BYTES: usize = 16 * 1024 * 1024;
 pub const DEFAULT_LAN_DROP_TTL_SECS: u64 = 300;
 
 const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
-const STREAM_IO_TIMEOUT: Duration = Duration::from_secs(3);
+const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(3);
+const READ_POLL_SLICE: Duration = Duration::from_millis(100);
+const HEADER_READ_DEADLINE: Duration = Duration::from_secs(5);
+const CONNECTION_DEADLINE: Duration = Duration::from_secs(30);
+const MAX_CONCURRENT_CONNECTIONS: usize = 8;
 const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+#[derive(Debug, Clone, Copy)]
+struct ConnectionTimeouts {
+    header_deadline: Duration,
+    connection_deadline: Duration,
+}
+
+#[derive(Clone)]
+struct AcceptLoopState {
+    expected_token: Arc<String>,
+    expires_at: Instant,
+    timeouts: ConnectionTimeouts,
+    stop_flag: Arc<AtomicBool>,
+    running_flag: Arc<AtomicBool>,
+    shared_clip: Arc<Mutex<Option<LanSharedClip>>>,
+    callback: Arc<dyn Fn(LanReceivedItem) + Send + Sync>,
+}
+
+impl Default for ConnectionTimeouts {
+    fn default() -> Self {
+        Self {
+            header_deadline: HEADER_READ_DEADLINE,
+            connection_deadline: CONNECTION_DEADLINE,
+        }
+    }
+}
+
+struct ActiveConnectionGuard {
+    active: Arc<AtomicUsize>,
+}
+
+impl ActiveConnectionGuard {
+    fn try_acquire(active: &Arc<AtomicUsize>, limit: usize) -> Option<Self> {
+        let mut current = active.load(Ordering::Acquire);
+        loop {
+            if current >= limit {
+                return None;
+            }
+            match active.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    return Some(Self {
+                        active: Arc::clone(active),
+                    });
+                }
+                Err(observed) => current = observed,
+            }
+        }
+    }
+}
+
+impl Drop for ActiveConnectionGuard {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 /// Configuration parameters for starting an on-demand [`LanDropServer`] session.
 #[derive(Debug, Clone)]
@@ -138,6 +202,17 @@ impl LanDropServer {
     where
         F: Fn(LanReceivedItem) + Send + Sync + 'static,
     {
+        Self::start_with_timeouts(config, ConnectionTimeouts::default(), event_callback)
+    }
+
+    fn start_with_timeouts<F>(
+        config: LanDropConfig,
+        timeouts: ConnectionTimeouts,
+        event_callback: F,
+    ) -> Result<Self, SyncError>
+    where
+        F: Fn(LanReceivedItem) + Send + Sync + 'static,
+    {
         let bind_host = if config.bind_ip.trim().is_empty() {
             "0.0.0.0"
         } else {
@@ -181,24 +256,20 @@ impl LanDropServer {
         let running_flag = Arc::new(AtomicBool::new(true));
         let shared_clip: Arc<Mutex<Option<LanSharedClip>>> = Arc::new(Mutex::new(None));
 
-        let thread_stop = Arc::clone(&stop_flag);
-        let thread_running = Arc::clone(&running_flag);
-        let thread_shared = Arc::clone(&shared_clip);
-        let thread_token = token.clone();
-        let callback: Arc<dyn Fn(LanReceivedItem) + Send + Sync> = Arc::new(event_callback);
+        let loop_state = AcceptLoopState {
+            expected_token: Arc::new(token.clone()),
+            expires_at,
+            timeouts,
+            stop_flag: Arc::clone(&stop_flag),
+            running_flag: Arc::clone(&running_flag),
+            shared_clip: Arc::clone(&shared_clip),
+            callback: Arc::new(event_callback),
+        };
 
         let worker = thread::Builder::new()
             .name("cbx-lan-drop".to_owned())
             .spawn(move || {
-                run_accept_loop(
-                    listener,
-                    thread_token,
-                    expires_at,
-                    thread_stop,
-                    thread_running,
-                    thread_shared,
-                    callback,
-                );
+                run_accept_loop(listener, loop_state);
             })
             .map_err(|err| SyncError::LanDrop(format!("spawn LAN drop thread failed: {err}")))?;
 
@@ -278,29 +349,37 @@ impl Drop for LanDropServer {
     }
 }
 
-fn run_accept_loop(
-    listener: TcpListener,
-    expected_token: String,
-    expires_at: Instant,
-    stop_flag: Arc<AtomicBool>,
-    running_flag: Arc<AtomicBool>,
-    shared_clip: Arc<Mutex<Option<LanSharedClip>>>,
-    callback: Arc<dyn Fn(LanReceivedItem) + Send + Sync>,
-) {
-    while !stop_flag.load(Ordering::Acquire) && Instant::now() < expires_at {
+fn run_accept_loop(listener: TcpListener, state: AcceptLoopState) {
+    let active_connections = Arc::new(AtomicUsize::new(0));
+
+    while !state.stop_flag.load(Ordering::Acquire) && Instant::now() < state.expires_at {
         match listener.accept() {
-            Ok((mut stream, _peer)) => {
-                let _ = stream.set_nonblocking(false);
-                let _ = stream.set_read_timeout(Some(STREAM_IO_TIMEOUT));
-                let _ = stream.set_write_timeout(Some(STREAM_IO_TIMEOUT));
-                handle_http_connection(&mut stream, &expected_token, &shared_clip, &callback);
+            Ok((stream, _peer)) => {
+                let Some(slot_guard) = ActiveConnectionGuard::try_acquire(
+                    &active_connections,
+                    MAX_CONCURRENT_CONNECTIONS,
+                ) else {
+                    let _ = stream.shutdown(Shutdown::Both);
+                    continue;
+                };
+
+                let conn_state = state.clone();
+                let _ = thread::Builder::new()
+                    .name("cbx-lan-drop-conn".to_owned())
+                    .spawn(move || {
+                        let _guard = slot_guard;
+                        let mut stream = stream;
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_write_timeout(Some(STREAM_WRITE_TIMEOUT));
+                        handle_http_connection(&mut stream, &conn_state);
+                    });
             }
             Err(ref err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                 let now = Instant::now();
-                if now >= expires_at || stop_flag.load(Ordering::Acquire) {
+                if now >= state.expires_at || state.stop_flag.load(Ordering::Acquire) {
                     break;
                 }
-                let remaining = expires_at.saturating_duration_since(now);
+                let remaining = state.expires_at.saturating_duration_since(now);
                 thread::park_timeout(remaining.min(ACCEPT_POLL_INTERVAL));
             }
             Err(_) => {
@@ -309,7 +388,48 @@ fn run_accept_loop(
         }
     }
     drop(listener);
-    running_flag.store(false, Ordering::Release);
+    state.running_flag.store(false, Ordering::Release);
+}
+
+enum ReadFailure {
+    Aborted,
+    HttpError(u16, &'static str),
+}
+
+fn read_chunk_with_deadline(
+    stream: &mut TcpStream,
+    buf: &mut [u8],
+    deadline: Instant,
+    stop_flag: &AtomicBool,
+    expires_at: Instant,
+) -> Result<usize, ReadFailure> {
+    loop {
+        let now = Instant::now();
+        if stop_flag.load(Ordering::Acquire) || now >= expires_at {
+            return Err(ReadFailure::Aborted);
+        }
+        let effective_deadline = deadline.min(expires_at);
+        if now >= effective_deadline {
+            return Err(ReadFailure::HttpError(408, "Request Timeout"));
+        }
+        let remaining = effective_deadline.saturating_duration_since(now);
+        let slice = remaining.min(READ_POLL_SLICE).max(Duration::from_millis(1));
+        let _ = stream.set_read_timeout(Some(slice));
+        match stream.read(buf) {
+            Ok(n) => return Ok(n),
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                continue;
+            }
+            Err(_) => return Err(ReadFailure::HttpError(400, "Bad Request")),
+        }
+    }
 }
 
 struct ParsedHttpHead {
@@ -322,7 +442,12 @@ struct ParsedHttpHead {
     prefetched_body: Vec<u8>,
 }
 
-fn read_http_head(stream: &mut TcpStream) -> Result<ParsedHttpHead, (u16, &'static str)> {
+fn read_http_head(
+    stream: &mut TcpStream,
+    header_deadline: Instant,
+    stop_flag: &AtomicBool,
+    expires_at: Instant,
+) -> Result<ParsedHttpHead, ReadFailure> {
     let mut buf = Vec::with_capacity(2048);
     let mut chunk = [0u8; 1024];
     let header_end = loop {
@@ -330,26 +455,35 @@ fn read_http_head(stream: &mut TcpStream) -> Result<ParsedHttpHead, (u16, &'stat
             break pos;
         }
         if buf.len() >= MAX_HTTP_HEADER_BYTES {
-            return Err((431, "Request Header Fields Too Large"));
+            return Err(ReadFailure::HttpError(
+                431,
+                "Request Header Fields Too Large",
+            ));
         }
-        let n = stream.read(&mut chunk).map_err(|_| (400, "Bad Request"))?;
+        let n =
+            read_chunk_with_deadline(stream, &mut chunk, header_deadline, stop_flag, expires_at)?;
         if n == 0 {
-            return Err((400, "Bad Request"));
+            return Err(ReadFailure::HttpError(400, "Bad Request"));
         }
         buf.extend_from_slice(&chunk[..n]);
     };
 
-    let head_str = std::str::from_utf8(&buf[..header_end]).map_err(|_| (400, "Bad Request"))?;
+    let head_str = std::str::from_utf8(&buf[..header_end])
+        .map_err(|_| ReadFailure::HttpError(400, "Bad Request"))?;
     let prefetched_body = buf[header_end + 4..].to_vec();
 
     let mut lines = head_str.split("\r\n");
-    let req_line = lines.next().ok_or((400, "Bad Request"))?;
+    let req_line = lines
+        .next()
+        .ok_or(ReadFailure::HttpError(400, "Bad Request"))?;
     let mut parts = req_line.split_whitespace();
     let method = parts
         .next()
-        .ok_or((400, "Bad Request"))?
+        .ok_or(ReadFailure::HttpError(400, "Bad Request"))?
         .to_ascii_uppercase();
-    let raw_target = parts.next().ok_or((400, "Bad Request"))?;
+    let raw_target = parts
+        .next()
+        .ok_or(ReadFailure::HttpError(400, "Bad Request"))?;
 
     let (path_part, query_part) = raw_target
         .split_once('?')
@@ -367,9 +501,11 @@ fn read_http_head(stream: &mut TcpStream) -> Result<ParsedHttpHead, (u16, &'stat
             let key = name.trim().to_ascii_lowercase();
             let v = val.trim();
             if key == "content-length" {
-                let parsed = v.parse::<usize>().map_err(|_| (413, "Payload Too Large"))?;
+                let parsed = v
+                    .parse::<usize>()
+                    .map_err(|_| ReadFailure::HttpError(413, "Payload Too Large"))?;
                 if parsed > MAX_LAN_DROP_BODY_BYTES {
-                    return Err((413, "Payload Too Large"));
+                    return Err(ReadFailure::HttpError(413, "Payload Too Large"));
                 }
                 content_length = Some(parsed);
             } else if key == "content-type" {
@@ -398,51 +534,78 @@ fn find_header_terminator(buf: &[u8]) -> Option<usize> {
 fn read_bounded_body(
     stream: &mut TcpStream,
     head: &ParsedHttpHead,
-) -> Result<Vec<u8>, (u16, &'static str)> {
+    conn_deadline: Instant,
+    stop_flag: &AtomicBool,
+    expires_at: Instant,
+) -> Result<Vec<u8>, ReadFailure> {
     if head.prefetched_body.len() > MAX_LAN_DROP_BODY_BYTES {
-        return Err((413, "Payload Too Large"));
+        return Err(ReadFailure::HttpError(413, "Payload Too Large"));
     }
 
+    let mut chunk = [0u8; 16 * 1024];
     if let Some(expected_len) = head.content_length {
         if expected_len > MAX_LAN_DROP_BODY_BYTES {
-            return Err((413, "Payload Too Large"));
+            return Err(ReadFailure::HttpError(413, "Payload Too Large"));
         }
         let mut body = Vec::with_capacity(expected_len.min(64 * 1024));
         let take_from_prefetch = head.prefetched_body.len().min(expected_len);
         body.extend_from_slice(&head.prefetched_body[..take_from_prefetch]);
-        let remaining = expected_len - body.len();
-        if remaining > 0 {
-            stream
-                .take(remaining as u64)
-                .read_to_end(&mut body)
-                .map_err(|_| (400, "Bad Request"))?;
-            if body.len() != expected_len {
-                return Err((400, "Bad Request"));
+        while body.len() < expected_len {
+            let remaining = expected_len - body.len();
+            let to_read = remaining.min(chunk.len());
+            let n = read_chunk_with_deadline(
+                stream,
+                &mut chunk[..to_read],
+                conn_deadline,
+                stop_flag,
+                expires_at,
+            )?;
+            if n == 0 {
+                return Err(ReadFailure::HttpError(400, "Bad Request"));
             }
+            body.extend_from_slice(&chunk[..n]);
         }
         Ok(body)
     } else {
         let mut body = head.prefetched_body.clone();
-        let budget = (MAX_LAN_DROP_BODY_BYTES + 1).saturating_sub(body.len());
-        if budget > 0 {
-            let _ = stream.take(budget as u64).read_to_end(&mut body);
+        while body.len() <= MAX_LAN_DROP_BODY_BYTES {
+            let remaining_budget = (MAX_LAN_DROP_BODY_BYTES + 1).saturating_sub(body.len());
+            let to_read = remaining_budget.min(chunk.len());
+            let n = read_chunk_with_deadline(
+                stream,
+                &mut chunk[..to_read],
+                conn_deadline,
+                stop_flag,
+                expires_at,
+            )?;
+            if n == 0 {
+                break;
+            }
+            body.extend_from_slice(&chunk[..n]);
         }
         if body.len() > MAX_LAN_DROP_BODY_BYTES {
-            return Err((413, "Payload Too Large"));
+            return Err(ReadFailure::HttpError(413, "Payload Too Large"));
         }
         Ok(body)
     }
 }
 
-fn handle_http_connection(
-    stream: &mut TcpStream,
-    expected_token: &str,
-    shared_clip: &Arc<Mutex<Option<LanSharedClip>>>,
-    callback: &Arc<dyn Fn(LanReceivedItem) + Send + Sync>,
-) {
-    let head = match read_http_head(stream) {
+fn handle_http_connection(stream: &mut TcpStream, state: &AcceptLoopState) {
+    let expected_token = state.expected_token.as_str();
+    let expires_at = state.expires_at;
+    let timeouts = state.timeouts;
+    let stop_flag = state.stop_flag.as_ref();
+    let shared_clip = &state.shared_clip;
+    let callback = &state.callback;
+
+    let accepted_at = Instant::now();
+    let header_deadline = accepted_at + timeouts.header_deadline;
+    let conn_deadline = accepted_at + timeouts.connection_deadline;
+
+    let head = match read_http_head(stream, header_deadline, stop_flag, expires_at) {
         Ok(h) => h,
-        Err((code, msg)) => {
+        Err(ReadFailure::Aborted) => return,
+        Err(ReadFailure::HttpError(code, msg)) => {
             let _ = write_http_response(
                 stream,
                 code,
@@ -494,9 +657,11 @@ fn handle_http_connection(
             );
         }
         ("POST", "text") => {
-            let body = match read_bounded_body(stream, &head) {
+            let body = match read_bounded_body(stream, &head, conn_deadline, stop_flag, expires_at)
+            {
                 Ok(b) => b,
-                Err((code, msg)) => {
+                Err(ReadFailure::Aborted) => return,
+                Err(ReadFailure::HttpError(code, msg)) => {
                     let _ = write_http_response(
                         stream,
                         code,
@@ -539,6 +704,9 @@ fn handle_http_connection(
                 return;
             }
 
+            if stop_flag.load(Ordering::Acquire) || Instant::now() >= expires_at {
+                return;
+            }
             callback(LanReceivedItem::Text {
                 plain: decoded_text,
             });
@@ -551,9 +719,11 @@ fn handle_http_connection(
             );
         }
         ("POST", "image") => {
-            let body = match read_bounded_body(stream, &head) {
+            let body = match read_bounded_body(stream, &head, conn_deadline, stop_flag, expires_at)
+            {
                 Ok(b) => b,
-                Err((code, msg)) => {
+                Err(ReadFailure::Aborted) => return,
+                Err(ReadFailure::HttpError(code, msg)) => {
                     let _ = write_http_response(
                         stream,
                         code,
@@ -601,6 +771,9 @@ fn handle_http_connection(
                 return;
             };
 
+            if stop_flag.load(Ordering::Acquire) || Instant::now() >= expires_at {
+                return;
+            }
             callback(LanReceivedItem::Image {
                 png_bytes,
                 width,
@@ -1027,6 +1200,106 @@ mod tests {
             "TCP port {addr} must refuse connections immediately after LanDropServer is dropped"
         );
 
+        Ok(())
+    }
+
+    #[test]
+    fn slowloris_peer_does_not_block_other_clients_or_server_stop() -> TestResult {
+        let cfg = LanDropConfig {
+            bind_ip: "127.0.0.1".to_owned(),
+            port: 0,
+            advertise_host: None,
+            ttl: Duration::from_secs(60),
+            qr_module_px: 2,
+        };
+        let mut server = LanDropServer::start(cfg, |_| {})?;
+        let addr = server.local_addr();
+        let token = server.token().to_owned();
+
+        let keep_trickling = Arc::new(AtomicBool::new(true));
+        let trickle_flag = Arc::clone(&keep_trickling);
+        let slow_peer = thread::spawn(move || {
+            if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_secs(2)) {
+                for &b in b"GET / HTTP/1.1\r\n" {
+                    if !trickle_flag.load(Ordering::Acquire) || stream.write_all(&[b]).is_err() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(250));
+                }
+            }
+        });
+
+        thread::sleep(Duration::from_millis(120));
+
+        // Legitimate client must still be served concurrently while the slow peer holds its socket.
+        let portal_req =
+            format!("GET /d/{token} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+        let portal_resp = send_raw_http(addr, portal_req.as_bytes())?;
+        assert_eq!(
+            parse_http_status_and_body(&portal_resp).map(|p| p.0),
+            Some(200)
+        );
+
+        // `stop()` must unbind the listener immediately without waiting for the slow peer.
+        let t0 = Instant::now();
+        server.stop();
+        let elapsed = t0.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "stop() must not block on slow peer (blocked for {elapsed:?})"
+        );
+        assert!(
+            TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_err(),
+            "TCP port {addr} must refuse new connections immediately after stop()"
+        );
+
+        keep_trickling.store(false, Ordering::Release);
+        let _ = slow_peer.join();
+        Ok(())
+    }
+
+    #[test]
+    fn slow_header_peer_hits_overall_header_deadline_with_408() -> TestResult {
+        let cfg = LanDropConfig {
+            bind_ip: "127.0.0.1".to_owned(),
+            port: 0,
+            advertise_host: None,
+            ttl: Duration::from_secs(60),
+            qr_module_px: 2,
+        };
+        let timeouts = ConnectionTimeouts {
+            header_deadline: Duration::from_millis(350),
+            connection_deadline: Duration::from_secs(2),
+        };
+        let mut server = LanDropServer::start_with_timeouts(cfg, timeouts, |_| {})?;
+        let addr = server.local_addr();
+
+        let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
+        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+
+        // Trickle 1 byte every 80ms (< READ_POLL_SLICE) so only the overall header deadline fires.
+        let started = Instant::now();
+        for &b in b"GET /slow-header-without-terminator" {
+            if stream.write_all(&[b]).is_err() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(80));
+            if started.elapsed() >= Duration::from_millis(600) {
+                break;
+            }
+        }
+
+        let mut resp = Vec::new();
+        let _ = stream.read_to_end(&mut resp);
+        assert_eq!(
+            parse_http_status_and_body(&resp).map(|p| p.0),
+            Some(408),
+            "expected 408 Request Timeout when trickled header exceeds overall deadline"
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+
+        server.stop();
         Ok(())
     }
 }
