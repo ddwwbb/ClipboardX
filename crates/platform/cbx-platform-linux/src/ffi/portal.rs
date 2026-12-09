@@ -145,7 +145,7 @@ pub fn map_portal_shortcut_signal(shortcut_id: &str, activated: bool) -> Option<
     }
 }
 
-/// Reports a rejected request or each requested shortcut omitted by the desktop portal.
+/// Reports a rejected request or each requested shortcut left unbound by the desktop portal.
 pub fn evaluate_portal_bound_shortcuts(
     requested: &[(&str, HotkeyEventKind, &str)],
     bound_ids: &[&str],
@@ -410,19 +410,18 @@ mod linux_imp {
         toggle_held: Arc<AtomicBool>,
     }
 
-    type PortalBindings = Vec<(String, Option<String>)>;
+    type PortalBindings = Vec<(String, String)>;
     type PortalShortcutEntries = Vec<(String, HashMap<String, OwnedValue>)>;
 
-    fn portal_bindings(entries: PortalShortcutEntries, requested: &[&str]) -> PortalBindings {
+    fn portal_bindings(entries: PortalShortcutEntries) -> PortalBindings {
         entries
             .into_iter()
-            .filter(|(id, _)| requested.contains(&id.as_str()))
-            .map(|(id, mut props)| {
+            .filter_map(|(id, mut props)| {
                 let description = props
                     .remove("trigger_description")
                     .and_then(|value| String::try_from(value).ok())
-                    .filter(|description| !description.trim().is_empty());
-                (id, description)
+                    .filter(|description| !description.trim().is_empty())?;
+                Some((id, description))
             })
             .collect()
     }
@@ -458,7 +457,8 @@ mod linux_imp {
                         .deserialize::<(OwnedObjectPath, PortalShortcutEntries)>()
                         && session == self.session
                     {
-                        let bound = portal_bindings(entries, &self.requested);
+                        let mut bound = portal_bindings(entries);
+                        bound.retain(|(id, _)| self.requested.contains(&id.as_str()));
                         if !bound.iter().any(|(id, _)| id == PORTAL_SHORTCUT_ID_TOGGLE) {
                             self.toggle_held.store(false, Ordering::Release);
                         }
@@ -501,7 +501,7 @@ mod linux_imp {
                     .iter()
                     .filter_map(|(id, description)| {
                         map_portal_shortcut_signal(id, true)
-                            .map(|event| (event, description.clone().unwrap_or_default()))
+                            .map(|event| (event, description.clone()))
                     })
                     .collect(),
             )
@@ -654,21 +654,20 @@ mod linux_imp {
                             .to_owned(),
                     )
                 })?;
-            let bound_ids = entries
-                .iter()
-                .map(|(id, _)| id.as_str())
-                .collect::<Vec<_>>();
+            let mut bound = portal_bindings(entries);
+            let bound_ids = bound.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>();
             let issues = evaluate_portal_bound_shortcuts(&requested, &bound_ids, code)
                 .map_err(PlatformError::Hotkey)?;
             for issue in issues {
                 on_issue(issue);
             }
+            bound.retain(|(id, _)| requested_ids.contains(&id.as_str()));
 
             Ok(Box::new(PortalHotkeySubscription {
                 conn: conn.clone(),
                 signals: RefCell::new(signals),
                 session,
-                bound: RefCell::new(portal_bindings(entries, &requested_ids)),
+                bound: RefCell::new(bound),
                 requested: requested_ids,
                 toggle_held,
             }) as Box<dyn HotkeySubscription>)
@@ -1018,5 +1017,55 @@ mod linux_imp {
         })?;
         *guard = Some(fresh);
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn portal_counts_only_shortcuts_with_usable_triggers()
+        -> Result<(), Box<dyn std::error::Error>> {
+            let props = |value| HashMap::from([("trigger_description".to_owned(), value)]);
+            let requested = [
+                (
+                    PORTAL_SHORTCUT_ID_TOGGLE,
+                    HotkeyEventKind::TogglePanelPressed,
+                    "Ctrl+F6",
+                ),
+                (
+                    PORTAL_SHORTCUT_ID_QUEUE,
+                    HotkeyEventKind::AdvancePasteQueuePressed,
+                    "Ctrl+F9",
+                ),
+            ];
+            for unusable in [
+                HashMap::new(),
+                props(OwnedValue::try_from(Value::from(""))?),
+                props(OwnedValue::try_from(Value::from(" \t"))?),
+                props(OwnedValue::from(0_u32)),
+            ] {
+                let bound = portal_bindings(vec![
+                    (
+                        PORTAL_SHORTCUT_ID_TOGGLE.to_owned(),
+                        props(OwnedValue::try_from(Value::from("Ctrl+F6"))?),
+                    ),
+                    (PORTAL_SHORTCUT_ID_QUEUE.to_owned(), unusable.clone()),
+                    (PORTAL_SHORTCUT_ID_PAUSE.to_owned(), unusable),
+                ]);
+                assert_eq!(
+                    bound,
+                    vec![(PORTAL_SHORTCUT_ID_TOGGLE.to_owned(), "Ctrl+F6".to_owned())]
+                );
+                let ids = bound.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>();
+                let issues = evaluate_portal_bound_shortcuts(&requested, &ids, 0)?;
+                assert_eq!(issues.len(), 1);
+                assert_eq!(
+                    issues[0].slot,
+                    Some(HotkeyEventKind::AdvancePasteQueuePressed)
+                );
+            }
+            Ok(())
+        }
     }
 }

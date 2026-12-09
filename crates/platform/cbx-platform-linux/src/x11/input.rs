@@ -402,9 +402,26 @@ mod imp {
         guard: HotkeyDispatchGenerationGuard<'static>,
     }
 
+    fn release_grabs(
+        manager: &GlobalHotKeyManager,
+        registered: &[HotKey],
+    ) -> Result<(), PlatformError> {
+        let Some(&last_key) = registered.last() else {
+            return Ok(());
+        };
+        let release = || {
+            manager.unregister_all(registered)?;
+            // global-hotkey queues XUngrabKey without waiting. Its next unregister first
+            // makes a blocking keyboard mapping request on the same X11 connection,
+            // confirming the earlier ungrabs. The repeated ungrab only affects this client.
+            manager.unregister(last_key)
+        };
+        release().map_err(|err| PlatformError::Hotkey(format!("release X11 hotkeys failed: {err}")))
+    }
+
     impl HotkeySubscription for X11HotkeySubscription {
         fn poll_event(&self) -> Option<HotkeyEventKind> {
-            if !self.guard.is_current() {
+            if self.registered.is_empty() || !self.guard.is_current() {
                 return None;
             }
             while let Ok(ev) = GlobalHotKeyEvent::receiver().try_recv() {
@@ -426,11 +443,17 @@ mod imp {
             }
             None
         }
+
+        fn close(&mut self) -> Result<(), PlatformError> {
+            release_grabs(&self.manager, &self.registered)?;
+            self.registered.clear();
+            Ok(())
+        }
     }
 
     impl Drop for X11HotkeySubscription {
         fn drop(&mut self) {
-            let _ = self.manager.unregister_all(&self.registered);
+            let _ = self.close();
         }
     }
 
@@ -459,7 +482,7 @@ mod imp {
             &on_issue,
             |hk| manager.register(hk).map_err(|err| err.to_string()),
             |regs| {
-                let _ = manager.unregister_all(regs);
+                let _ = release_grabs(&manager, regs);
             },
         )?;
 
