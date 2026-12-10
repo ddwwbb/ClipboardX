@@ -37,7 +37,7 @@ use crate::platform_bridge::{
 use crate::shell::capsule::CAPSULE_IDLE_WIDTH;
 use crate::shell::focus_controller::capture_caret_context;
 use crate::shell::layout_transition::{AtomicDrawerExpandTarget, FluidDrawerSpec, ShellMorphAnim};
-use crate::shell::{ActivePage, AppWorkspaceView, ShellController};
+use crate::shell::{ActivePage, AppWorkspaceView, PendingStageTransition, ShellController};
 
 /// Advances a monotonic generation counter and returns a shared cell plus the newly minted token.
 pub(super) fn bump_effect_gen(cell: &Rc<Cell<u64>>) -> (Rc<Cell<u64>>, u64) {
@@ -569,7 +569,7 @@ impl AppWorkspaceView {
         let (target_width, target_height) = target_size;
         self.geom_gen = self.geom_gen.wrapping_add(1);
         let geom_token = self.geom_gen;
-        self.pending_stage_transition = true;
+        self.pending_stage_transition = PendingStageTransition::ShrinkingToPanel;
         self.locked_shell_rect = Some((morph.to_x, morph.to_y, target_width, target_height));
         self.locked_shell_hide_content = false;
         let pre_handoff_render = self.render_count;
@@ -579,28 +579,32 @@ impl AppWorkspaceView {
         let phys_h = (target_height * scale).round() as i32;
         let edge_margin_phys = (DOCK_MARGIN_LOGICAL * scale).round() as i32;
         let needs_curtain = morph.to_x.abs() > 0.5 || morph.to_y.abs() > 0.5;
+        let uses_atomic_curtain =
+            crate::platform_bridge::static_capabilities().atomic_window_transition;
         let platform = Arc::clone(&self.runtime.platform);
 
         self.window_geom_task = Some(cx.spawn(async move |this, cx| {
-            if !wait_for_render_advance(
-                &this,
-                win_handle,
-                geom_token,
-                pre_handoff_render,
-                false,
-                cx,
-            )
-            .await
+            if uses_atomic_curtain
+                && !wait_for_render_advance(
+                    &this,
+                    win_handle,
+                    geom_token,
+                    pre_handoff_render,
+                    false,
+                    cx,
+                )
+                .await
             {
                 return;
             }
-            let transition_guard = if needs_curtain {
+            let transition_guard = if uses_atomic_curtain && needs_curtain {
                 target_origin.map(|(tx, ty)| {
                     platform.enter_atomic_window_transition(tx, ty, phys_w, phys_h, true)
                 })
             } else {
                 None
             };
+            let has_curtain = transition_guard.as_ref().is_some_and(|g| g.is_active());
             let mut post_resize_baseline = 0u64;
             let mut still_valid = false;
             let _ = win_handle.update(cx, |_, window, cx| {
@@ -609,12 +613,18 @@ impl AppWorkspaceView {
                         return;
                     }
                     still_valid = true;
-                    ws.locked_shell_rect = None;
-                    ws.locked_shell_hide_content = false;
+                    if has_curtain {
+                        ws.locked_shell_rect = None;
+                        ws.locked_shell_hide_content = false;
+                    }
                     post_resize_baseline = ws.render_count;
-                    cx.notify();
+                    if has_curtain {
+                        cx.notify();
+                    }
                 });
-                window.refresh();
+                if has_curtain {
+                    window.refresh();
+                }
             });
             if !still_valid {
                 return;
@@ -645,12 +655,16 @@ impl AppWorkspaceView {
             let _ = win_handle.update(cx, |_, window, cx| {
                 let _ = this.update(cx, |ws, cx| {
                     if ws.geom_gen == geom_token {
-                        ws.pending_stage_transition = false;
+                        ws.locked_shell_rect = None;
+                        ws.locked_shell_hide_content = false;
+                        ws.pending_stage_transition = PendingStageTransition::None;
                         ws.schedule_animation_frame(window, cx);
                         cx.notify();
                     }
                 });
-                window.refresh();
+                if uses_atomic_curtain {
+                    window.refresh();
+                }
             });
         }));
     }
@@ -785,7 +799,7 @@ impl AppWorkspaceView {
             } else {
                 None
             };
-            let hold_at_start = transition_guard.as_ref().is_some_and(|g| g.is_active());
+            let has_curtain = transition_guard.as_ref().is_some_and(|g| g.is_active());
             let mut post_resize_baseline = 0u64;
 
             let _ = win_handle.update(cx, |_, window, cx| {
@@ -811,7 +825,7 @@ impl AppWorkspaceView {
                                     MotionSpec::DRAWER_EXPAND_MS,
                                 )
                                 .with_fade(true)
-                                .with_hold(hold_at_start)
+                                .with_hold(true)
                                 .with_spring(SpringState::new(0.0, 1.0, SpringConfig::drawer())),
                             );
                         }
@@ -842,7 +856,7 @@ impl AppWorkspaceView {
                                         slim_w: clamped_slim_w,
                                         dual_w,
                                     })
-                                    .with_hold(hold_at_start)
+                                    .with_hold(true)
                                     .with_spring(
                                         SpringState::new(0.0, 1.0, SpringConfig::drawer()),
                                     ),
@@ -851,9 +865,13 @@ impl AppWorkspaceView {
                         }
                     }
                     post_resize_baseline = ws.render_count;
-                    cx.notify();
+                    if has_curtain {
+                        cx.notify();
+                    }
                 });
-                window.refresh();
+                if has_curtain {
+                    window.refresh();
+                }
             });
 
             if !place_panel_and_wait(
@@ -885,10 +903,7 @@ impl AppWorkspaceView {
                         return;
                     }
                     if let Some(morph) = ws.shell_morph.as_mut() {
-                        let release_at = Instant::now();
-                        morph.hold_at_start = false;
-                        morph.started_at = release_at;
-                        morph.last_step_at = release_at;
+                        morph.release_hold(Instant::now());
                     }
                     ws.schedule_animation_frame(window, cx);
                     cx.notify();

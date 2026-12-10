@@ -41,6 +41,9 @@ pub enum ShortcutAction {
     SelectPageDown,
     SelectFirst,
     SelectLast,
+    FontScaleIncrease,
+    FontScaleDecrease,
+    FontScaleReset,
 }
 
 impl ShortcutAction {
@@ -115,6 +118,12 @@ impl ShortcutAction {
             (Self::SelectPageDown, _) => "PgDn",
             (Self::SelectFirst, _) => "Home",
             (Self::SelectLast, _) => "End",
+            (Self::FontScaleIncrease, true) => "⌘+",
+            (Self::FontScaleIncrease, false) => "^+",
+            (Self::FontScaleDecrease, true) => "⌘-",
+            (Self::FontScaleDecrease, false) => "^-",
+            (Self::FontScaleReset, true) => "⌘0",
+            (Self::FontScaleReset, false) => "^0",
         }
     }
 
@@ -277,6 +286,15 @@ pub const fn cheatsheet_pin_and_favorite_label(primary_is_command: bool) -> &'st
     }
 }
 
+/// Combined cheat-sheet keycap label for display font scale adjustment (`Ctrl/Cmd+-/+/0`).
+pub const fn cheatsheet_font_scale_label(primary_is_command: bool) -> &'static str {
+    if primary_is_command {
+        "⌘- / ⌘+ / ⌘0"
+    } else {
+        "Ctrl+- / + / 0"
+    }
+}
+
 /// Resolves an normalized key name and modifier state into its canonical [`ShortcutAction`].
 ///
 /// Modifier discipline:
@@ -367,6 +385,18 @@ pub fn resolve_panel_shortcut(
             });
         }
         return (!shift).then_some(ShortcutAction::BackspaceDelete);
+    }
+
+    if primary_modifier && !alt {
+        if matches!(k, "=" | "+") {
+            return Some(ShortcutAction::FontScaleIncrease);
+        }
+        if matches!(k, "-" | "_") {
+            return Some(ShortcutAction::FontScaleDecrease);
+        }
+        if !shift && k == "0" {
+            return Some(ShortcutAction::FontScaleReset);
+        }
     }
 
     if !primary_modifier || shift || alt {

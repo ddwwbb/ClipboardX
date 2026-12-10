@@ -7,7 +7,7 @@ use std::rc::Rc;
 use cbx_engine::{SyntaxTokenKind, highlight_match_ranges};
 use cbx_model::{ClipItem, ClipKind};
 use cbx_ui_primitives::{
-    SelectableTextSpec, ThemePalette, mono_font_family, render_selectable_text_box, spx,
+    SelectableTextSpec, ThemePalette, fpx, mono_font_family, render_selectable_text_box, spx,
     ui_font_family,
 };
 use gpui_kit::component::input::TextareaState;
@@ -35,6 +35,7 @@ pub(super) fn render_code_main(
     prep: &PreparedPreview,
     selectable_textarea: Option<&Entity<TextareaState>>,
     ui_scale: f32,
+    font_scale: f32,
     palette: &ThemePalette,
     callbacks: &PreviewCallbacks,
 ) -> AnyElement {
@@ -60,8 +61,8 @@ pub(super) fn render_code_main(
                 "preview-code-selectable",
                 textarea,
                 SelectableTextSpec {
-                    font_px: spx(ui_scale, 10.5),
-                    line_px: spx(ui_scale, 16.0),
+                    font_px: fpx(ui_scale, font_scale, 10.5),
+                    line_px: fpx(ui_scale, font_scale, 16.0),
                     font_family: mono_font_family().into(),
                     text_color: palette.text_primary,
                     primary_modifier_is_command:
@@ -88,11 +89,11 @@ pub(super) fn render_code_main(
         .gap(px(spx(ui_scale, 9.0)))
         .child(
             div()
-                .w(px((gutter_w * ui_scale).round()))
+                .w(px((gutter_w * ui_scale * font_scale).round()))
                 .flex_shrink_0()
                 .font_family(mono_font_family())
-                .text_size(px(spx(ui_scale, 10.0)))
-                .line_height(px(spx(ui_scale, 16.0)))
+                .text_size(px(fpx(ui_scale, font_scale, 10.0)))
+                .line_height(px(fpx(ui_scale, font_scale, 16.0)))
                 .text_color(palette.text_placeholder)
                 .text_right()
                 .child(line_numbers),
@@ -102,8 +103,8 @@ pub(super) fn render_code_main(
                 .flex_1()
                 .min_w_0()
                 .font_family(mono_font_family())
-                .text_size(px(spx(ui_scale, 10.5)))
-                .line_height(px(spx(ui_scale, 16.0)))
+                .text_size(px(fpx(ui_scale, font_scale, 10.5)))
+                .line_height(px(fpx(ui_scale, font_scale, 16.0)))
                 .text_color(palette.text_primary)
                 .child(if highlights.is_empty() {
                     StyledText::new(visible).into_any_element()
@@ -129,6 +130,7 @@ pub(super) fn render_plain_text_main(
     let copied_badge = props.copied_badge;
     let search_query = props.search_query;
     let ui_scale = props.ui_scale;
+    let font_scale = props.font_scale.clamp(0.75, 1.8);
     let on_copy_snippet = Rc::clone(&callbacks.on_copy_snippet);
     let plain_full = item.full_text.clone();
     let plain_copied = copied_badge == Some("plain-copy-btn");
@@ -215,8 +217,8 @@ pub(super) fn render_plain_text_main(
                         "preview-plain-selectable",
                         textarea,
                         SelectableTextSpec {
-                            font_px: spx(ui_scale, 11.5),
-                            line_px: spx(ui_scale, 17.5),
+                            font_px: fpx(ui_scale, font_scale, 11.5),
+                            line_px: fpx(ui_scale, font_scale, 17.5),
                             font_family: ui_font_family().into(),
                             text_color: palette.text_primary,
                             primary_modifier_is_command:
@@ -233,8 +235,8 @@ pub(super) fn render_plain_text_main(
                     .min_h_0()
                     .w_full()
                     .overflow_y_scroll()
-                    .text_size(px(spx(ui_scale, 11.5)))
-                    .line_height(px(spx(ui_scale, 17.5)))
+                    .text_size(px(fpx(ui_scale, font_scale, 11.5)))
+                    .line_height(px(fpx(ui_scale, font_scale, 17.5)))
                     .text_color(palette.text_primary)
                     .child(if highlights.is_empty() {
                         StyledText::new(body_text).into_any_element()

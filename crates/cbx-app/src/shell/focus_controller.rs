@@ -653,12 +653,20 @@ impl ShellController {
 
         let in_capsule = ws_stage == FloatingStage::MiniCapsuleIdle;
         let over_preview = self.is_pointer_over_hover_preview(cx);
-        let cursor_over_opt = self
+        let raw_cursor_over_opt = self
             .runtime
             .platform
             .window_focus
             .is_cursor_over_main_window()
             .map(|over_main| over_main || over_preview);
+        // While shrinking back to the mini-capsule, the OS window still occupies the full panel
+        // footprint; avoid mistaking pointer presence over transparent empty corners for re-entry
+        // onto the shrinking card (`shell_el.on_hover` handles exact visible-card re-entry).
+        let cursor_over_opt = if ws_closing_to_idle && raw_cursor_over_opt == Some(true) {
+            None
+        } else {
+            raw_cursor_over_opt
+        };
         let hover_state_changed = cursor_over_opt.is_some_and(|over| over != ws_pointer_over);
         let capsule_timer_pending = (in_capsule && ws_pointer_over && ws_hover_entered.is_some())
             || (ws_stage == FloatingStage::FullPanel
@@ -948,6 +956,7 @@ impl ShellController {
                     self.awaiting_initial_focus = false;
                     self.panel_opened_at = None;
                     self.blur_started_at = None;
+                    self.last_blur_dismiss_at = Some(now);
                     if effective_blur_behavior(&cfg) == WindowBlurBehavior::DockRightCapsule {
                         self.enter_standby_for_config(cx);
                     } else {

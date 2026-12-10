@@ -6,8 +6,8 @@ use std::time::Instant;
 use cbx_model::{LayoutSpec, TrayAction};
 pub use cbx_shell_fsm::{TRAY_MENU_HEIGHT, TRAY_MENU_WIDTH};
 use cbx_ui_primitives::{
-    AppIcon, MotionSpec, ThemePalette, app_icon, brand_app_icon, ease_out_expo_cubic, lerp_f32,
-    mono_font_family, ui_font_family,
+    AppIcon, MotionSpec, SpringConfig, SpringState, ThemePalette, app_icon, brand_app_icon,
+    damped_chrome_font_scale, fpx, lerp_f32, mono_font_family, ui_font_family,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -32,7 +32,8 @@ pub struct TrayMenuView {
     runtime: Rc<AppRuntime>,
     on_action: Rc<dyn Fn(TrayMenuCommand)>,
     focus_handle: FocusHandle,
-    entrance_started_at: Option<Instant>,
+    entrance_spring: Option<(SpringState, Instant)>,
+    entrance_frame_scheduled: bool,
 }
 
 impl Focusable for TrayMenuView {
@@ -55,8 +56,38 @@ impl TrayMenuView {
             runtime,
             on_action,
             focus_handle,
-            entrance_started_at: Some(Instant::now()),
+            entrance_spring: Some((
+                SpringState::new(0.0, 1.0, SpringConfig::popover()),
+                Instant::now(),
+            )),
+            entrance_frame_scheduled: false,
         }
+    }
+
+    fn step_entrance_spring(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> f32 {
+        let Some((mut spring, last_at)) = self.entrance_spring else {
+            return 1.0;
+        };
+        let now = Instant::now();
+        let p = spring
+            .step(now.saturating_duration_since(last_at).as_secs_f32())
+            .clamp(0.0, 1.0);
+        if spring.is_settled() {
+            self.entrance_spring = None;
+            return 1.0;
+        }
+        self.entrance_spring = Some((spring, now));
+        if !self.entrance_frame_scheduled {
+            self.entrance_frame_scheduled = true;
+            let weak = cx.weak_entity();
+            window.on_next_frame(move |_, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.entrance_frame_scheduled = false;
+                    cx.notify();
+                });
+            });
+        }
+        p
     }
 
     fn handle_key_down(
@@ -80,25 +111,20 @@ impl TrayMenuView {
 impl Render for TrayMenuView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let cfg = self.runtime.snapshot_config();
+        let tray_font = damped_chrome_font_scale(cfg.font_scale_factor());
         let palette = ThemePalette::resolve_for_config(&cfg, window.appearance());
         let is_paused = self.runtime.is_paused();
         let ignore_next_armed = self.runtime.is_ignore_next_copy_armed();
 
-        let p = if let Some(started_at) = self.entrance_started_at {
-            let raw = (started_at.elapsed().as_secs_f32() * 1000.0
-                / MotionSpec::TRAY_MENU_ENTER_MS)
-                .clamp(0.0, 1.0);
-            if raw < 1.0 {
-                window.request_animation_frame();
-                ease_out_expo_cubic(raw)
-            } else {
-                self.entrance_started_at = None;
-                1.0
-            }
+        let p = self.step_entrance_spring(window, cx);
+        let shadow_margin = window_shadow_margin();
+        // Offset vertically only inside a padded shadow canvas so fit-to-card native-shadow
+        // windows (macOS/Linux) never clip the bottom edge of the menu during entrance.
+        let offset_y = if shadow_margin > 0.0 {
+            lerp_f32(MotionSpec::TRAY_MENU_SLIDE_Y, 0.0, p)
         } else {
-            1.0
+            0.0
         };
-        let offset_y = lerp_f32(MotionSpec::TRAY_MENU_SLIDE_Y, 0.0, p);
 
         let pause_label = if is_paused {
             t!("tray.resume").into_owned()
@@ -210,6 +236,7 @@ impl Render for TrayMenuView {
                             shortcut: Some(cfg.toggle_hotkey.as_str()),
                             icon_color: palette.accent_blue,
                             label_color: palette.text_primary,
+                            font_scale: tray_font,
                         },
                         &palette,
                         cx.listener(|this, _, window, _| {
@@ -232,6 +259,7 @@ impl Render for TrayMenuView {
                             } else {
                                 palette.text_primary
                             },
+                            font_scale: tray_font,
                         },
                         &palette,
                         cx.listener(|this, _, window, _| {
@@ -257,6 +285,7 @@ impl Render for TrayMenuView {
                             } else {
                                 palette.text_primary
                             },
+                            font_scale: tray_font,
                         },
                         &palette,
                         cx.listener(|this, _, window, _| {
@@ -271,6 +300,7 @@ impl Render for TrayMenuView {
                             shortcut: None,
                             icon_color: palette.text_secondary,
                             label_color: palette.text_primary,
+                            font_scale: tray_font,
                         },
                         &palette,
                         cx.listener(|this, _, window, _| {
@@ -290,6 +320,7 @@ impl Render for TrayMenuView {
                             shortcut: None,
                             icon_color: palette.accent_red,
                             label_color: palette.accent_red,
+                            font_scale: tray_font,
                         },
                         &palette,
                         cx.listener(|this, _, window, _| {
@@ -307,6 +338,7 @@ struct TrayRowSpec<'a> {
     shortcut: Option<&'a str>,
     icon_color: Hsla,
     label_color: Hsla,
+    font_scale: f32,
 }
 
 fn tray_menu_row(
@@ -338,8 +370,8 @@ fn tray_menu_row(
                 .child(app_icon(spec.icon, 13.0, spec.icon_color))
                 .child(
                     div()
-                        .text_size(px(11.5))
-                        .line_height(px(15.0))
+                        .text_size(px(fpx(1.0, spec.font_scale, 11.5)))
+                        .line_height(px(fpx(1.0, spec.font_scale, 15.0)))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(spec.label_color)
                         .truncate()
@@ -351,8 +383,8 @@ fn tray_menu_row(
                 div()
                     .flex_shrink_0()
                     .font_family(mono_font_family())
-                    .text_size(px(9.5))
-                    .line_height(px(12.0))
+                    .text_size(px(fpx(1.0, spec.font_scale, 9.5)))
+                    .line_height(px(fpx(1.0, spec.font_scale, 12.0)))
                     .text_color(palette.text_muted)
                     .child(sc.to_owned()),
             )

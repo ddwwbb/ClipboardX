@@ -402,8 +402,9 @@ impl MotionSpec {
     pub const DRAWER_EXPAND_MS: f32 = 180.0;
     /// Capsule hover spring anticipation and hover open threshold.
     pub const CAPSULE_HOVER_SPRING_MS: f32 = 180.0;
-    pub const CAPSULE_HOVER_OPEN_MS: u64 = 20;
-    pub const CAPSULE_HOVER_ICON_SCALE: f32 = 1.14;
+    pub const CAPSULE_HOVER_OPEN_MS: u64 = 55;
+    pub const CAPSULE_HOVER_ICON_SCALE: f32 = 1.12;
+    pub const CAPSULE_DRAG_ICON_SCALE: f32 = 0.94;
     /// Panel to mini-capsule collapse duration.
     pub const CAPSULE_COLLAPSE_MS: f32 = 180.0;
     /// Mini-capsule to main panel expansion duration.
@@ -411,10 +412,10 @@ impl MotionSpec {
     /// Global dark/light theme cross-fade duration.
     pub const THEME_CROSSFADE_MS: f32 = 280.0;
     /// Settings view enter and exit transition durations and offsets.
-    pub const SETTINGS_ENTER_MS: f32 = 220.0;
-    pub const SETTINGS_ENTER_SLIDE_X: f32 = 16.0;
-    pub const SETTINGS_EXIT_MS: f32 = 220.0;
-    pub const SETTINGS_EXIT_SLIDE_X: f32 = -12.0;
+    pub const SETTINGS_ENTER_MS: f32 = 180.0;
+    pub const SETTINGS_ENTER_SLIDE_X: f32 = 10.0;
+    pub const SETTINGS_EXIT_MS: f32 = 180.0;
+    pub const SETTINGS_EXIT_SLIDE_X: f32 = -8.0;
     /// Slim image hover preview card popup delay (`160ms`) and entrance slide offset.
     pub const IMAGE_HOVER_DELAY_MS: u64 = 160;
     pub const IMAGE_HOVER_ENTER_MS: f32 = 150.0;

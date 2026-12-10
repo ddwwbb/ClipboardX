@@ -506,9 +506,48 @@ pub(crate) unsafe fn window_frame_rect_phys(win: *mut c_void) -> ScreenRect {
 
 pub(crate) unsafe fn set_window_frame_phys(win: *mut c_void, x: i32, y: i32, w: i32, h: i32) {
     let rect = phys_rect_to_cocoa(x, y, w, h);
-    // SAFETY: Caller verified `win` is a live `NSWindow*`.
+    // SAFETY: Caller verified `win` is a live `NSWindow*`. When resizing, wrap `setFrame:` and
+    // synchronous `CAMetalLayer` `displayIfNeeded` inside a single disabled-actions `CATransaction`
+    // so GPUI's `displayLayer:` (`presentsWithTransaction = YES`) commits the resized Metal
+    // drawable atomically with the `NSWindow` frame change — eliminating 1-frame stretched/squashed
+    // texture flashes during `Dual -> Slim` and `FullPanel -> MiniCapsuleIdle` shrinks.
     unsafe {
-        msg_void_set_frame(win, rect, true, false);
+        let old_frame = msg_rect0(win, sel(c"frame"));
+        let size_changed = (old_frame.size.width - rect.size.width).abs() > 0.25
+            || (old_frame.size.height - rect.size.height).abs() > 0.25;
+        if !size_changed {
+            msg_void_set_frame(win, rect, false, false);
+            return;
+        }
+        let ca_tx = cls(c"CATransaction");
+        if !ca_tx.is_null() {
+            msg_void0(ca_tx, sel(c"begin"));
+            msg_void1_bool(ca_tx, sel(c"setDisableActions:"), true);
+        }
+        msg_void_set_frame(win, rect, false, false);
+        let content_view = msg_ptr0(win, sel(c"contentView"));
+        if !content_view.is_null() {
+            let subviews = msg_ptr0(content_view, sel(c"subviews"));
+            let count = msg_usize0(subviews, sel(c"count"));
+            let obj_at = sel(c"objectAtIndex:");
+            let layer_sel = sel(c"layer");
+            let set_needs_display = sel(c"setNeedsDisplay");
+            let display_if_needed = sel(c"displayIfNeeded");
+            for i in 0..count {
+                let view = msg_ptr1_usize(subviews, obj_at, i);
+                if view.is_null() {
+                    continue;
+                }
+                let layer = msg_ptr0(view, layer_sel);
+                if !layer.is_null() {
+                    msg_void0(layer, set_needs_display);
+                    msg_void0(layer, display_if_needed);
+                }
+            }
+        }
+        if !ca_tx.is_null() {
+            msg_void0(ca_tx, sel(c"commit"));
+        }
     }
 }
 

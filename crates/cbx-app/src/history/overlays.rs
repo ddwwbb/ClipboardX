@@ -1073,8 +1073,12 @@ mod tests {
 
     use super::*;
 
-    fn sample_clip_summary(kind: ClipKind, ocr_text: &str, pinned_top: bool) -> Box<ClipRowMeta> {
-        Box::new(ClipRowMeta {
+    fn sample_clip_summary(
+        kind: ClipKind,
+        ocr_text: &str,
+        pinned_top: bool,
+    ) -> super::super::SharedClipRow {
+        super::super::SharedClipRow::single(ClipRowMeta {
             id: ClipItemId(1),
             content_hash: "abc".to_owned(),
             kind,

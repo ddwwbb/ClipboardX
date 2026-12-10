@@ -29,9 +29,9 @@ use cbx_platform::{
     CapturedHotkeyEvent, HotkeyCaptureSubscription, is_reserved_system_hotkey, parse_hotkey,
 };
 use cbx_ui_primitives::{
-    AppIcon, KitIcon, ThemePalette, app_icon, brand_app_icon, inter_font_family, kit_icon,
-    reset_blind_drag_click_guard, settings_close_button, sync_component_theme, ui_font_family,
-    was_blind_drag_consumed,
+    AppIcon, KitIcon, ThemePalette, app_icon, brand_app_icon, damped_chrome_font_scale, fpx,
+    inter_font_family, kit_icon, reset_blind_drag_click_guard, settings_close_button,
+    sync_component_theme, ui_font_family, was_blind_drag_consumed,
 };
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
@@ -867,8 +867,20 @@ impl SettingsView {
                                                         ))
                                                         .child(
                                                             div()
-                                                                .text_size(px(spx(s, 10.5)))
-                                                                .line_height(px(spx(s, 13.5)))
+                                                                .text_size(px(fpx(
+                                                                    s,
+                                                                    damped_chrome_font_scale(
+                                                                        cfg.font_scale_factor(),
+                                                                    ),
+                                                                    10.5,
+                                                                )))
+                                                                .line_height(px(fpx(
+                                                                    s,
+                                                                    damped_chrome_font_scale(
+                                                                        cfg.font_scale_factor(),
+                                                                    ),
+                                                                    13.5,
+                                                                )))
                                                                 .font_weight(if active {
                                                                     bold
                                                                 } else {
@@ -966,6 +978,7 @@ impl Render for SettingsView {
         let palette = self.palette.clone();
         let cfg = self.runtime.snapshot_config();
         let s = cfg.ui_scale_factor();
+        let header_font = damped_chrome_font_scale(cfg.font_scale_factor());
         let bold = ui_weight_bold();
 
         let sidebar = self.render_sidebar(&cfg, &palette, cx);
@@ -1023,8 +1036,8 @@ impl Render for SettingsView {
                                     .gap(px(spx(s, 2.0)))
                                     .child(
                                         div()
-                                            .text_size(px(spx(s, 14.0)))
-                                            .line_height(px(spx(s, 18.0)))
+                                            .text_size(px(fpx(s, header_font, 14.0)))
+                                            .line_height(px(fpx(s, header_font, 18.0)))
                                             .font_weight(bold)
                                             .text_color(palette.text_primary)
                                             .truncate()
@@ -1032,8 +1045,8 @@ impl Render for SettingsView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(spx(s, 9.5)))
-                                            .line_height(px(spx(s, 12.5)))
+                                            .text_size(px(fpx(s, header_font, 9.5)))
+                                            .line_height(px(fpx(s, header_font, 12.5)))
                                             .text_color(palette.text_muted)
                                             .truncate()
                                             .child(subtitle),

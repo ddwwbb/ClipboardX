@@ -83,6 +83,26 @@ impl SettingsView {
             palette,
         );
 
+        let rt_click = Rc::clone(&self.runtime);
+        let dual_click_card = bento_switch_card(
+            "toggle-dual-click-preview",
+            bi(cfg.locale, "双栏单击预览", "Click to Preview in Dual Pane"),
+            bi(
+                cfg.locale,
+                "单击选中，双击或回车执行",
+                "Click to select, double-click or Enter to activate",
+            ),
+            cfg.dual_click_previews,
+            false,
+            s,
+            bold,
+            palette,
+            cx.listener(move |_, _, _, cx| {
+                rt_click.update_config(|c| c.dual_click_previews = !c.dual_click_previews);
+                cx.notify();
+            }),
+        );
+
         let rt_plain = Rc::clone(&self.runtime);
         let rt_move_top = Rc::clone(&self.runtime);
         let row_a = two_col_row(
@@ -334,6 +354,7 @@ impl SettingsView {
                 palette,
             ))
             .child(paste_mode_card)
+            .child(dual_click_card)
             .child(row_a)
             .child(dual_image_card)
             .child(hide_fav_card)

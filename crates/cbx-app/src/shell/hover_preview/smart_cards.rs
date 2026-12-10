@@ -22,7 +22,6 @@ use crate::history::preview::{
 use crate::i18n::current_locale;
 use crate::platform_bridge::{primary_modifier_is_command, ui_weight_bold};
 use crate::shell::hover_preview::HoverPreviewPopupView;
-use crate::shell::hover_preview::spec::hover_zoom_ui_scale;
 use crate::shell::hover_preview::view::HoverPreviewRenderParams;
 use crate::t;
 
@@ -42,7 +41,7 @@ impl HoverPreviewPopupView {
         } = params;
         let use_cmd = primary_modifier_is_command();
         let is_zh = current_locale().to_ascii_lowercase().starts_with("zh");
-        let ui_s = hover_zoom_ui_scale(self.zoom_steps);
+        let ui_s = self.effective_hover_ui_scale();
 
         match item.summary.subtype {
             SmartSubtype::Color => {
@@ -658,7 +657,7 @@ impl HoverPreviewPopupView {
         palette: &ThemePalette,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
-        let ui_s = hover_zoom_ui_scale(self.zoom_steps);
+        let ui_s = self.effective_hover_ui_scale();
         let zoom_pill = self.render_zoom_reset_pill(ui_s, palette, cx);
         let copy_label = t!("preview.copy");
         let user_copy_chip = self.copy_micro_chip(

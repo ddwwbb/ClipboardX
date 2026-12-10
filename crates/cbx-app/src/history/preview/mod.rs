@@ -20,7 +20,7 @@ pub use cbx_engine::parsers::{
 };
 use cbx_engine::{analyze_semantics, strip_tracking_params};
 use cbx_model::{ClipItem, ClipItemId, ClipKind, LayoutSpec, SemanticInsights, SmartSubtype};
-use cbx_ui_primitives::{ThemePalette, mono_font_family, spx};
+use cbx_ui_primitives::{ThemePalette, fpx, mono_font_family, spx};
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -341,6 +341,7 @@ pub struct PreviewRenderProps<'a> {
     pub ocr_running: bool,
     pub search_query: &'a str,
     pub ui_scale: f32,
+    pub font_scale: f32,
     pub right_pane_width: f32,
     pub selectable_textarea: Option<&'a Entity<TextareaState>>,
     pub selected_snippet: Option<String>,
@@ -356,6 +357,8 @@ pub fn render_preview_card(
     callbacks: &PreviewCallbacks,
 ) -> AnyElement {
     let ui_scale = props.ui_scale;
+    let font_scale = props.font_scale.clamp(0.75, 1.8);
+    let body_scale = (ui_scale * font_scale).clamp(0.75, 2.2);
     let custom_bottom_dock = props.custom_bottom_dock.take();
     let Some(item) = props.item else {
         let (title_text, hint_text) = if props.has_items {
@@ -394,14 +397,14 @@ pub fn render_preview_card(
             )
             .child(
                 div()
-                    .text_size(px(spx(ui_scale, 13.0)))
+                    .text_size(px(fpx(ui_scale, font_scale, 13.0)))
                     .font_weight(ui_weight_bold())
                     .text_color(palette.text_primary)
                     .child(title_text),
             )
             .child(
                 div()
-                    .text_size(px(spx(ui_scale, 11.0)))
+                    .text_size(px(fpx(ui_scale, font_scale, 11.0)))
                     .text_color(palette.text_muted)
                     .text_center()
                     .child(hint_text),
@@ -462,19 +465,19 @@ pub fn render_preview_card(
         props.copied_badge,
         props.mask_sensitive,
         props.reveal_sensitive,
-        ui_scale,
+        body_scale,
         palette,
         callbacks,
     );
 
     let main_body = if is_masked_sensitive && let Some(sensitive) = prep.semantic.sensitive.as_ref()
     {
-        render_masked_sensitive_body(sensitive, ui_scale, palette, callbacks)
+        render_masked_sensitive_body(sensitive, body_scale, palette, callbacks)
     } else if is_dedicated_cron_card && let Some(cron) = prep.semantic.cron.as_ref() {
         render_cron_card(
             cron,
             props.copied_badge,
-            ui_scale,
+            body_scale,
             palette,
             &callbacks.on_copy_snippet,
         )
@@ -483,7 +486,7 @@ pub fn render_preview_card(
             otp,
             &prep.plain_truncated,
             props.copied_badge,
-            ui_scale,
+            body_scale,
             palette,
             &callbacks.on_copy_snippet,
         )
@@ -528,13 +531,15 @@ fn render_main_section(
 ) -> AnyElement {
     let copied_badge = props.copied_badge;
     let ui_scale = props.ui_scale;
+    let font_scale = props.font_scale.clamp(0.75, 1.8);
+    let body_scale = (ui_scale * font_scale).clamp(0.75, 2.2);
     let selectable_textarea = props.selectable_textarea;
     match item.summary.kind {
         ClipKind::Image => render_image_main(item, prep, props, palette, callbacks),
         ClipKind::Files => render_files_main(
             prep,
             copied_badge,
-            ui_scale,
+            body_scale,
             palette,
             &callbacks.on_copy_snippet,
             &callbacks.on_reveal_file,
@@ -544,7 +549,7 @@ fn render_main_section(
                 item.summary.id,
                 prep,
                 copied_badge,
-                ui_scale,
+                body_scale,
                 palette,
                 callbacks,
             ),
@@ -552,7 +557,7 @@ fn render_main_section(
                 item,
                 prep,
                 copied_badge,
-                ui_scale,
+                body_scale,
                 palette,
                 &callbacks.on_copy_snippet,
                 &callbacks.on_open_url,
@@ -561,7 +566,7 @@ fn render_main_section(
                 prep,
                 copied_badge,
                 props.mask_sensitive && !props.reveal_sensitive,
-                ui_scale,
+                body_scale,
                 palette,
                 callbacks,
             ),
@@ -569,7 +574,7 @@ fn render_main_section(
                 item,
                 prep,
                 copied_badge,
-                ui_scale,
+                body_scale,
                 palette,
                 &callbacks.on_copy_snippet,
             ),
@@ -577,7 +582,7 @@ fn render_main_section(
                 prep,
                 props.image_preview.clone(),
                 copied_badge,
-                ui_scale,
+                body_scale,
                 palette,
                 &callbacks.on_copy_snippet,
             ),
@@ -586,6 +591,7 @@ fn render_main_section(
                 prep,
                 selectable_textarea,
                 ui_scale,
+                font_scale,
                 palette,
                 callbacks,
             ),

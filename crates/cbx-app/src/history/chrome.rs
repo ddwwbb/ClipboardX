@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use cbx_model::{FilterTab, VaultUnlockPolicy};
 use cbx_ui_primitives::{
-    AppIcon, KeycapTone, KitIcon, ThemePalette, app_icon, brand_app_icon, input_shield,
-    inter_font_family, is_blind_dragging, keycap_pill, kit_icon, reset_blind_drag_click_guard, spx,
-    was_blind_drag_consumed,
+    AppIcon, KeycapTone, KitIcon, ThemePalette, app_icon, brand_app_icon, damped_chrome_font_scale,
+    fpx, input_shield, inter_font_family, is_blind_dragging, keycap_pill, kit_icon,
+    reset_blind_drag_click_guard, spx, was_blind_drag_consumed,
 };
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::*;
@@ -38,6 +38,7 @@ pub(super) struct PanelChromeCtx<'a> {
     pub(super) is_compact_single_line: bool,
     pub(super) has_update_badge: bool,
     pub(super) ui_scale: f32,
+    pub(super) font_scale: f32,
 }
 
 impl HistoryPanel {
@@ -55,20 +56,22 @@ impl HistoryPanel {
         let vault_unlocked = ctx.vault_unlocked;
         let is_paused = ctx.is_paused;
         let ui_scale = ctx.ui_scale;
+        let font_scale = ctx.font_scale;
+        let chrome_font = damped_chrome_font_scale(font_scale);
         let has_update_badge = ctx.has_update_badge;
 
-        let bar_h = spx(ui_scale, 26.0);
+        let bar_h = spx(ui_scale, (26.0 * chrome_font.max(1.0)).round());
         let bar_gap = spx(ui_scale, 5.5);
         let btn_gap = spx(ui_scale, 4.5);
-        let brand_sz = spx(ui_scale, 26.0);
+        let brand_sz = bar_h;
         let ctrl_r = spx(ui_scale, 7.0);
         let search_r = ctrl_r;
         let search_pl = spx(ui_scale, 8.5);
         let search_pr = spx(ui_scale, 8.0);
         let search_gap = spx(ui_scale, 5.5);
         let search_icon_sz = spx(ui_scale, 12.0);
-        let search_font_sz = spx(ui_scale, 11.0);
-        let search_line_h = spx(ui_scale, 15.0);
+        let search_font_sz = fpx(ui_scale, chrome_font, 11.0);
+        let search_line_h = fpx(ui_scale, chrome_font, 15.0);
 
         let has_query = !self.search_query.trim().is_empty();
         let search_icon_fg = if has_query {
@@ -610,14 +613,15 @@ impl HistoryPanel {
     ) -> AnyElement {
         let palette = ctx.palette;
         let ui_scale = ctx.ui_scale;
+        let chrome_font = damped_chrome_font_scale(ctx.font_scale);
 
-        let track_h = spx(ui_scale, 26.0);
+        let track_h = spx(ui_scale, (26.0 * chrome_font.max(1.0)).round());
         let track_r = spx(ui_scale, 8.0);
         let track_pad = spx(ui_scale, 2.0);
         let item_gap = spx(ui_scale, 1.0);
         let pill_r = spx(ui_scale, 6.0);
-        let font_sz = spx(ui_scale, 10.0);
-        let line_h = spx(ui_scale, 14.0);
+        let font_sz = fpx(ui_scale, chrome_font, 10.0);
+        let line_h = fpx(ui_scale, chrome_font, 14.0);
 
         let tab_count = FilterTab::ALL_FULL.len().max(1) as f32;
         let spring_moving = !self.tab_spring.is_settled();
@@ -991,6 +995,8 @@ impl HistoryPanel {
             } else {
                 crate::t!("footer.vault_hint").to_string()
             }
+        } else if self.dual_click_previews() {
+            format!("{count_text} · {}", crate::t!("footer.dual_preview_hint"))
         } else if ctx.is_compact_single_line {
             let raw = crate::t!("footer.slim_compact_hint").to_string();
             let hint = if use_cmd {
@@ -1001,6 +1007,24 @@ impl HistoryPanel {
             format!("{count_text} · {hint}")
         } else {
             format!("{count_text} · {}", crate::t!("footer.slim_hint"))
+        };
+
+        let can_activate = !slim_visual
+            && !is_accounts
+            && !self.is_dual_batch_mode()
+            && !self.is_editing_inline()
+            && self
+                .active_index
+                .and_then(|index| self.rows.get(index))
+                .is_some_and(|row| matches!(row, super::RowEntry::Clip(_)));
+        let cfg = self.runtime.snapshot_config();
+        let will_auto_paste = cfg.paste_mode == cbx_model::PasteActionMode::AutoPaste
+            && self.runtime.capabilities().auto_paste
+            && self.runtime.current_foreground_target().is_some();
+        let activation_label = if will_auto_paste {
+            crate::t!("footer.key_paste")
+        } else {
+            crate::t!("settings.general.paste_copy_short")
         };
 
         let group_keycap = if use_cmd { "⌘K" } else { "^K" };
@@ -1076,12 +1100,31 @@ impl HistoryPanel {
                             .flex()
                             .items_center()
                             .gap(px(spx(ui_scale, 8.0)))
-                            .child(footer_keycap_hint(
-                                "↵",
-                                &crate::t!("footer.key_paste"),
-                                ui_scale,
-                                palette,
-                            ))
+                            .when(can_activate, |el| {
+                                el.child(
+                                    div()
+                                        .id("activate-history-selection")
+                                        .cursor_pointer()
+                                        .px(px(spx(ui_scale, 5.0)))
+                                        .rounded(px(spx(ui_scale, 4.0)))
+                                        .bg(palette.accent_blue_soft)
+                                        .on_click(cx.listener(move |panel, _, _, cx| {
+                                            if !was_blind_drag_consumed() {
+                                                panel.activate_selected_with_mode(
+                                                    false,
+                                                    !will_auto_paste,
+                                                    cx,
+                                                );
+                                            }
+                                        }))
+                                        .child(footer_keycap_hint(
+                                            "↵",
+                                            &activation_label,
+                                            ui_scale,
+                                            palette,
+                                        )),
+                                )
+                            })
                             .child(footer_keycap_hint(
                                 "Space",
                                 &crate::t!("footer.key_original"),

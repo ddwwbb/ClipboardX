@@ -20,32 +20,48 @@ use gpui_kit::{
 /// Duration of the capture-confirmation pulse feedback after a new clip arrives.
 pub const CAPSULE_PULSE_MS: f32 = 650.0;
 
-/// Evaluates `(panel_content_opacity, capsule_glass_blend)` across resting states and active
-/// `FullPanel <-> MiniCapsuleIdle` morph transitions so the shrinking shell cross-dissolves
-/// smoothly into translucent liquid optical glass with its brand mark instead of flashing an
-/// opaque white blank pill at the tail of the collapse animation.
+/// Evaluates `(panel_content_opacity, capsule_glass_blend)` from a continuous normalized
+/// `capsule_openness` (`0.0 = MiniCapsuleIdle`, `1.0 = FullPanel`) so expand, collapse, and
+/// mid-flight reversals cross-dissolve smoothly without ever flashing an opaque blank shell.
 pub fn compute_capsule_morph_blend(
     is_capsule_mode: bool,
-    closing_progress: Option<f32>,
-    expanding_progress: Option<f32>,
+    capsule_openness: Option<f32>,
     locked_capsule_handoff: bool,
 ) -> (f32, f32) {
     if is_capsule_mode || locked_capsule_handoff {
         return (0.0, 1.0);
     }
-    if let Some(p) = closing_progress {
-        let clamped = p.clamp(0.0, 1.0);
-        let panel_opacity = (1.0 - clamped / 0.58).clamp(0.0, 1.0);
-        let glass_blend = ((clamped - 0.32) / 0.68).clamp(0.0, 1.0);
-        return (panel_opacity, glass_blend);
-    }
-    if let Some(p) = expanding_progress {
-        let clamped = p.clamp(0.0, 1.0);
-        let panel_opacity = ((clamped - 0.08) / 0.92).clamp(0.0, 1.0);
-        let glass_blend = (1.0 - clamped / 0.45).clamp(0.0, 1.0);
+    if let Some(openness) = capsule_openness {
+        let o = openness.clamp(0.0, 1.0);
+        let panel_opacity = ((o - 0.10) / 0.70).clamp(0.0, 1.0);
+        let glass_blend = (1.0 - o / 0.55).clamp(0.0, 1.0);
         return (panel_opacity, glass_blend);
     }
     (1.0, 0.0)
+}
+
+/// Computes the panel-content offset `(left, top)` inside the morphing shell container so
+/// full-panel content stays spatially anchored in screen space while adding a subtle directional
+/// parallax emerging from (or tucking toward) `capsule_anchor_center`.
+pub fn compute_morph_content_offset(
+    shell_x: f32,
+    shell_y: f32,
+    inner_w: f32,
+    inner_h: f32,
+    capsule_anchor_center: Option<(f32, f32)>,
+    openness: f32,
+) -> (f32, f32) {
+    let closed_factor = (1.0 - openness.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    let (parallax_x, parallax_y) = if let Some((anchor_cx, anchor_cy)) = capsule_anchor_center {
+        let half_w = (inner_w * 0.5).max(1.0);
+        let half_h = (inner_h * 0.5).max(1.0);
+        let dir_x = ((anchor_cx - half_w) / half_w).clamp(-1.0, 1.0);
+        let dir_y = ((anchor_cy - half_h) / half_h).clamp(-1.0, 1.0);
+        (dir_x * 10.0 * closed_factor, dir_y * 8.0 * closed_factor)
+    } else {
+        (0.0, 0.0)
+    };
+    (-shell_x + parallax_x, -shell_y + parallax_y)
 }
 
 /// Borderless liquid optical glass material parameters for the floating mini-capsule shell.
@@ -133,16 +149,23 @@ pub fn capsule_liquid_glass_style_blended(
     };
     let tl = lerp_hsla_rgba(palette.bg_window, target_tl, blend);
     let br = lerp_hsla_rgba(palette.bg_window, target_br, blend);
-    let shadows = full_glass
+    let inv_blend = 1.0 - blend;
+    let mut shadows: Vec<BoxShadow> = full_glass
         .shadows
         .into_iter()
-        .map(|mut s| {
-            if s.inset {
-                s.color.a *= blend;
-            }
-            s
+        .filter_map(|mut s| {
+            s.color.a *= blend;
+            (s.color.a > 0.002).then_some(s)
         })
         .collect();
+    if inv_blend > 0.002 {
+        for mut s in palette.window_shadows() {
+            s.color.a *= inv_blend;
+            if s.color.a > 0.002 {
+                shadows.push(s);
+            }
+        }
+    }
     CapsuleLiquidGlassStyle {
         bg: glass_gradient(tl, br),
         shadows,
@@ -501,10 +524,10 @@ pub fn render_idle_mini_capsule(
     let base_icon = if has_queue_badge { 20.0 } else { 24.0 };
     let icon_sz = (base_icon * icon_scale).clamp(16.0, 28.0);
     let pulse = pulse_strength.clamp(0.0, 1.0);
-    let (sheen_left, sheen_w, sheen_h) = if is_horizontal {
-        (7.0, 44.0, 13.0)
+    let (sheen_w, sheen_h) = if is_horizontal {
+        (44.0, 13.0)
     } else {
-        (5.5, 27.0, 17.0)
+        (27.0, 17.0)
     };
     let sheen_top_alpha = if palette.is_dark { 0.18 } else { 0.65 };
     let sheen_bg = linear_gradient(
@@ -544,11 +567,17 @@ pub fn render_idle_mini_capsule(
             div()
                 .absolute()
                 .top(px(2.0))
-                .left(px(sheen_left))
-                .w(px(sheen_w))
-                .h(px(sheen_h))
-                .rounded(px(999.0))
-                .bg(sheen_bg),
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(sheen_w))
+                        .h(px(sheen_h))
+                        .rounded(px(999.0))
+                        .bg(sheen_bg),
+                ),
         )
         .child(
             div()
@@ -744,60 +773,85 @@ mod tests {
 
     #[test]
     fn counterexample_closing_to_capsule_never_renders_opaque_white_blank_shell_at_tail() {
-        // Previously, once `p >= 0.74` during `ShrinkToCapsuleIdle` (and while `locked_shell_hide_content`
-        // waited for the native resize), panel content had faded to `0.0` while the shell still rendered
-        // `palette.bg_window` (`#FFFFFF` alpha `1.0`) without the liquid-glass material or capsule icon,
-        // causing a visible white flash right as the capsule landed.
-        for tail_p in [0.60_f32, 0.75, 0.90, 1.0] {
+        // Closing to capsule moves `openness` from `1.0 -> 0.0`; near the tail (`openness <= 0.40`)
+        // the liquid-glass material and brand mark must already be visible so no opaque white blank
+        // shell ever flashes as the capsule lands.
+        for tail_openness in [0.35_f32, 0.25, 0.10, 0.0] {
             let (panel_alpha, glass_blend) =
-                compute_capsule_morph_blend(false, Some(tail_p), None, false);
-            assert_eq!(panel_alpha, 0.0);
+                compute_capsule_morph_blend(false, Some(tail_openness), false);
+            if tail_openness <= 0.10 {
+                assert_eq!(panel_alpha, 0.0);
+            }
             assert!(
-                glass_blend > 0.40,
-                "tail progress {tail_p} must already show liquid glass + icon instead of blank white: {glass_blend}"
+                glass_blend > 0.35,
+                "tail openness {tail_openness} must already show liquid glass + icon instead of blank white: {glass_blend}"
             );
         }
         assert_eq!(
-            compute_capsule_morph_blend(false, Some(1.0), None, false),
+            compute_capsule_morph_blend(false, Some(0.0), false),
             (0.0, 1.0)
         );
-        assert_eq!(
-            compute_capsule_morph_blend(false, None, None, true),
-            (0.0, 1.0)
-        );
+        assert_eq!(compute_capsule_morph_blend(false, None, true), (0.0, 1.0));
     }
 
     #[test]
     fn property_capsule_morph_blend_stays_bounded_and_monotonic_across_transitions() {
-        let mut prev_close_panel = 1.0_f32;
-        let mut prev_close_glass = 0.0_f32;
-        let mut prev_open_panel = 0.0_f32;
-        let mut prev_open_glass = 1.0_f32;
+        let mut prev_panel = 0.0_f32;
+        let mut prev_glass = 1.0_f32;
 
         for step in 0..=100 {
-            let p = step as f32 / 100.0;
-            let (cp, cg) = compute_capsule_morph_blend(false, Some(p), None, false);
-            assert!((0.0..=1.0).contains(&cp) && (0.0..=1.0).contains(&cg));
-            assert!(cp <= prev_close_panel + 1e-6);
-            assert!(cg >= prev_close_glass - 1e-6);
-            // At no point during collapse may both panel content and capsule glass/icon vanish simultaneously.
+            let openness = step as f32 / 100.0;
+            let (panel, glass) = compute_capsule_morph_blend(false, Some(openness), false);
+            assert!((0.0..=1.0).contains(&panel) && (0.0..=1.0).contains(&glass));
+            assert!(panel >= prev_panel - 1e-6);
+            assert!(glass <= prev_glass + 1e-6);
+            // At no openness level may both panel content and capsule glass/icon vanish together.
             assert!(
-                cp + cg > 0.25,
-                "collapse frame p={p} left an empty shell: panel={cp}, glass={cg}"
+                panel + glass > 0.60,
+                "morph frame openness={openness} left an empty shell: panel={panel}, glass={glass}"
             );
-            prev_close_panel = cp;
-            prev_close_glass = cg;
-
-            let (op, og) = compute_capsule_morph_blend(false, None, Some(p), false);
-            assert!((0.0..=1.0).contains(&op) && (0.0..=1.0).contains(&og));
-            assert!(op >= prev_open_panel - 1e-6);
-            assert!(og <= prev_open_glass + 1e-6);
-            assert!(
-                op + og > 0.30,
-                "expand frame p={p} left an empty shell: panel={op}, glass={og}"
-            );
-            prev_open_panel = op;
-            prev_open_glass = og;
+            prev_panel = panel;
+            prev_glass = glass;
         }
+        assert_eq!(
+            compute_capsule_morph_blend(false, Some(1.0), false),
+            (1.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn morph_content_offset_locks_panel_spatially_with_bounded_directional_parallax() {
+        let settled =
+            compute_morph_content_offset(0.0, 0.0, 700.0, 440.0, Some((681.0, 220.0)), 1.0);
+        assert_eq!(settled, (0.0, 0.0));
+
+        let mid =
+            compute_morph_content_offset(331.0, 95.0, 700.0, 440.0, Some((681.0, 220.0)), 0.5);
+        // Spatial anchor `-331.0` plus positive rightward parallax (~+4.7px) toward right-docked capsule.
+        assert!(
+            mid.0 > -331.0 && mid.0 < -325.0,
+            "unexpected mid.x = {}",
+            mid.0
+        );
+        assert!(
+            (mid.1 - (-95.0)).abs() < 0.05,
+            "unexpected mid.y = {}",
+            mid.1
+        );
+    }
+
+    #[test]
+    fn blended_glass_shadows_converge_continuously_without_midpoint_pop() {
+        let palette = ThemePalette::from_theme_id(cbx_model::AppConfig::default().light_theme);
+        let at_zero = capsule_liquid_glass_style_blended(&palette, true, false, 0.0, 0.0);
+        let near_zero = capsule_liquid_glass_style_blended(&palette, true, false, 0.0, 0.02);
+        let alpha_sum = |style: &CapsuleLiquidGlassStyle| -> f32 {
+            style.shadows.iter().map(|s| s.color.a).sum()
+        };
+        let delta = (alpha_sum(&near_zero) - alpha_sum(&at_zero)).abs();
+        assert!(
+            delta < 0.05,
+            "shadow alpha must transition smoothly near blend=0 without popping (delta={delta})"
+        );
     }
 }

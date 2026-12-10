@@ -54,6 +54,31 @@ pub fn spx(ui_scale: f32, base: f32) -> f32 {
     ((base * ui_scale) * 2.0).round() / 2.0
 }
 
+/// Scales a typography metric (`text_size` or `line_height`) by both `ui_scale` and user-configured
+/// display `font_scale`, snapping cleanly to half-pixel increments.
+#[inline]
+pub fn fpx(ui_scale: f32, font_scale: f32, base: f32) -> f32 {
+    let safe_font = if font_scale.is_finite() {
+        font_scale.clamp(0.75, 1.8)
+    } else {
+        1.0
+    };
+    spx(ui_scale * safe_font, base)
+}
+
+/// Computes a gently damped font scale multiplier for compact fixed-width chrome bars
+/// (filter tabs, status pills, footer hints) so large text preferences remain legible without
+/// overflowing horizontal slot budgets.
+#[inline]
+pub fn damped_chrome_font_scale(font_scale: f32) -> f32 {
+    let safe = if font_scale.is_finite() {
+        font_scale.clamp(0.80, 1.60)
+    } else {
+        1.0
+    };
+    (1.0 + (safe - 1.0) * 0.65).clamp(0.85, 1.32)
+}
+
 static WINDOW_INPUT_ARBITER: OnceLock<Mutex<WindowInputArbiter>> = OnceLock::new();
 
 /// Invokes `f` under the process-wide [`WindowInputArbiter`] lock so blind window dragging,
@@ -615,5 +640,19 @@ mod tests {
         assert!(!was_blind_drag_consumed());
 
         reset_window_input_arbiter();
+    }
+
+    #[test]
+    fn fpx_and_damped_chrome_font_scale_clamp_and_snap_cleanly() {
+        assert_eq!(fpx(1.0, 1.0, 11.5), 11.5);
+        assert_eq!(fpx(1.0, 1.3, 10.0), 13.0);
+        assert_eq!(fpx(1.0, 0.5, 10.0), 7.5);
+        assert_eq!(fpx(1.0, 3.0, 10.0), 18.0);
+        assert_eq!(fpx(1.0, f32::NAN, 12.0), 12.0);
+
+        assert!((damped_chrome_font_scale(0.80) - 0.87).abs() < 1e-6);
+        assert!((damped_chrome_font_scale(1.00) - 1.00).abs() < 1e-6);
+        assert!((damped_chrome_font_scale(1.60) - 1.32).abs() < 1e-6);
+        assert!((damped_chrome_font_scale(f32::INFINITY) - 1.00).abs() < 1e-6);
     }
 }

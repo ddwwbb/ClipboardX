@@ -5,16 +5,16 @@
 
 use std::rc::Rc;
 
-use cbx_model::{AppConfig, LayoutSpec, ListItemStyle, RgbHex, ThemeId, ThemeMode, UiFontScale};
+use cbx_model::{AppConfig, LayoutSpec, ListItemStyle, RgbHex, ThemeId, ThemeMode};
 use cbx_ui_primitives::{
-    ThemePalette, hex_to_hsla, inter_font_family, mono_font_family, parse_hex_str_hsla,
-    was_blind_drag_consumed,
+    ThemePalette, fpx, hex_to_hsla, inter_font_family, mono_font_family, parse_hex_str_hsla,
+    ui_font_family, was_blind_drag_consumed,
 };
 use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, FontWeight, SharedString, Window, div, px};
 
-use crate::platform_bridge::ui_weight_bold;
+use crate::platform_bridge::{platform_meta_key_label, ui_weight_bold};
 
 use super::SettingsView;
 use super::shared::{
@@ -332,39 +332,7 @@ impl SettingsView {
             palette,
         );
 
-        let font_spec = SegmentedTrackSpec {
-            pill_pad_y: 3.0,
-            pill_pad_x: 8.0,
-            font_px: 9.5,
-            ..SegmentedTrackSpec::settings_compact(s)
-        };
-        let font_items: Vec<(String, bool, SegmentClickHandler)> = UiFontScale::ALL
-            .iter()
-            .copied()
-            .map(|font_scale| {
-                let rt = Rc::clone(&self.runtime);
-                (
-                    crate::t!(font_scale.i18n_key()).into_owned(),
-                    cfg.ui_font_scale == font_scale,
-                    Rc::new(cx.listener(move |_, _, _, cx| {
-                        rt.update_config(|c| c.ui_font_scale = font_scale);
-                        cx.notify();
-                    })) as SegmentClickHandler,
-                )
-            })
-            .collect();
-        let font_density_card = bento_horizontal_card(
-            &crate::t!("settings.appearance.font_scale"),
-            None,
-            None,
-            segmented_track_bar("ui-font-scale-seg", font_spec, bold, font_items, palette),
-            8.0,
-            12.0,
-            12.0,
-            s,
-            bold,
-            palette,
-        );
+        let font_density_card = self.render_font_scale_card(cfg, s, bold, palette, cx);
 
         let ui_scale_card = self.render_ui_scale_card(cfg, s, bold, palette, cx);
 
@@ -834,6 +802,278 @@ impl SettingsView {
             bold_weight,
             palette,
         )
+    }
+
+    fn render_font_scale_card(
+        &self,
+        cfg: &AppConfig,
+        ui_scale: f32,
+        bold_weight: FontWeight,
+        palette: &ThemePalette,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let cur_pct = cfg.normalized_font_scale_percent();
+        let font_factor = cfg.font_scale_factor();
+        let meta = platform_meta_key_label();
+        let shortcut_hint = format!("{meta}- / {meta}+ / {meta}0");
+        let preset_spec = SegmentedTrackSpec {
+            pill_pad_y: 3.0,
+            pill_pad_x: 6.5,
+            font_px: 9.0,
+            ..SegmentedTrackSpec::settings_compact(ui_scale)
+        };
+        let preset_items: Vec<(String, bool, SegmentClickHandler)> = AppConfig::FONT_SCALE_PRESETS
+            .iter()
+            .copied()
+            .map(|pct| {
+                let rt = Rc::clone(&self.runtime);
+                (
+                    format!("{pct}%"),
+                    cur_pct == pct,
+                    Rc::new(cx.listener(move |_, _, _, cx| {
+                        rt.update_config(|c| c.set_font_scale_percent(pct));
+                        cx.notify();
+                    })) as SegmentClickHandler,
+                )
+            })
+            .collect();
+
+        let is_custom_pct = !AppConfig::FONT_SCALE_PRESETS.contains(&cur_pct);
+        let is_default_pct = cur_pct == AppConfig::FONT_SCALE_DEFAULT;
+        let rt_dec = Rc::clone(&self.runtime);
+        let rt_inc = Rc::clone(&self.runtime);
+        let rt_reset = Rc::clone(&self.runtime);
+
+        let controls = div()
+            .flex()
+            .items_center()
+            .gap(px(spx(ui_scale, 5.0)))
+            .child(segmented_track_bar(
+                "ui-font-scale-seg",
+                preset_spec,
+                bold_weight,
+                preset_items,
+                palette,
+            ))
+            .when(is_custom_pct, |el| {
+                el.child(
+                    div()
+                        .h(px(spx(ui_scale, 23.0)))
+                        .px(px(spx(ui_scale, 6.0)))
+                        .rounded(px(spx(ui_scale, 6.0)))
+                        .bg(palette.bg_selected)
+                        .flex()
+                        .items_center()
+                        .font_family(mono_font_family())
+                        .text_size(px(spx(ui_scale, 9.0)))
+                        .font_weight(bold_weight)
+                        .text_color(palette.accent_blue)
+                        .child(format!("{cur_pct}%")),
+                )
+            })
+            .child(card_action_btn(
+                "font-scale-dec",
+                "−",
+                23.0,
+                7.0,
+                10.0,
+                palette.bg_control_secondary,
+                palette.text_secondary,
+                bold_weight,
+                cur_pct <= AppConfig::FONT_SCALE_MIN,
+                false,
+                ui_scale,
+                cx.listener(move |_, _, _, cx| {
+                    rt_dec.update_config(|c| {
+                        let next = AppConfig::step_font_scale(
+                            c.normalized_font_scale_percent(),
+                            -(AppConfig::FONT_SCALE_STEP as i16),
+                        );
+                        c.set_font_scale_percent(next);
+                    });
+                    cx.notify();
+                }),
+            ))
+            .child(card_action_btn(
+                "font-scale-inc",
+                "+",
+                23.0,
+                7.0,
+                10.0,
+                palette.bg_control_secondary,
+                palette.text_secondary,
+                bold_weight,
+                cur_pct >= AppConfig::FONT_SCALE_MAX,
+                false,
+                ui_scale,
+                cx.listener(move |_, _, _, cx| {
+                    rt_inc.update_config(|c| {
+                        let next = AppConfig::step_font_scale(
+                            c.normalized_font_scale_percent(),
+                            AppConfig::FONT_SCALE_STEP as i16,
+                        );
+                        c.set_font_scale_percent(next);
+                    });
+                    cx.notify();
+                }),
+            ))
+            .when(!is_default_pct, |el| {
+                el.child(card_action_btn(
+                    "font-scale-reset",
+                    &crate::t!("settings.appearance.font_scale_reset"),
+                    23.0,
+                    7.0,
+                    9.0,
+                    palette.bg_control_secondary,
+                    palette.text_muted,
+                    FontWeight::MEDIUM,
+                    false,
+                    false,
+                    ui_scale,
+                    cx.listener(move |_, _, _, cx| {
+                        rt_reset.update_config(|c| {
+                            c.set_font_scale_percent(AppConfig::FONT_SCALE_DEFAULT);
+                        });
+                        cx.notify();
+                    }),
+                ))
+            });
+
+        let sample_body_px = fpx(ui_scale, font_factor, 11.5);
+        let sample_body_lh = fpx(ui_scale, font_factor, 15.5);
+        let sample_code_px = fpx(ui_scale, font_factor, 10.5);
+        let sample_code_lh = fpx(ui_scale, font_factor, 14.5);
+
+        bento_subcard(
+            9.0,
+            12.0,
+            8.0,
+            LayoutSpec::SETTINGS_CARD_RADIUS,
+            ui_scale,
+            palette,
+        )
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(spx(ui_scale, 10.0)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(spx(ui_scale, 1.5)))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(spx(ui_scale, 6.0)))
+                                .child(
+                                    div()
+                                        .text_size(px(spx(ui_scale, 11.0)))
+                                        .line_height(px(spx(ui_scale, 14.5)))
+                                        .font_weight(bold_weight)
+                                        .text_color(palette.text_primary)
+                                        .truncate()
+                                        .child(
+                                            crate::t!("settings.appearance.font_scale")
+                                                .into_owned(),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(spx(ui_scale, 5.0)))
+                                        .py(px(spx(ui_scale, 1.0)))
+                                        .rounded(px(spx(ui_scale, 4.0)))
+                                        .bg(palette.bg_surface)
+                                        .font_family(mono_font_family())
+                                        .text_size(px(spx(ui_scale, 8.5)))
+                                        .line_height(px(spx(ui_scale, 11.0)))
+                                        .text_color(palette.text_muted)
+                                        .child(shortcut_hint),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(spx(ui_scale, 9.0)))
+                                .line_height(px(spx(ui_scale, 12.0)))
+                                .text_color(palette.text_muted)
+                                .truncate()
+                                .child(
+                                    crate::t!("settings.appearance.font_scale_sub").into_owned(),
+                                ),
+                        ),
+                )
+                .child(controls),
+        )
+        .child(
+            div()
+                .w_full()
+                .rounded(px(spx(ui_scale, 7.0)))
+                .bg(palette.bg_surface)
+                .px(px(spx(ui_scale, 10.0)))
+                .py(px(spx(ui_scale, 7.0)))
+                .flex()
+                .flex_col()
+                .gap(px(spx(ui_scale, 3.5)))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(spx(ui_scale, 8.0)))
+                        .child(
+                            div()
+                                .text_size(px(spx(ui_scale, 8.5)))
+                                .line_height(px(spx(ui_scale, 11.0)))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette.text_muted)
+                                .child(
+                                    crate::t!("settings.appearance.font_scale_preview_label")
+                                        .into_owned(),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .font_family(mono_font_family())
+                                .text_size(px(spx(ui_scale, 8.5)))
+                                .line_height(px(spx(ui_scale, 11.0)))
+                                .text_color(palette.accent_blue)
+                                .child(format!("{cur_pct}% · {sample_body_px:.1}px")),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .font_family(ui_font_family())
+                        .text_size(px(sample_body_px))
+                        .line_height(px(sample_body_lh))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.text_primary)
+                        .truncate()
+                        .child(
+                            crate::t!("settings.appearance.font_scale_preview_sample")
+                                .into_owned(),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .font_family(mono_font_family())
+                        .text_size(px(sample_code_px))
+                        .line_height(px(sample_code_lh))
+                        .text_color(palette.text_secondary)
+                        .truncate()
+                        .child(format!(
+                            "font_scale = {cur_pct}% // body {sample_body_px:.1}px · code {sample_code_px:.1}px"
+                        )),
+                ),
+        )
+        .into_any_element()
     }
 }
 

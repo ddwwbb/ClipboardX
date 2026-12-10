@@ -525,7 +525,7 @@ mod tests {
     use super::*;
 
     fn row_clip(id: i64) -> RowEntry {
-        RowEntry::Clip(Box::new(ClipRowMeta {
+        RowEntry::Clip(super::super::SharedClipRow::single(ClipRowMeta {
             id: ClipItemId(id),
             content_hash: format!("h-{id}"),
             kind: ClipKind::Text,
@@ -625,19 +625,19 @@ mod tests {
     fn counterexample_select_all_unprotected_skips_pinned_and_favorited_while_manual_toggle_allows_them()
      {
         let mut fav = match row_clip(10) {
-            RowEntry::Clip(c) => c,
+            RowEntry::Clip(c) => (*c).clone(),
             RowEntry::Vault(_) => unreachable!(),
         };
         fav.is_pinned = true;
         let mut top_pin = match row_clip(20) {
-            RowEntry::Clip(c) => c,
+            RowEntry::Clip(c) => (*c).clone(),
             RowEntry::Vault(_) => unreachable!(),
         };
         top_pin.pin_order = Some(0);
         let rows = vec![
-            RowEntry::Clip(top_pin),
+            RowEntry::Clip(super::super::SharedClipRow::single(top_pin)),
             row_clip(21),
-            RowEntry::Clip(fav),
+            RowEntry::Clip(super::super::SharedClipRow::single(fav)),
             row_clip(22),
         ];
 

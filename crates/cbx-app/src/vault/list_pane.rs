@@ -5,13 +5,12 @@
 use std::rc::Rc;
 
 use cbx_model::{
-    AppConfig, LayoutSpec, ListItemStyle, UiFontScale, VaultFilterTab, VaultRowMeta,
-    resolve_vault_monogram,
+    AppConfig, LayoutSpec, ListItemStyle, VaultFilterTab, VaultRowMeta, resolve_vault_monogram,
 };
 use cbx_platform::AutofillAction;
 use cbx_ui_primitives::{
     AppIcon, KeycapTone, SeamlessRowGeometry, SegmentClickHandler, SegmentedTrackSpec,
-    ThemePalette, app_icon, inter_font_family, is_blind_dragging, keycap_pill,
+    ThemePalette, app_icon, fpx, inter_font_family, is_blind_dragging, keycap_pill,
     reset_blind_drag_click_guard, seamless_list_row_shell, segmented_track_bar, spx,
     type_badge_tile, was_blind_drag_consumed,
 };
@@ -32,7 +31,7 @@ pub struct VaultRowRenderSpec {
     pub is_slim: bool,
     pub vault_unlocked: bool,
     pub list_item_style: ListItemStyle,
-    pub font_scale: UiFontScale,
+    pub font_scale: f32,
     pub ui_scale: f32,
     pub primary_modifier_is_command: bool,
 }
@@ -90,7 +89,7 @@ pub fn render_vault_category_tabs(
 /// Resolves `(scaled_row_height, scaled_row_gap)` for a vault row under `spec`.
 pub(crate) fn resolve_vault_row_metrics(spec: VaultRowRenderSpec) -> (f32, f32) {
     let s = normalize_ui_scale(spec.ui_scale);
-    let font_factor = spec.font_scale.factor();
+    let font_factor = spec.font_scale.clamp(0.75, 1.8);
     let (base_h, core_h, base_gap) = if spec.list_item_style == ListItemStyle::CompactSingleLine {
         (
             LayoutSpec::LIST_ROW_COMPACT_SINGLE_HEIGHT,
@@ -186,7 +185,7 @@ pub fn render_vault_list_row(
             is_slim: false,
             vault_unlocked: true,
             list_item_style: ListItemStyle::DefaultTwoLine,
-            font_scale: UiFontScale::Compact,
+            font_scale: 1.0,
             ui_scale,
             primary_modifier_is_command: primary_modifier_is_command(),
         },
@@ -235,8 +234,8 @@ fn render_compact_single_vault_row(
         div()
             .flex_1()
             .min_w_0()
-            .text_size(px(spx(s, spec.font_scale.px(10.8))))
-            .line_height(px(spx(s, spec.font_scale.px(14.0))))
+            .text_size(px(fpx(s, spec.font_scale, 10.8)))
+            .line_height(px(fpx(s, spec.font_scale, 14.0)))
             .font_weight(if spec.is_active {
                 ui_weight_bold()
             } else {
@@ -467,8 +466,8 @@ fn render_slim_vault_row(
             .gap(px(spx(s.min(1.0), 2.0)))
             .child(
                 div()
-                    .text_size(px(spx(s, spec.font_scale.px(11.5))))
-                    .line_height(px(spx(s, spec.font_scale.px(15.0))))
+                    .text_size(px(fpx(s, spec.font_scale, 11.5)))
+                    .line_height(px(fpx(s, spec.font_scale, 15.0)))
                     .font_weight(if spec.is_active {
                         ui_weight_bold()
                     } else {
@@ -480,8 +479,8 @@ fn render_slim_vault_row(
             )
             .child(
                 div()
-                    .text_size(px(spx(s, spec.font_scale.px(9.5))))
-                    .line_height(px(spx(s, spec.font_scale.px(13.0))))
+                    .text_size(px(fpx(s, spec.font_scale, 9.5)))
+                    .line_height(px(fpx(s, spec.font_scale, 13.0)))
                     .text_color(palette.text_muted)
                     .truncate()
                     .child(entry.username.clone()),
@@ -520,8 +519,8 @@ fn render_dual_vault_row(
             .gap(px(spx(s.min(1.0), 2.0)))
             .child(
                 div()
-                    .text_size(px(spx(s, spec.font_scale.px(11.5))))
-                    .line_height(px(spx(s, spec.font_scale.px(15.0))))
+                    .text_size(px(fpx(s, spec.font_scale, 11.5)))
+                    .line_height(px(fpx(s, spec.font_scale, 15.0)))
                     .font_weight(if spec.is_active {
                         ui_weight_bold()
                     } else {
@@ -533,8 +532,8 @@ fn render_dual_vault_row(
             )
             .child(
                 div()
-                    .text_size(px(spx(s, spec.font_scale.px(9.5))))
-                    .line_height(px(spx(s, spec.font_scale.px(13.0))))
+                    .text_size(px(fpx(s, spec.font_scale, 9.5)))
+                    .line_height(px(fpx(s, spec.font_scale, 13.0)))
                     .text_color(palette.text_muted)
                     .truncate()
                     .child(entry.username.clone()),
@@ -573,7 +572,7 @@ mod tests {
             is_slim: false,
             vault_unlocked: true,
             list_item_style: ListItemStyle::DefaultTwoLine,
-            font_scale: UiFontScale::Compact,
+            font_scale: 1.0,
             ui_scale: 1.0,
             primary_modifier_is_command: true,
         };
@@ -623,7 +622,7 @@ mod tests {
         ];
         for is_slim in [false, true] {
             for style in styles {
-                for &font_scale in UiFontScale::ALL {
+                for &font_scale in &[0.85_f32, 1.0, 1.15, 1.3, 1.45, 1.6] {
                     for ui_scale in ui_scales {
                         let anchor = resolve_vault_row_metrics(VaultRowRenderSpec {
                             ix: 0,

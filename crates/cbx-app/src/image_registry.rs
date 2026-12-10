@@ -11,8 +11,8 @@ use gpui_kit::{Image, ImageFormat};
 use crate::runtime::AppRuntime;
 
 pub(crate) const MAX_SHARED_IMAGE_CACHE: usize = 24;
-/// Upper bound on decoded RGBA texture + encoded byte budget retained by the shared thumbnail LRU (`16 MiB`).
-pub const MAX_SHARED_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+/// Upper bound on decoded RGBA texture + encoded byte budget retained by the shared thumbnail LRU (`6 MiB`).
+pub const MAX_SHARED_IMAGE_BYTES: usize = 6 * 1024 * 1024;
 /// Strict entry cap for the dedicated full-resolution main preview image cache.
 pub const MAX_FULL_IMAGE_CACHE: usize = 3;
 /// Upper bound on decoded RGBA texture + encoded byte budget for full-resolution preview images (`24 MiB`).
@@ -93,9 +93,13 @@ impl BoundedImageLruCache {
     }
 
     /// Inserts `entry` and evicts least-recently-used entries until both count and byte budget
-    /// constraints are satisfied (always retaining the newly inserted entry), returning every
-    /// evicted `Arc<Image>` for explicit GPU atlas release.
+    /// constraints are satisfied. Oversized entries remain owned only by the requesting view.
     pub fn insert(&mut self, id: ClipItemId, entry: CachedImageThumb) -> Vec<Arc<Image>> {
+        let incoming_bytes = entry.estimated_bytes;
+        if incoming_bytes > self.max_bytes {
+            return Vec::new();
+        }
+
         let mut evicted = Vec::new();
         if let Some(prev) = self.entries.remove(&id) {
             self.total_bytes = self.total_bytes.saturating_sub(prev.estimated_bytes);
@@ -105,7 +109,6 @@ impl BoundedImageLruCache {
             }
         }
 
-        let incoming_bytes = entry.estimated_bytes;
         while !self.entries.is_empty()
             && (self.entries.len() >= self.max_entries
                 || self.total_bytes.saturating_add(incoming_bytes) > self.max_bytes)
@@ -188,6 +191,10 @@ impl AppRuntime {
         }
     }
 
+    pub(crate) fn queue_preview_image_release(&self, image: Arc<Image>) {
+        self.evicted_gpu_images.borrow_mut().push(image);
+    }
+
     /// Takes any `Arc<Image>` handles evicted by the byte-bounded LRU so the UI thread can drop
     /// their GPU textures explicitly via `window.drop_image`.
     pub fn take_evicted_gpu_images(&self) -> Vec<Arc<Image>> {
@@ -241,18 +248,15 @@ impl AppRuntime {
         let orig_w = meta["width"].as_u64().unwrap_or(0) as u32;
         let orig_h = meta["height"].as_u64().unwrap_or(0) as u32;
 
-        let bytes = summary
-            .thumb_ref
-            .as_deref()
-            .and_then(|r| self.engine.load_blob_png(r).ok())
-            .or_else(|| {
-                self.engine
-                    .load_cold_clip(summary.id)
-                    .ok()
-                    .and_then(|it| it.blob_ref)
-                    .and_then(|r| self.engine.load_blob_png(r).ok())
-            })?;
-        let estimated_bytes = estimate_image_memory_bytes(&bytes, orig_w, orig_h);
+        let bytes = self
+            .engine
+            .load_blob_png(summary.thumb_ref.as_deref()?)
+            .ok()?;
+        let (thumb_w, thumb_h) = png_dimensions(&bytes)?;
+        let estimated_bytes = estimate_image_memory_bytes(&bytes, thumb_w, thumb_h);
+        if estimated_bytes > MAX_SHARED_IMAGE_BYTES {
+            return None;
+        }
         let entry = CachedImageThumb {
             image: Arc::new(Image::from_bytes(ImageFormat::Png, bytes)),
             orig_w,
@@ -269,33 +273,7 @@ impl AppRuntime {
             return Some(hit);
         }
         let item = self.engine.load_cold_clip(id).ok()?;
-        if item.summary.kind != ClipKind::Image {
-            return None;
-        }
-        let meta: serde_json::Value =
-            serde_json::from_str(&item.summary.meta_json).unwrap_or_default();
-        let orig_w = meta["width"].as_u64().unwrap_or(0) as u32;
-        let orig_h = meta["height"].as_u64().unwrap_or(0) as u32;
-
-        let bytes = item
-            .summary
-            .thumb_ref
-            .as_deref()
-            .and_then(|r| self.engine.load_blob_png(r).ok())
-            .or_else(|| {
-                item.blob_ref
-                    .as_deref()
-                    .and_then(|r| self.engine.load_blob_png(r).ok())
-            })?;
-        let estimated_bytes = estimate_image_memory_bytes(&bytes, orig_w, orig_h);
-        let entry = CachedImageThumb {
-            image: Arc::new(Image::from_bytes(ImageFormat::Png, bytes)),
-            orig_w,
-            orig_h,
-            estimated_bytes,
-        };
-        self.insert_image_cache(id, entry.clone());
-        Some(entry)
+        self.warm_image_thumb_from_summary(&item.summary)
     }
 
     /// Resolves a cached or freshly decrypted full-resolution `CachedImageThumb` for the main
@@ -357,7 +335,6 @@ mod tests {
         let t2 = dummy_thumb(6 * 1024 * 1024);
         let t3 = dummy_thumb(6 * 1024 * 1024);
 
-        let img1 = Arc::clone(&t1.image);
         let img2 = Arc::clone(&t2.image);
 
         assert!(cache.insert(ClipItemId(1), t1).is_empty());
@@ -374,14 +351,13 @@ mod tests {
         assert_eq!(cache.total_bytes(), 12 * 1024 * 1024);
 
         let huge = dummy_thumb(20 * 1024 * 1024);
-        let evicted_all = cache.insert(ClipItemId(4), huge);
-        assert_eq!(evicted_all.len(), 2);
-        assert!(evicted_all.iter().any(|img| Arc::ptr_eq(img, &img1)));
-        assert_eq!(cache.len(), 1);
-        assert_eq!(cache.total_bytes(), 20 * 1024 * 1024);
+        assert!(cache.insert(ClipItemId(4), huge).is_empty());
+        assert!(cache.get(ClipItemId(4)).is_none());
+        assert_eq!(cache.len(), 2);
+        assert_eq!(cache.total_bytes(), 12 * 1024 * 1024);
 
         let drained = cache.drain();
-        assert_eq!(drained.len(), 1);
+        assert_eq!(drained.len(), 2);
         assert!(cache.is_empty());
         assert_eq!(cache.total_bytes(), 0);
     }
@@ -470,10 +446,11 @@ mod tests {
         assert_eq!(cache.len(), MAX_FULL_IMAGE_CACHE);
 
         let evicted_for_4k = cache.insert(ClipItemId(5), dummy_thumb(32 * 1024 * 1024));
-        assert_eq!(evicted_for_4k.len(), 3);
-        assert_eq!(cache.len(), 1);
+        assert!(evicted_for_4k.is_empty());
+        assert_eq!(cache.len(), MAX_FULL_IMAGE_CACHE);
+        assert!(cache.get(ClipItemId(5)).is_none());
 
-        assert_eq!(cache.drain().len(), 1);
+        assert_eq!(cache.drain().len(), MAX_FULL_IMAGE_CACHE);
         assert!(cache.is_empty());
         assert_eq!(cache.total_bytes(), 0);
     }

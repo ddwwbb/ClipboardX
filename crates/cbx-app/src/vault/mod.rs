@@ -352,6 +352,7 @@ pub struct VaultPaneProps<'a> {
     pub editor_password_value: &'a str,
     pub active_totp: Option<TotpSnapshot>,
     pub ui_scale: f32,
+    pub font_scale: f32,
     pub right_pane_width: f32,
 }
 
@@ -437,12 +438,13 @@ pub fn render_vault_right_pane(
     callbacks: &VaultCallbacks,
 ) -> AnyElement {
     let ui_scale = normalize_ui_scale(props.ui_scale);
+    let content_scale = normalize_ui_scale(ui_scale * props.font_scale.clamp(0.75, 1.8));
     let locked_props = LockedCardProps {
         vault_initialized: props.vault_initialized,
         has_passphrase: props.has_passphrase,
         policy: props.policy,
         supports_trusted_keyring: props.supports_trusted_keyring,
-        ui_scale,
+        ui_scale: content_scale,
     };
 
     match resolve_vault_right_pane_mode(
@@ -454,11 +456,11 @@ pub fn render_vault_right_pane(
         VaultRightPaneMode::Editor => render_editor_card(
             state,
             props.editor_password_value,
-            ui_scale,
+            content_scale,
             palette,
             callbacks,
         ),
-        VaultRightPaneMode::Empty => render_empty_vault_island(ui_scale, palette),
+        VaultRightPaneMode::Empty => render_empty_vault_island(content_scale, palette),
         VaultRightPaneMode::Detail => {
             if let Some(entry) = props.selected_entry {
                 let effective_right_w = if props.right_pane_width > 1.0 {
@@ -474,7 +476,7 @@ pub fn render_vault_right_pane(
                         revealed_password: props.revealed_password,
                         active_totp: props.active_totp.as_ref(),
                         confirm_delete: state.confirm_delete_id == Some(entry.id),
-                        ui_scale,
+                        ui_scale: content_scale,
                         right_pane_width: effective_right_w,
                     },
                     palette,

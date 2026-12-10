@@ -66,7 +66,7 @@ use crate::shell::tray_menu::TrayMenuCommand;
 /// programmatic stage transitions never overwrite persisted custom panel dimensions.
 pub(super) static USER_RESIZE_ARMED: AtomicBool = AtomicBool::new(false);
 
-pub(super) const CAPSULE_DOCK_MARGIN_LOGICAL: f32 = 10.0;
+pub(super) const CAPSULE_DOCK_MARGIN_LOGICAL: f32 = cbx_shell_fsm::DOCK_MARGIN_LOGICAL;
 pub(super) const CAPSULE_SNAP_THRESHOLD_LOGICAL: f32 = 42.0;
 pub(super) const CAPSULE_OVERHANG_ALLOWANCE_LOGICAL: f32 = 16.0;
 pub(super) const CAPSULE_IDLE_RADIUS: f32 = CAPSULE_IDLE_WIDTH * 0.5;
@@ -90,6 +90,20 @@ pub(super) enum ActivePage {
 pub(super) enum FloatingStage {
     FullPanel,
     MiniCapsuleIdle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PendingStageTransition {
+    None,
+    ExpandingToPanel,
+    ShrinkingToCapsule,
+    ShrinkingToPanel,
+}
+
+impl PendingStageTransition {
+    pub(super) const fn is_active(self) -> bool {
+        !matches!(self, Self::None)
+    }
 }
 
 pub(super) enum ShellAction {
@@ -151,6 +165,7 @@ pub struct ShellController {
     pub(super) passive_anchor_target: Option<ForegroundWindowToken>,
     pub(super) panel_opened_at: Option<Instant>,
     pub(super) blur_started_at: Option<Instant>,
+    pub(super) last_blur_dismiss_at: Option<Instant>,
     pub(super) suppress_focus_expand_until: Option<Instant>,
     pub(super) suppress_blur_until: Option<Instant>,
     pub(super) quiet_idle_since: Option<Instant>,
@@ -223,6 +238,7 @@ impl ShellController {
             passive_anchor_target: None,
             panel_opened_at: None,
             blur_started_at: None,
+            last_blur_dismiss_at: None,
             suppress_focus_expand_until: None,
             suppress_blur_until: Some(Instant::now() + Duration::from_millis(400)),
             quiet_idle_since: None,
@@ -324,7 +340,7 @@ impl ShellController {
             && self
                 .active_window
                 .as_ref()
-                .is_some_and(|(_, view)| view.read(cx).stage == FloatingStage::FullPanel)
+                .is_some_and(|(_, view)| view.read(cx).is_panel_open_or_expanding())
     }
 
     pub(super) fn estimated_target_scale(
@@ -368,6 +384,7 @@ impl ShellController {
         self.close_external_context_menu(cx);
         self.suppress_blur_until = Some(Instant::now() + Duration::from_millis(380));
         self.blur_started_at = None;
+        self.last_blur_dismiss_at = None;
 
         let cfg = self.runtime.snapshot_config();
         let effective_popup_mode = if cursor_summon_override.is_some() {

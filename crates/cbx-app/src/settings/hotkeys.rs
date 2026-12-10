@@ -304,6 +304,7 @@ impl SettingsView {
         let space_label =
             cbx_model::ShortcutAction::ToggleSpacePreview.cheatsheet_label(is_cmd_mod);
         let esc_label = cbx_model::ShortcutAction::HideOrClearSearch.cheatsheet_label(is_cmd_mod);
+        let font_key_label = cbx_model::cheatsheet_font_scale_label(is_cmd_mod);
         let cheat_sheet = bento_subcard(
             10.0,
             13.0,
@@ -365,6 +366,19 @@ impl SettingsView {
                 .child(cheat_sheet_cell(
                     esc_label,
                     &crate::t!("settings.general.cheatsheet_esc"),
+                    s,
+                    palette,
+                )),
+        )
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(spx(s, 10.0)))
+                .child(cheat_sheet_cell(
+                    font_key_label,
+                    &crate::t!("settings.general.cheatsheet_font_scale"),
                     s,
                     palette,
                 )),

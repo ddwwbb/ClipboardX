@@ -29,7 +29,7 @@ pub(crate) enum AutoPasteDispatch {
     /// Auto-paste is blocked solely because OS Accessibility permission has not been granted yet.
     BlockedMissingAccessibility,
     /// Auto-paste is unsupported by the display server (for example pure Wayland without EIS).
-    DegradeSilentUnsupported,
+    DegradeUnsupported,
 }
 
 /// Classifies how Stage-2 auto-paste should proceed without hiding missing Accessibility trust.
@@ -45,7 +45,7 @@ pub(crate) const fn classify_auto_paste_dispatch(
     } else if caps.requires_accessibility_permission() {
         AutoPasteDispatch::BlockedMissingAccessibility
     } else {
-        AutoPasteDispatch::DegradeSilentUnsupported
+        AutoPasteDispatch::DegradeUnsupported
     }
 }
 
@@ -125,6 +125,12 @@ impl PasteExecutor {
                 action = label,
                 "skipping simulated paste: no prior foreground window"
             );
+            push_toast_to_slot(
+                &toast_slot,
+                &ui_tx,
+                &ui_wakeup,
+                crate::t!("footer.manual_paste").into_owned(),
+            );
             return;
         };
         self.enqueue(move || {
@@ -134,9 +140,9 @@ impl PasteExecutor {
                     error = %err,
                     "auto-paste verify/inject failed; degrading to clipboard-only copy"
                 );
-                if let Some(msg) = toast_message_for_platform_error(&err) {
-                    push_toast_to_slot(&toast_slot, &ui_tx, &ui_wakeup, msg);
-                }
+                let msg = toast_message_for_platform_error(&err)
+                    .unwrap_or_else(|| crate::t!("footer.manual_paste").into_owned());
+                push_toast_to_slot(&toast_slot, &ui_tx, &ui_wakeup, msg);
             }
         });
     }
@@ -336,7 +342,10 @@ impl AppRuntime {
     ) {
         let caps = self.capabilities();
         match classify_auto_paste_dispatch(copy_only, paste_mode, &caps) {
-            AutoPasteDispatch::SkipCopyOnly | AutoPasteDispatch::DegradeSilentUnsupported => {}
+            AutoPasteDispatch::SkipCopyOnly => {}
+            AutoPasteDispatch::DegradeUnsupported => {
+                self.push_toast(crate::t!("footer.manual_paste").into_owned());
+            }
             AutoPasteDispatch::EnqueueVerifyAndPaste => {
                 let token = self.current_foreground_target();
                 if let Ok(mut guard) = self.pending_auto_paste.lock() {
@@ -599,7 +608,7 @@ mod tests {
                     } else if caps.requires_accessibility_permission() {
                         assert_eq!(outcome, AutoPasteDispatch::BlockedMissingAccessibility);
                     } else {
-                        assert_eq!(outcome, AutoPasteDispatch::DegradeSilentUnsupported);
+                        assert_eq!(outcome, AutoPasteDispatch::DegradeUnsupported);
                     }
                 }
             }

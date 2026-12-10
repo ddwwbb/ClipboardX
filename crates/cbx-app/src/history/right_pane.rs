@@ -53,7 +53,6 @@ impl HistoryPanel {
 
     pub(super) fn lock_vault_now(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let _ = self.runtime.engine.lock_vault();
-        let _ = self.runtime.engine.cas_thumb_bytes();
         self.selected_vault = None;
         self.revealed_vault_secret = None;
         self.vault_ui.clear_sensitive_editor(window, cx);
@@ -572,6 +571,7 @@ impl HistoryPanel {
                 ocr_running,
                 search_query: &self.search_query,
                 ui_scale: cfg.ui_scale_factor(),
+                font_scale: cfg.font_scale_factor(),
                 right_pane_width,
                 selectable_textarea: Some(&self.preview_textarea),
                 selected_snippet,
@@ -936,6 +936,7 @@ impl HistoryPanel {
                 editor_password_value: &editor_password_snapshot,
                 active_totp,
                 ui_scale: cfg.ui_scale_factor(),
+                font_scale: cfg.font_scale_factor(),
                 right_pane_width,
             },
             &self.vault_ui,

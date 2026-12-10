@@ -8,12 +8,11 @@ use std::sync::atomic::Ordering;
 
 use cbx_model::{
     BadgeTone, ClipItemId, ClipKind, ClipRowMeta, LayoutSpec, ListItemStyle, SmartSubtype,
-    UiFontScale,
 };
 use cbx_platform::AutofillAction;
 use cbx_ui_primitives::{
     AppIcon, KeycapTone, KitIcon, SeamlessRowGeometry, ThemePalette, app_icon,
-    extract_color_swatch_hsla, inter_font_family, is_blind_dragging, keycap_pill, kit_icon,
+    extract_color_swatch_hsla, fpx, inter_font_family, is_blind_dragging, keycap_pill, kit_icon,
     mono_font_family, reset_blind_drag_click_guard, seamless_list_row_shell, spx, type_badge_tile,
     was_blind_drag_consumed,
 };
@@ -42,7 +41,7 @@ type RowIndexCb = Rc<dyn Fn(usize, &mut App)>;
 type RowHoverCb = Rc<dyn Fn(usize, bool, &mut App)>;
 type RowContextMenuCb = Rc<dyn Fn(usize, Point<Pixels>, &mut App)>;
 type ClipPressCb = Rc<dyn Fn(ClipItemId, usize, bool, bool, &mut App)>;
-type ClipActivateCb = Rc<dyn Fn(ClipItemId, bool, &mut App)>;
+type ClipActivateCb = Rc<dyn Fn(ClipItemId, bool, usize, &mut App)>;
 type ClipPinToggleCb = Rc<dyn Fn(ClipItemId, bool, &mut App)>;
 type ClipFavToggleCb = Rc<dyn Fn(ClipItemId, &mut App)>;
 type RowIconDragStartCb = Rc<dyn Fn(usize, ClipItemId, bool, Point<Pixels>, &mut App)>;
@@ -72,7 +71,7 @@ pub(super) struct ClipRowProps<'a> {
     is_drag_source: bool,
     is_pin_drop_target: bool,
     list_item_style: ListItemStyle,
-    font_scale: UiFontScale,
+    font_scale: f32,
     ui_scale: f32,
     use_command_mod: bool,
     row_height: f32,
@@ -127,7 +126,7 @@ impl HistoryPanel {
     ) -> AnyElement {
         let cfg = self.runtime.snapshot_config();
         let list_item_style = cfg.list_item_style;
-        let font_scale = cfg.ui_font_scale;
+        let font_scale = cfg.font_scale_factor();
         let ui_scale = ctx.ui_scale;
         let slim_visual = ctx.slim_visual;
         let is_accounts = ctx.is_accounts;
@@ -157,7 +156,13 @@ impl HistoryPanel {
 
         let rows_snapshot = Rc::clone(&self.rows);
         if rows_snapshot.is_empty() {
-            let empty_view = render_list_empty_state(is_accounts, ui_scale, ctx.palette);
+            let empty_view = render_list_empty_state(
+                is_accounts,
+                self.has_scoped_clear_filter(),
+                ctx.is_paused,
+                ui_scale,
+                ctx.palette,
+            );
             return if let Some(header) = category_header {
                 div()
                     .size_full()
@@ -251,14 +256,19 @@ impl HistoryPanel {
 
             let weak_clip_act = list_weak.clone();
             let on_clip_activate: ClipActivateCb =
-                Rc::new(move |clip_id, shift_held, cx: &mut App| {
+                Rc::new(move |clip_id, shift_held, click_count, cx: &mut App| {
                     let _ = weak_clip_act.update(cx, |panel, cx| {
                         let pressed = panel.pressed_clip_id.take();
                         if !should_activate_pressed_clip(pressed, clip_id) {
                             return;
                         }
                         panel.multi_selection.clear();
-                        panel.activate_clip_by_id(clip_id, shift_held, cx);
+                        if panel.dual_click_previews() && click_count < 2 {
+                            panel.flush_pending_search(cx);
+                            panel.select_clip_by_id(clip_id, cx);
+                        } else {
+                            panel.activate_clip_by_id(clip_id, shift_held, cx);
+                        }
                     });
                 });
 
@@ -274,6 +284,7 @@ impl HistoryPanel {
                             panel.pointer_hovered_index,
                             idx,
                             entered,
+                            !panel.dual_click_previews(),
                         );
                         if panel.pointer_hovered_index == next_pointer {
                             return;
@@ -290,6 +301,7 @@ impl HistoryPanel {
                         panel.pointer_hovered_index,
                         idx,
                         entered,
+                        !panel.dual_click_previews(),
                     );
                     let active_changed = panel.active_index != next_active;
                     let pointer_changed = panel.pointer_hovered_index != next_pointer;
@@ -508,6 +520,7 @@ fn build_vault_row_actions(
                     panel.pointer_hovered_index,
                     idx,
                     entered,
+                    !panel.dual_click_previews(),
                 );
                 if panel.pointer_hovered_index == next_pointer {
                     return;
@@ -524,6 +537,7 @@ fn build_vault_row_actions(
                 panel.pointer_hovered_index,
                 idx,
                 entered,
+                !panel.dual_click_previews(),
             );
             let active_changed = panel.active_index != next_active;
             let pointer_changed = panel.pointer_hovered_index != next_pointer;
@@ -861,8 +875,8 @@ fn render_clip_row(
     let title_div = div()
         .w_full()
         .when(is_mono_title, |el| el.font_family(mono_font_family()))
-        .text_size(px(spx(ui_scale, font_scale.px(11.5))))
-        .line_height(px(spx(ui_scale, font_scale.px(15.0))))
+        .text_size(px(fpx(ui_scale, font_scale, 11.5)))
+        .line_height(px(fpx(ui_scale, font_scale, 15.0)))
         .font_weight(if is_active || is_multi_selected {
             ui_weight_bold()
         } else {
@@ -879,8 +893,8 @@ fn render_clip_row(
         });
 
     let subtitle_div = div()
-        .text_size(px(spx(ui_scale, font_scale.px(9.5))))
-        .line_height(px(spx(ui_scale, font_scale.px(13.0))))
+        .text_size(px(fpx(ui_scale, font_scale, 9.5)))
+        .line_height(px(fpx(ui_scale, font_scale, 13.0)))
         .text_color(palette.text_muted)
         .truncate()
         .child(if subtitle_highlights.is_empty() {
@@ -1097,7 +1111,7 @@ fn render_clip_row(
         })
         .on_mouse_up(MouseButton::Left, move |ev, _, cx| {
             if !ev.modifiers.secondary(cx) && !is_blind_dragging() && !was_blind_drag_consumed() {
-                on_activate(id, ev.modifiers.shift, cx);
+                on_activate(id, ev.modifiers.shift, ev.click_count, cx);
             }
         })
         .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
@@ -1312,7 +1326,7 @@ fn render_clip_row_compact_single(
         })
         .on_mouse_up(MouseButton::Left, move |ev, _, cx| {
             if !ev.modifiers.secondary(cx) && !is_blind_dragging() && !was_blind_drag_consumed() {
-                on_activate(id, ev.modifiers.shift, cx);
+                on_activate(id, ev.modifiers.shift, ev.click_count, cx);
             }
         })
         .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
@@ -1327,8 +1341,8 @@ fn render_clip_row_compact_single(
                         .flex_1()
                         .min_w_0()
                         .when(is_mono, |el| el.font_family(mono_font_family()))
-                        .text_size(px(spx(ui_scale, font_scale.px(10.8))))
-                        .line_height(px(spx(ui_scale, font_scale.px(14.0))))
+                        .text_size(px(fpx(ui_scale, font_scale, 10.8)))
+                        .line_height(px(fpx(ui_scale, font_scale, 14.0)))
                         .font_weight(if is_active || is_multi_selected {
                             ui_weight_bold()
                         } else {
@@ -1394,22 +1408,29 @@ fn render_clip_row_compact_single(
         .into_any_element()
 }
 
-fn render_list_empty_state(is_accounts: bool, ui_scale: f32, palette: &ThemePalette) -> AnyElement {
-    let (badge, badge_bg, badge_fg, title, hint) = if is_accounts {
+fn render_list_empty_state(
+    is_accounts: bool,
+    is_filtered: bool,
+    is_paused: bool,
+    ui_scale: f32,
+    palette: &ThemePalette,
+) -> AnyElement {
+    let (title, hint) = if is_accounts {
         (
-            "KEY",
-            palette.accent_amber_soft,
-            palette.accent_amber_ink,
-            crate::t!("vault.empty_title").to_string(),
-            crate::t!("vault.empty_hint").to_string(),
+            crate::t!("vault.empty_title"),
+            crate::t!("vault.empty_hint"),
         )
+    } else if is_filtered {
+        (
+            crate::t!("search.empty_title"),
+            crate::t!("search.no_matches_hint"),
+        )
+    } else if is_paused {
+        (crate::t!("footer.paused"), crate::t!("search.paused_hint"))
     } else {
         (
-            "CX",
-            palette.accent_blue_soft,
-            palette.accent_blue,
-            crate::t!("search.empty_title").to_string(),
-            crate::t!("search.empty_hint").to_string(),
+            crate::t!("search.no_history"),
+            crate::t!("search.empty_hint"),
         )
     };
 
@@ -1425,24 +1446,10 @@ fn render_list_empty_state(is_accounts: bool, ui_scale: f32, palette: &ThemePale
         .gap(px(spx(ui_scale, 6.0)))
         .child(
             div()
-                .size(px(spx(ui_scale, 34.0)))
-                .rounded(px(spx(ui_scale, 10.0)))
-                .bg(badge_bg)
-                .flex()
-                .items_center()
-                .justify_center()
-                .font_family(mono_font_family())
-                .text_size(px(spx(ui_scale, 11.0)))
-                .font_weight(FontWeight::BOLD)
-                .text_color(badge_fg)
-                .child(badge),
-        )
-        .child(
-            div()
                 .text_size(px(spx(ui_scale, 12.5)))
                 .font_weight(ui_weight_bold())
                 .text_color(palette.text_primary)
-                .child(title),
+                .child(title.into_owned()),
         )
         .child(
             div()
@@ -1450,7 +1457,7 @@ fn render_list_empty_state(is_accounts: bool, ui_scale: f32, palette: &ThemePale
                 .line_height(px(spx(ui_scale, 15.0)))
                 .text_color(palette.text_muted)
                 .text_center()
-                .child(hint),
+                .child(hint.into_owned()),
         )
         .into_any_element()
 }

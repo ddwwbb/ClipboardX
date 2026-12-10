@@ -62,14 +62,6 @@ pub(super) const INITIAL_FETCH_LIMIT: usize = 120;
 pub(super) const MAX_FETCH_LIMIT: usize = 2400;
 pub(super) const SEARCH_DEBOUNCE_MS: u64 = 60;
 
-/// Spring parameters (`k = 420, d = 34`) driving the 8-tab active pill indicator.
-pub(super) const FILTER_TAB_SPRING_CONFIG: SpringConfig = SpringConfig {
-    stiffness: 420.0,
-    damping: 34.0,
-    rest_position_eps: 0.001,
-    rest_velocity_eps: 0.005,
-};
-
 /// Resolved preview payload rendered inside the external slim-mode hover popup window.
 #[derive(Clone)]
 pub enum HoverPreviewContent {
@@ -84,8 +76,42 @@ pub enum HoverPreviewContent {
 
 #[derive(Debug, Clone)]
 pub(super) enum RowEntry {
-    Clip(Box<ClipRowMeta>),
+    Clip(SharedClipRow),
     Vault(VaultRowMeta),
+}
+
+impl RowEntry {
+    fn same_target(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Clip(a), Self::Clip(b)) => a.id == b.id,
+            (Self::Vault(a), Self::Vault(b)) => a.id == b.id,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct SharedClipRow {
+    rows: Arc<[ClipRowMeta]>,
+    index: usize,
+}
+
+impl SharedClipRow {
+    #[cfg(test)]
+    fn single(row: ClipRowMeta) -> Self {
+        Self {
+            rows: Arc::from([row]),
+            index: 0,
+        }
+    }
+}
+
+impl std::ops::Deref for SharedClipRow {
+    type Target = ClipRowMeta;
+
+    fn deref(&self) -> &Self::Target {
+        &self.rows[self.index]
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -131,9 +157,17 @@ pub(crate) fn next_hover_state(
     pointer_hovered_index: Option<usize>,
     idx: usize,
     entered: bool,
+    select_on_hover: bool,
 ) -> (Option<usize>, Option<usize>) {
     if entered {
-        (Some(idx), Some(idx))
+        (
+            if select_on_hover {
+                Some(idx)
+            } else {
+                active_index
+            },
+            Some(idx),
+        )
     } else if pointer_hovered_index == Some(idx) {
         (active_index, None)
     } else {
@@ -289,6 +323,8 @@ pub struct HistoryPanel {
     pub(super) vault_initialized: bool,
     pub(super) vault_has_passphrase: bool,
     pub(super) cached_image: Option<(ClipItemId, Arc<Image>)>,
+    preview_image_request: Option<preview_loader::PreviewImageRequest>,
+    preview_image_task: Option<Task<()>>,
     pub(super) copied_feedback: Option<(String, Instant)>,
     pub(super) copied_clear_task: Option<Task<()>>,
     pub(super) toast_banner: Option<ToastBanner>,
@@ -420,7 +456,7 @@ impl HistoryPanel {
             window_pinned: false,
             brand_pin_hovered: false,
             active_tab: FilterTab::All,
-            tab_spring: SpringState::new(0.0, 0.0, FILTER_TAB_SPRING_CONFIG),
+            tab_spring: SpringState::new(0.0, 0.0, SpringConfig::tab_pill()),
             tab_spring_last_tick: None,
             tab_anim_scheduled: false,
             active_group: None,
@@ -449,6 +485,8 @@ impl HistoryPanel {
             vault_initialized: false,
             vault_has_passphrase: false,
             cached_image: None,
+            preview_image_request: None,
+            preview_image_task: None,
             copied_feedback: None,
             copied_clear_task: None,
             toast_banner: None,
@@ -696,6 +734,12 @@ impl HistoryPanel {
         self.context_menu = None;
         self.external_context_anchor_row = None;
         if target_slim {
+            self.preview_image_request = None;
+            if let Some((_, image)) = self.cached_image.take() {
+                self.runtime.queue_preview_image_release(image);
+            }
+            self.selected_item = None;
+            self.prepared_preview = None;
             self.batch_manage_mode = false;
             self.batch_group_modal_open = false;
             self.scoped_clear_ids = None;
@@ -1093,21 +1137,17 @@ impl Render for HistoryPanel {
 
         let count_text = if is_accounts {
             crate::t!("vault.count_entries", count = self.total_count).to_string()
+        } else if self.has_scoped_clear_filter() {
+            crate::t!("search.loaded_items", count = self.rows.len()).into_owned()
         } else {
             crate::t!("search.count_items", count = self.total_count).to_string()
         };
 
-        if show_right
-            && (self.selected_item.is_none()
-                || self.selected_item.as_ref().is_some_and(|item| {
-                    item.summary.kind == ClipKind::Image
-                        && self
-                            .cached_image
-                            .as_ref()
-                            .is_none_or(|(cid, _)| *cid != item.summary.id)
-                }))
-        {
-            self.load_preview_entry();
+        if show_right {
+            if self.selected_item.is_none() && self.selected_vault.is_none() {
+                self.load_preview_entry();
+            }
+            self.ensure_preview_image(cx);
         }
         self.runtime.flush_evicted_gpu_images(Some(window), cx);
 
@@ -1116,6 +1156,12 @@ impl Render for HistoryPanel {
                 .as_ref()
                 .filter(|(cached_id, _)| *cached_id == item.summary.id)
                 .map(|(_, img)| Arc::clone(img))
+                .or_else(|| {
+                    (item.summary.kind == ClipKind::Image)
+                        .then(|| self.runtime.cached_image_thumb(item.summary.id))
+                        .flatten()
+                        .map(|thumb| thumb.image)
+                })
         });
 
         let has_update_badge = self.runtime.update_status().has_actionable_update();
@@ -1151,6 +1197,7 @@ impl Render for HistoryPanel {
             is_compact_single_line: cfg.list_item_style == ListItemStyle::CompactSingleLine,
             has_update_badge,
             ui_scale,
+            font_scale: cfg.font_scale_factor(),
         };
 
         let top_bar = self.render_top_bar(&chrome, cx);
@@ -1320,17 +1367,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dual_preview_hover_preserves_the_keyboard_selection() {
+        let (selected, hovered) = next_hover_state(Some(1), None, 2, true, false);
+        assert_eq!((selected, hovered), (Some(1), Some(2)));
+        assert_eq!(
+            next_hover_state(selected, hovered, 2, false, false),
+            (Some(1), None)
+        );
+    }
+
+    #[test]
     fn hover_state_stays_pinned_on_last_hovered_row_when_pointer_leaves() {
         let (active, ptr) = (None, None);
-        let (active, ptr) = next_hover_state(active, ptr, 2, true);
+        let (active, ptr) = next_hover_state(active, ptr, 2, true, true);
         assert_eq!((active, ptr), (Some(2), Some(2)));
-        let (active, ptr) = next_hover_state(active, ptr, 2, false);
+        let (active, ptr) = next_hover_state(active, ptr, 2, false, true);
         assert_eq!((active, ptr), (Some(2), None));
-        let (active, ptr) = next_hover_state(active, ptr, 4, true);
+        let (active, ptr) = next_hover_state(active, ptr, 4, true, true);
         assert_eq!((active, ptr), (Some(4), Some(4)));
-        let (active, ptr) = next_hover_state(active, ptr, 2, false);
+        let (active, ptr) = next_hover_state(active, ptr, 2, false, true);
         assert_eq!((active, ptr), (Some(4), Some(4)));
-        let (active, ptr) = next_hover_state(active, ptr, 4, false);
+        let (active, ptr) = next_hover_state(active, ptr, 4, false, true);
         assert_eq!((active, ptr), (Some(4), None));
     }
 

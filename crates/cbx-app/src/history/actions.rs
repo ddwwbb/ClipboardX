@@ -3,8 +3,8 @@
 use std::time::{Duration, Instant};
 
 use cbx_model::{
-    ClipItemId, ClipKind, ClipboardPayload, FilterTab, HotkeyKeyDecision, PinMoveDirection,
-    ShortcutAction, resolve_panel_shortcut,
+    AppConfig, ClipItemId, ClipKind, ClipboardPayload, FilterTab, HotkeyKeyDecision,
+    PinMoveDirection, ShortcutAction, resolve_panel_shortcut,
 };
 use cbx_platform::AutofillAction;
 use cbx_shell_fsm::SearchFocusTrigger;
@@ -40,6 +40,15 @@ pub(crate) fn should_handle_undo_shortcut(
 }
 
 impl HistoryPanel {
+    pub(super) fn dual_click_previews(&self) -> bool {
+        !self.is_slim
+            && self
+                .runtime
+                .config
+                .lock()
+                .is_ok_and(|cfg| cfg.dual_click_previews)
+    }
+
     /// Schedules search refresh: `0ms` immediate reset when clearing input, `60ms` debounce for typing.
     pub(super) fn schedule_search_query(&mut self, text: String, cx: &mut Context<'_, Self>) {
         let delay_ms = search_debounce_delay_ms(&text);
@@ -96,14 +105,34 @@ impl HistoryPanel {
     /// Flushes any pending debounced search before activating the currently highlighted entry,
     /// locking the concrete `ClipItemId` so asynchronous `move_to_top_on_use` reorders never mis-paste.
     pub(super) fn activate_selected(&mut self, shift: bool, cx: &mut Context<'_, Self>) {
-        self.flush_pending_search(cx);
+        self.activate_selected_with_mode(shift, false, cx);
+    }
+
+    pub(super) fn activate_selected_with_mode(
+        &mut self,
+        shift: bool,
+        copy_only: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let previous = self
+            .active_index
+            .and_then(|idx| self.rows.get(idx))
+            .cloned();
+        if self.flush_pending_search(cx)
+            && !previous
+                .as_ref()
+                .zip(self.active_index.and_then(|idx| self.rows.get(idx)))
+                .is_some_and(|(before, after)| before.same_target(after))
+        {
+            return;
+        }
         let Some(idx) = self.active_index else {
             return;
         };
         let Some(row) = self.rows.get(idx).cloned() else {
             return;
         };
-        self.activate_row_entry(row, shift);
+        self.activate_row_entry(row, shift, copy_only);
     }
 
     /// Activates a specific clip locked by `ClipItemId` (never re-indexing into a shifting row list).
@@ -124,26 +153,28 @@ impl HistoryPanel {
             });
         if let Some((cur_idx, summary)) = matched {
             self.select_index(cur_idx, cx);
-            self.activate_row_entry(RowEntry::Clip(summary), shift);
-            return;
+            self.activate_row_entry(RowEntry::Clip(summary), shift, false);
         }
-        if let Err(err) = self.runtime.execute_paste(clip_id, shift, false) {
-            tracing::warn!(error = %err, "clip activation by id failed");
-        }
-        (self.on_request)(PanelRequest::AfterPaste);
     }
 
-    pub(super) fn activate_row_entry(&self, row: RowEntry, shift: bool) {
+    fn activate_row_entry(&self, row: RowEntry, shift: bool, copy_only: bool) {
         match row {
             RowEntry::Clip(summary) => {
-                if shift && summary.kind == ClipKind::Image && !summary.ocr_text.trim().is_empty() {
+                if !copy_only
+                    && shift
+                    && summary.kind == ClipKind::Image
+                    && !summary.ocr_text.trim().is_empty()
+                {
                     self.runtime
                         .execute_raw_text_paste(summary.ocr_text.trim().to_owned());
                     (self.on_request)(PanelRequest::AfterPaste);
                     return;
                 }
-                if let Err(err) = self.runtime.execute_paste(summary.id, shift, false) {
+                if let Err(err) = self.runtime.execute_paste(summary.id, shift, copy_only) {
                     tracing::warn!(error = %err, "paste execution failed");
+                    self.runtime
+                        .push_toast(crate::t!("footer.copy_failed").into_owned());
+                    return;
                 }
                 (self.on_request)(PanelRequest::AfterPaste);
             }
@@ -160,14 +191,22 @@ impl HistoryPanel {
     }
 
     pub(super) fn activate_slot(&mut self, one_based_slot: usize, cx: &mut Context<'_, Self>) {
-        self.flush_pending_search(cx);
         let Some(idx) = one_based_slot.checked_sub(1) else {
             return;
         };
+        let previous = self.rows.get(idx).cloned();
+        if self.flush_pending_search(cx)
+            && !previous
+                .as_ref()
+                .zip(self.rows.get(idx))
+                .is_some_and(|(before, after)| before.same_target(after))
+        {
+            return;
+        }
         let Some(row) = self.rows.get(idx).cloned() else {
             return;
         };
-        self.activate_row_entry(row, false);
+        self.activate_row_entry(row, false, false);
     }
 
     pub(super) fn execute_context_menu_action(
@@ -841,6 +880,56 @@ impl HistoryPanel {
             }
             ShortcutAction::QuickPasteIndex(slot) => {
                 self.activate_slot(usize::from(slot), cx);
+                true
+            }
+            ShortcutAction::FontScaleIncrease => {
+                let mut next_pct = AppConfig::FONT_SCALE_DEFAULT;
+                self.runtime.update_config(|c| {
+                    next_pct = AppConfig::step_font_scale(
+                        c.normalized_font_scale_percent(),
+                        AppConfig::FONT_SCALE_STEP as i16,
+                    );
+                    c.set_font_scale_percent(next_pct);
+                });
+                self.show_toast(
+                    format!(
+                        "{} {next_pct}%",
+                        crate::t!("settings.appearance.font_scale_short")
+                    ),
+                    cx,
+                );
+                true
+            }
+            ShortcutAction::FontScaleDecrease => {
+                let mut next_pct = AppConfig::FONT_SCALE_DEFAULT;
+                self.runtime.update_config(|c| {
+                    next_pct = AppConfig::step_font_scale(
+                        c.normalized_font_scale_percent(),
+                        -(AppConfig::FONT_SCALE_STEP as i16),
+                    );
+                    c.set_font_scale_percent(next_pct);
+                });
+                self.show_toast(
+                    format!(
+                        "{} {next_pct}%",
+                        crate::t!("settings.appearance.font_scale_short")
+                    ),
+                    cx,
+                );
+                true
+            }
+            ShortcutAction::FontScaleReset => {
+                self.runtime.update_config(|c| {
+                    c.set_font_scale_percent(AppConfig::FONT_SCALE_DEFAULT);
+                });
+                self.show_toast(
+                    format!(
+                        "{} {}%",
+                        crate::t!("settings.appearance.font_scale_short"),
+                        AppConfig::FONT_SCALE_DEFAULT
+                    ),
+                    cx,
+                );
                 true
             }
         }

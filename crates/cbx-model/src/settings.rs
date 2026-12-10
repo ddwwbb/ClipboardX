@@ -304,6 +304,24 @@ pub enum UiFontScale {
 impl UiFontScale {
     pub const ALL: &'static [Self] = &[Self::Compact, Self::Standard, Self::Comfortable];
 
+    pub const fn percent(self) -> u16 {
+        match self {
+            Self::Compact => 100,
+            Self::Standard => 112,
+            Self::Comfortable => 125,
+        }
+    }
+
+    pub const fn from_percent(pct: u16) -> Self {
+        if pct <= 105 {
+            Self::Compact
+        } else if pct <= 120 {
+            Self::Standard
+        } else {
+            Self::Comfortable
+        }
+    }
+
     pub const fn factor(self) -> f32 {
         match self {
             Self::Compact => 1.0,
@@ -358,6 +376,8 @@ pub struct AppConfig {
     #[serde(default = "default_mouse_hold_threshold_ms")]
     pub mouse_hold_threshold_ms: u64,
     pub paste_mode: PasteActionMode,
+    #[serde(default)]
+    pub dual_click_previews: bool,
     #[serde(default)]
     pub paste_plain_text_by_default: bool,
     #[serde(default)]
@@ -419,6 +439,8 @@ pub struct AppConfig {
     pub list_item_style: ListItemStyle,
     #[serde(default)]
     pub ui_font_scale: UiFontScale,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_scale_percent: Option<u16>,
     #[serde(default = "default_ui_scale_percent")]
     pub ui_scale_percent: u16,
     pub window_vibrancy: bool,
@@ -478,6 +500,11 @@ impl AppConfig {
     pub const UI_SCALE_MAX: u16 = 150;
     pub const UI_SCALE_STEP: u16 = 5;
     pub const UI_SCALE_PRESETS: &'static [u16] = &[100, 115, 125, 140];
+    pub const FONT_SCALE_MIN: u16 = 80;
+    pub const FONT_SCALE_DEFAULT: u16 = 100;
+    pub const FONT_SCALE_MAX: u16 = 160;
+    pub const FONT_SCALE_STEP: u16 = 5;
+    pub const FONT_SCALE_PRESETS: &'static [u16] = &[85, 100, 115, 130, 145];
     pub const CAPSULE_COLLAPSE_DELAY_PRESETS_MS: &'static [u64] = &[0, 650, 1000, 2000];
     pub const PIN_OPACITY_PRESETS: &'static [u8] = &[70, 85, 95, 100];
     pub const OTP_EXPIRE_PRESETS_SECS: &'static [u32] = &[0, 60, 180, 300];
@@ -517,6 +544,7 @@ impl AppConfig {
             mouse_trigger_button: MouseTriggerButton::Disabled,
             mouse_hold_threshold_ms: default_mouse_hold_threshold_ms(),
             paste_mode: PasteActionMode::AutoPaste,
+            dual_click_previews: true,
             paste_plain_text_by_default: false,
             sound_on_copy: false,
             sound_on_paste: false,
@@ -551,6 +579,7 @@ impl AppConfig {
             custom_accent_hex: None,
             list_item_style: ListItemStyle::DefaultTwoLine,
             ui_font_scale: UiFontScale::Compact,
+            font_scale_percent: None,
             ui_scale_percent: Self::UI_SCALE_DEFAULT,
             window_vibrancy: false,
             vault_unlock_policy: VaultUnlockPolicy::PromptWithTimeout,
@@ -623,6 +652,48 @@ impl AppConfig {
 
     pub fn ui_scale_factor(&self) -> f32 {
         f32::from(self.normalized_ui_scale_percent()) / 100.0
+    }
+
+    /// Returns the active display font size percentage (`80..=160`), seamlessly inheriting
+    /// from legacy `ui_font_scale` when `font_scale_percent` is unset.
+    pub const fn normalized_font_scale_percent(&self) -> u16 {
+        let raw = match self.font_scale_percent {
+            Some(pct) => pct,
+            None => self.ui_font_scale.percent(),
+        };
+        if raw < Self::FONT_SCALE_MIN {
+            Self::FONT_SCALE_MIN
+        } else if raw > Self::FONT_SCALE_MAX {
+            Self::FONT_SCALE_MAX
+        } else {
+            raw
+        }
+    }
+
+    /// Returns the continuous display font scale multiplier (`0.80..=1.60`).
+    pub fn font_scale_factor(&self) -> f32 {
+        f32::from(self.normalized_font_scale_percent()) / 100.0
+    }
+
+    /// Updates `font_scale_percent` within `80..=160` and keeps legacy `ui_font_scale` aligned.
+    pub fn set_font_scale_percent(&mut self, pct: u16) {
+        let clamped = pct.clamp(Self::FONT_SCALE_MIN, Self::FONT_SCALE_MAX);
+        self.font_scale_percent = Some(clamped);
+        self.ui_font_scale = UiFontScale::from_percent(clamped);
+    }
+
+    /// Steps display font scale by `delta` percentage points within `80..=160`.
+    pub fn step_font_scale(current: u16, delta: i16) -> u16 {
+        let next = i32::from(current) + i32::from(delta);
+        next.clamp(
+            i32::from(Self::FONT_SCALE_MIN),
+            i32::from(Self::FONT_SCALE_MAX),
+        ) as u16
+    }
+
+    /// Scales a typography metric by both `ui_scale` and display `font_scale`.
+    pub fn scaled_font_px(&self, base: f32) -> f32 {
+        ((base * self.ui_scale_factor() * self.font_scale_factor()) * 2.0).round() / 2.0
     }
 
     pub fn scale_px(&self, base: f32) -> f32 {
@@ -798,7 +869,7 @@ impl AppConfig {
         Self::compute_damped_row_height(
             base,
             core,
-            self.ui_font_scale.factor(),
+            self.font_scale_factor(),
             self.ui_scale_factor(),
         )
     }
@@ -834,6 +905,19 @@ impl AppConfig {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dual_click_preview_preserves_existing_and_explicit_preferences() {
+        assert!(AppConfig::default().dual_click_previews);
+        for (raw, expected) in [
+            ("", false),
+            ("dual_click_previews = false", false),
+            ("dual_click_previews = true", true),
+        ] {
+            let config: AppConfig = toml::from_str(raw).expect("valid settings");
+            assert_eq!(config.dual_click_previews, expected);
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -1157,5 +1241,102 @@ mod tests {
             assert!(!cfg.sound_on_copy);
             assert!(!cfg.sound_on_paste);
         }
+    }
+
+    #[test]
+    fn font_scale_percent_backward_compat_clamping_and_stepping() {
+        let legacy_compact = AppConfig {
+            ui_font_scale: UiFontScale::Compact,
+            font_scale_percent: None,
+            ..Default::default()
+        };
+        assert_eq!(legacy_compact.normalized_font_scale_percent(), 100);
+        assert!((legacy_compact.font_scale_factor() - 1.0).abs() < f32::EPSILON);
+
+        let legacy_standard = AppConfig {
+            ui_font_scale: UiFontScale::Standard,
+            font_scale_percent: None,
+            ..Default::default()
+        };
+        assert_eq!(legacy_standard.normalized_font_scale_percent(), 112);
+
+        let legacy_comfortable = AppConfig {
+            ui_font_scale: UiFontScale::Comfortable,
+            font_scale_percent: None,
+            ..Default::default()
+        };
+        assert_eq!(legacy_comfortable.normalized_font_scale_percent(), 125);
+
+        let mut cfg = AppConfig::default();
+        cfg.set_font_scale_percent(50);
+        assert_eq!(
+            cfg.normalized_font_scale_percent(),
+            AppConfig::FONT_SCALE_MIN
+        );
+        assert_eq!(cfg.ui_font_scale, UiFontScale::Compact);
+
+        cfg.set_font_scale_percent(220);
+        assert_eq!(
+            cfg.normalized_font_scale_percent(),
+            AppConfig::FONT_SCALE_MAX
+        );
+        assert_eq!(cfg.ui_font_scale, UiFontScale::Comfortable);
+
+        cfg.set_font_scale_percent(115);
+        assert_eq!(cfg.normalized_font_scale_percent(), 115);
+        assert_eq!(cfg.ui_font_scale, UiFontScale::Standard);
+
+        assert_eq!(AppConfig::step_font_scale(100, 5), 105);
+        assert_eq!(AppConfig::step_font_scale(100, -5), 95);
+        assert_eq!(
+            AppConfig::step_font_scale(80, -10),
+            AppConfig::FONT_SCALE_MIN
+        );
+        assert_eq!(
+            AppConfig::step_font_scale(160, 10),
+            AppConfig::FONT_SCALE_MAX
+        );
+    }
+
+    #[test]
+    fn row_height_monotonically_tracks_font_scale_percent_without_window_resize() {
+        let mut prev_dual = 0.0_f32;
+        let mut prev_compact = 0.0_f32;
+        let baseline_dual_w = AppConfig::default().effective_dual_width();
+        for pct in (AppConfig::FONT_SCALE_MIN..=AppConfig::FONT_SCALE_MAX).step_by(5) {
+            let mut dual_cfg = AppConfig::default();
+            dual_cfg.set_font_scale_percent(pct);
+            assert_eq!(
+                dual_cfg.effective_dual_width(),
+                baseline_dual_w,
+                "changing font_scale_percent must not expand window width"
+            );
+            let h_dual = dual_cfg.scaled_list_row_height_for(LayoutSpec::LIST_ROW_HEIGHT);
+            assert!(
+                h_dual >= prev_dual,
+                "two-line row height must be non-decreasing at {pct}% ({h_dual} < {prev_dual})"
+            );
+            prev_dual = h_dual;
+
+            let mut compact_cfg = AppConfig {
+                list_item_style: ListItemStyle::CompactSingleLine,
+                ..Default::default()
+            };
+            compact_cfg.set_font_scale_percent(pct);
+            let h_compact = compact_cfg.scaled_list_row_height_for(LayoutSpec::LIST_ROW_HEIGHT);
+            assert!(
+                h_compact >= prev_compact,
+                "compact row height must be non-decreasing at {pct}% ({h_compact} < {prev_compact})"
+            );
+            prev_compact = h_compact;
+        }
+        assert!(
+            prev_dual > 46.0,
+            "160% font scale should increase row height above 100% baseline"
+        );
+        assert!(
+            prev_compact > 31.0,
+            "160% font scale should increase compact row height above 31px"
+        );
     }
 }

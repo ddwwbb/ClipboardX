@@ -423,7 +423,7 @@ fn cold_storage_fts5_fallback_recalls_evicted_entries_with_zero_misses() -> Test
     assert_eq!(actor.current_snapshot().clips.len(), 30);
 
     // 1. Keyword search triggers seamless SQLite FTS5 cold fallback even with a small limit.
-    actor.set_filter(ViewFilterState {
+    let snap_keyword = actor.set_filter_and_snapshot(ViewFilterState {
         active_tab: FilterTab::All,
         active_group_id: None,
         search_query: "ANCIENT_COLD_SENTINEL_OMEGA_00unique".to_owned(),
@@ -437,7 +437,6 @@ fn cold_storage_fts5_fallback_recalls_evicted_entries_with_zero_misses() -> Test
             .contains("ANCIENT_COLD_SENTINEL_OMEGA_00unique")
     );
 
-    let snap_keyword = actor.current_snapshot();
     assert_eq!(snap_keyword.clips.len(), 1);
     assert_eq!(snap_keyword.clips[0].id, oldest_id);
 

@@ -68,6 +68,7 @@
 | Linux Wayland XDG Portal `GlobalShortcuts` 会话绑定、`EIS` 直贴与 `restore_token` | `crates/platform/cbx-platform-linux/src/wayland/input_drag.rs` |
 | 剪贴板持久化、两阶段待清理缓冲池、密码保险箱与 Ditto 迁移 | `crates/cbx-storage/src/` |
 | 局域网扫码秒传（按需随机端口 + 一次性 Token）与客户端 E2EE WebDAV 增量同步 | `crates/cbx-sync/src/` |
+| 历史面板通过 `CoreEngineActor::set_filter_and_snapshot` 获取指定筛选条件的不可变快照，Actor 保证查询与结果的顺序 | [cbx-engine/src/actor.rs](../../crates/cbx-engine/src/actor.rs) |
 | 全局界面等比缩放与无描边色阶 | `crates/cbx-ui-primitives` + `crates/cbx-model/src/settings.rs` |
 
 ---

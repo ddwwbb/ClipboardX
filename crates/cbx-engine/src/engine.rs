@@ -220,8 +220,12 @@ impl CoreEngine {
         if self.view_filter == next {
             return Ok(());
         }
-        self.view_filter = next;
-        self.publish_snapshot()
+        let previous = std::mem::replace(&mut self.view_filter, next);
+        if let Err(err) = self.publish_snapshot() {
+            self.view_filter = previous;
+            return Err(err);
+        }
+        Ok(())
     }
 
     pub fn set_active_tab(&mut self, tab: FilterTab) -> Result<(), ClipboardXError> {

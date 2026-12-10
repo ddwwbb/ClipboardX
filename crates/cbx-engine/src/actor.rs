@@ -30,7 +30,10 @@ pub enum EngineCommand {
         event: CapturedClipboardEvent,
         reply: Option<Sender<Result<Option<ClipItemId>, ClipboardXError>>>,
     },
-    SetFilter(ViewFilterState),
+    SetFilter {
+        filter: ViewFilterState,
+        reply: Option<Sender<Result<Arc<RenderSnapshot>, ClipboardXError>>>,
+    },
     SetActiveTab(FilterTab),
     SetActiveGroup(Option<GroupId>),
     SetSearchQuery(String),
@@ -349,7 +352,21 @@ impl CoreEngineActor {
     }
 
     pub fn set_filter(&self, filter: ViewFilterState) -> Result<(), ClipboardXError> {
-        self.send(EngineCommand::SetFilter(filter))
+        self.send(EngineCommand::SetFilter {
+            filter,
+            reply: None,
+        })
+    }
+
+    /// Returns the snapshot produced after applying this filter on the actor.
+    pub fn set_filter_and_snapshot(
+        &self,
+        filter: ViewFilterState,
+    ) -> Result<Arc<RenderSnapshot>, ClipboardXError> {
+        self.request(|reply| EngineCommand::SetFilter {
+            filter,
+            reply: Some(reply),
+        })
     }
 
     pub fn set_active_tab(&self, tab: FilterTab) -> Result<(), ClipboardXError> {
@@ -920,10 +937,11 @@ fn run_actor_loop(mut engine: CoreEngine, rx: Receiver<EngineCommand>) {
                 let res = engine.ingest_event(event);
                 send_opt_reply(reply, res);
             }
-            EngineCommand::SetFilter(filter) => {
-                if let Err(err) = engine.set_filter(filter) {
-                    tracing::warn!(error = %err, "CoreEngineActor set_filter failed");
-                }
+            EngineCommand::SetFilter { filter, reply } => {
+                let result = engine
+                    .set_filter(filter)
+                    .map(|()| engine.current_snapshot());
+                send_opt_reply(reply, result);
             }
             EngineCommand::SetActiveTab(tab) => {
                 if let Err(err) = engine.set_active_tab(tab) {

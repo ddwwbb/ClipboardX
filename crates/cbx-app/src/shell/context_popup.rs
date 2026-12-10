@@ -11,7 +11,10 @@ use cbx_model::{AppWindowRole, ScreenRect};
 use cbx_shell_fsm::{
     ExternalContextHoverAction, HoverCardRect, PanelFocusMode, should_close_tray_menu,
 };
-use cbx_ui_primitives::{ThemePalette, spx, ui_font_family};
+use cbx_ui_primitives::{
+    SpringConfig, SpringState, ThemePalette, damped_chrome_font_scale, lerp_f32, spx,
+    ui_font_family,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, Context, FocusHandle, Focusable, KeyDownEvent,
@@ -96,6 +99,8 @@ pub(crate) struct ExternalContextPopupView {
     on_select: Rc<dyn Fn(ContextMenuAction)>,
     on_dismiss: Rc<dyn Fn()>,
     focus_handle: FocusHandle,
+    entrance_spring: Option<(SpringState, Instant)>,
+    entrance_frame_scheduled: bool,
 }
 
 impl Focusable for ExternalContextPopupView {
@@ -121,7 +126,38 @@ impl ExternalContextPopupView {
             on_select,
             on_dismiss,
             focus_handle,
+            entrance_spring: Some((
+                SpringState::new(0.0, 1.0, SpringConfig::popover()),
+                Instant::now(),
+            )),
+            entrance_frame_scheduled: false,
         }
+    }
+
+    fn step_entrance_spring(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> f32 {
+        let Some((mut spring, last_at)) = self.entrance_spring else {
+            return 1.0;
+        };
+        let now = Instant::now();
+        let p = spring
+            .step(now.saturating_duration_since(last_at).as_secs_f32())
+            .clamp(0.0, 1.0);
+        if spring.is_settled() {
+            self.entrance_spring = None;
+            return 1.0;
+        }
+        self.entrance_spring = Some((spring, now));
+        if !self.entrance_frame_scheduled {
+            self.entrance_frame_scheduled = true;
+            let weak = cx.weak_entity();
+            window.on_next_frame(move |_, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.entrance_frame_scheduled = false;
+                    cx.notify();
+                });
+            });
+        }
+        p
     }
 
     fn handle_key_down(
@@ -141,7 +177,7 @@ impl ExternalContextPopupView {
 impl Render for ExternalContextPopupView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let cfg = self.runtime.snapshot_config();
-        let ui_scale = cfg.ui_scale_factor();
+        let ui_scale = cfg.ui_scale_factor() * damped_chrome_font_scale(cfg.font_scale_factor());
         let palette = ThemePalette::resolve_for_config(&cfg, window.appearance());
         let (vis_w, vis_h) = external_context_menu_visual_size(&self.menu, ui_scale);
 
@@ -154,12 +190,21 @@ impl Render for ExternalContextPopupView {
         let dismiss_left = Rc::clone(&self.on_dismiss);
         let dismiss_right = Rc::clone(&self.on_dismiss);
 
+        let p = self.step_entrance_spring(window, cx);
+        let shadow_margin = window_shadow_margin();
+        let offset_y = if shadow_margin > 0.0 {
+            lerp_f32(4.0, 0.0, p)
+        } else {
+            0.0
+        };
+
         let card = render_standalone_context_menu_card(&self.menu, ui_scale, &palette, &dispatch)
+            .relative()
+            .top(px(offset_y))
+            .opacity(p)
             .w(px(vis_w))
             .h(px(vis_h))
             .font_family(ui_font_family());
-
-        let shadow_margin = window_shadow_margin();
 
         div()
             .id("external-context-menu-host")
@@ -278,7 +323,7 @@ impl ShellController {
         self.context_popup_opening = true;
         self.context_popup_non_activating = keep_no_activate;
         let cfg = self.runtime.snapshot_config();
-        let ui_scale = cfg.ui_scale_factor();
+        let ui_scale = cfg.ui_scale_factor() * damped_chrome_font_scale(cfg.font_scale_factor());
         let (vis_w_log, vis_h_log) = external_context_menu_visual_size(&built_menu, ui_scale);
         let shadow_margin = window_shadow_margin();
         let pad_log = shadow_margin * 2.0;

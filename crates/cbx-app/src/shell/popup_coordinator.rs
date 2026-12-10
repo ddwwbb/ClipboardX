@@ -226,16 +226,37 @@ impl ShellController {
         match action {
             TrayAction::ShowOrHide => {
                 self.close_tray_menu(cx);
-                let is_full_visible_and_active = !self.main_window_hidden
-                    && (self.last_window_focused || self.awaiting_initial_focus)
-                    && self
-                        .active_window
-                        .as_ref()
-                        .is_some_and(|(_, view)| view.read(cx).stage == FloatingStage::FullPanel);
-                if is_full_visible_and_active {
-                    self.dismiss_panel_explicitly(360, cx);
+                let now = Instant::now();
+                let (is_full_open, is_closing_to_idle) = if self.main_window_hidden {
+                    (false, false)
                 } else {
-                    self.show_panel(cx);
+                    self.active_window
+                        .as_ref()
+                        .map_or((false, false), |(_, view)| {
+                            let ws = view.read(cx);
+                            (
+                                ws.is_panel_open_or_expanding(),
+                                ws.is_closing_to_capsule_idle(),
+                            )
+                        })
+                };
+                let dismissed_by_click_down = self.last_blur_dismiss_at.is_some_and(|at| {
+                    now.saturating_duration_since(at) < Duration::from_millis(320)
+                });
+                match resolve_tray_toggle_decision(
+                    is_full_open,
+                    is_closing_to_idle,
+                    dismissed_by_click_down,
+                ) {
+                    TrayToggleDecision::Dismiss => {
+                        self.dismiss_panel_explicitly(360, cx);
+                    }
+                    TrayToggleDecision::AbsorbRecentDismiss => {
+                        self.last_blur_dismiss_at = None;
+                    }
+                    TrayToggleDecision::Show => {
+                        self.show_panel(cx);
+                    }
                 }
             }
             TrayAction::OpenMenu { x, y } => {
@@ -1090,5 +1111,51 @@ impl ShellController {
                 window.remove_window();
             });
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrayToggleDecision {
+    Show,
+    Dismiss,
+    AbsorbRecentDismiss,
+}
+
+const fn resolve_tray_toggle_decision(
+    is_full_open: bool,
+    is_closing_to_idle: bool,
+    dismissed_by_click_down: bool,
+) -> TrayToggleDecision {
+    if is_full_open {
+        TrayToggleDecision::Dismiss
+    } else if is_closing_to_idle || dismissed_by_click_down {
+        TrayToggleDecision::AbsorbRecentDismiss
+    } else {
+        TrayToggleDecision::Show
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_toggle_decision_handles_open_hidden_and_mousedown_dismiss_race() {
+        assert_eq!(
+            resolve_tray_toggle_decision(false, false, false),
+            TrayToggleDecision::Show
+        );
+        assert_eq!(
+            resolve_tray_toggle_decision(true, false, false),
+            TrayToggleDecision::Dismiss
+        );
+        assert_eq!(
+            resolve_tray_toggle_decision(false, true, false),
+            TrayToggleDecision::AbsorbRecentDismiss
+        );
+        assert_eq!(
+            resolve_tray_toggle_decision(false, false, true),
+            TrayToggleDecision::AbsorbRecentDismiss
+        );
     }
 }

@@ -375,29 +375,29 @@ impl HistoryPanel {
         if self.active_tab == FilterTab::Accounts || self.active_tab == FilterTab::Favorites {
             return Vec::new();
         }
-        let _ = self.runtime.engine.set_filter(ViewFilterState {
+        let filter = ViewFilterState {
             active_tab: self.active_tab,
             active_group_id: self.active_group,
             search_query: self.search_query.clone(),
             active_app: self.runtime.last_foreground_app_name(),
             limit: MAX_FETCH_LIMIT,
-        });
-        let _ = self.runtime.engine.cas_thumb_bytes();
-        let snap = self.runtime.render_snapshot();
+        };
+        let Ok(snap) = self.runtime.engine.set_filter_and_snapshot(filter.clone()) else {
+            return Vec::new();
+        };
         let ids: Vec<ClipItemId> = snap
             .clips
             .iter()
             .filter(|clip| MultiSelection::is_clip_unprotected(clip))
             .map(|clip| clip.id)
             .collect();
-        let _ = self.runtime.engine.set_filter(ViewFilterState {
-            active_tab: self.active_tab,
-            active_group_id: self.active_group,
-            search_query: self.search_query.clone(),
-            active_app: self.runtime.last_foreground_app_name(),
-            limit: self.fetch_limit,
-        });
-        let _ = self.runtime.engine.cas_thumb_bytes();
+        let _ = self
+            .runtime
+            .engine
+            .set_filter_and_snapshot(ViewFilterState {
+                limit: self.fetch_limit,
+                ..filter
+            });
         ids
     }
 

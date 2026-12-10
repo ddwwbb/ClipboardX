@@ -16,7 +16,7 @@ use crate::history::DrawerTransitionVisual;
 use crate::platform_bridge::global_platform_bundle;
 use crate::shell::capsule::CAPSULE_PULSE_MS;
 use crate::shell::effect_executor::{PanelPlaceSpec, place_panel_and_wait};
-use crate::shell::{ActivePage, AppWorkspaceView, FloatingStage};
+use crate::shell::{ActivePage, AppWorkspaceView, FloatingStage, PendingStageTransition};
 
 /// Deferred native window action executed atomically when a closing `ShellMorphAnim` reaches `1.0`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -72,6 +72,10 @@ pub(super) struct ShellMorphAnim {
     pub(super) inner_h: f32,
     pub(super) fade_content: bool,
     pub(super) fluid_drawer: Option<FluidDrawerSpec>,
+    pub(super) capsule_openness: Option<(f32, f32)>,
+    pub(super) capsule_anchor: Option<(f32, f32)>,
+    pub(super) capsule_hover_glow: bool,
+    pub(super) capsule_start_icon_scale: f32,
     pub(super) hold_at_start: bool,
     pub(super) glide_window: Option<((i32, i32), (i32, i32))>,
     pub(super) completion: MorphCompletion,
@@ -104,6 +108,10 @@ impl ShellMorphAnim {
             inner_h: inner_size.1,
             fade_content: false,
             fluid_drawer: None,
+            capsule_openness: None,
+            capsule_anchor: None,
+            capsule_hover_glow: false,
+            capsule_start_icon_scale: 1.0,
             hold_at_start: false,
             glide_window: None,
             completion: MorphCompletion::None,
@@ -121,6 +129,30 @@ impl ShellMorphAnim {
 
     pub(super) fn with_drawer(mut self, spec: FluidDrawerSpec) -> Self {
         self.fluid_drawer = Some(spec);
+        self
+    }
+
+    pub(super) fn with_capsule_openness(mut self, from_openness: f32, to_openness: f32) -> Self {
+        self.capsule_openness = Some((from_openness.clamp(0.0, 1.0), to_openness.clamp(0.0, 1.0)));
+        self
+    }
+
+    pub(super) fn with_capsule_anchor(mut self, anchor_center: (f32, f32)) -> Self {
+        self.capsule_anchor = Some(anchor_center);
+        self
+    }
+
+    pub(super) fn with_capsule_hover_glow(mut self, hovered: bool) -> Self {
+        self.capsule_hover_glow = hovered;
+        self
+    }
+
+    pub(super) fn with_capsule_start_icon_scale(mut self, scale: f32) -> Self {
+        self.capsule_start_icon_scale = if scale.is_finite() {
+            scale.clamp(0.88, 1.18)
+        } else {
+            1.0
+        };
         self
     }
 
@@ -142,6 +174,39 @@ impl ShellMorphAnim {
     pub(super) fn with_spring(mut self, spring: SpringState) -> Self {
         self.spring = Some(spring);
         self
+    }
+
+    pub(super) fn release_hold(&mut self, now: Instant) {
+        if self.hold_at_start {
+            self.hold_at_start = false;
+            self.started_at = now;
+            self.last_step_at = now;
+        }
+    }
+
+    pub(super) fn is_capsule_morph(&self) -> bool {
+        self.capsule_openness.is_some()
+    }
+
+    /// Returns `true` when this morph grows into a full-size target viewport `(inner_w, inner_h)`
+    /// larger than its starting shell box, so rendering must hold until the OS window resize lands.
+    pub(super) fn expects_full_viewport(&self) -> bool {
+        self.inner_w > self.from_w + 8.0 || self.inner_h > self.from_h + 8.0
+    }
+
+    pub(super) fn sample_capsule_openness(&self, now: Instant) -> Option<f32> {
+        let (from_open, to_open) = self.capsule_openness?;
+        let (_, _, _, _, _, p, _) = self.sample(now);
+        Some(lerp_f32(from_open, to_open, p).clamp(0.0, 1.0))
+    }
+
+    /// Returns the instantaneous rate of change of `capsule_openness` (units/sec) so mid-flight
+    /// reversals inherit continuous physical velocity without snapping.
+    pub(super) fn capsule_openness_velocity(&self, now: Instant) -> f32 {
+        let Some((from_open, to_open)) = self.capsule_openness else {
+            return 0.0;
+        };
+        self.current_velocity(now) * (to_open - from_open)
     }
 
     fn lerp_frame(&self, p: f32, done: bool) -> (f32, f32, f32, f32, f32, f32, bool) {
@@ -238,22 +303,45 @@ impl ShellMorphAnim {
     }
 }
 
-/// Bidirectional main-panel <-> settings page transition (`220ms`).
+/// Bidirectional spring-driven main-panel <-> settings page transition.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PageTransition {
     pub(super) to_settings: bool,
+    pub(super) spring: SpringState,
+    pub(super) last_step_at: Instant,
     pub(super) started_at: Instant,
-    pub(super) duration_ms: f32,
 }
 
 impl PageTransition {
-    pub(super) fn raw_progress(&self, now: Instant) -> f32 {
-        (now.saturating_duration_since(self.started_at).as_secs_f32() * 1000.0 / self.duration_ms)
-            .clamp(0.0, 1.0)
+    pub(super) fn new(to_settings: bool, now: Instant) -> Self {
+        Self {
+            to_settings,
+            spring: SpringState::new(0.0, 1.0, SpringConfig::popover()),
+            last_step_at: now,
+            started_at: now,
+        }
     }
 
-    pub(super) fn eased_progress(&self, now: Instant) -> f32 {
-        ease_out_expo_cubic(self.raw_progress(now))
+    pub(super) fn advance(&mut self, now: Instant) -> bool {
+        let dt = now
+            .saturating_duration_since(self.last_step_at)
+            .as_secs_f32();
+        self.last_step_at = now;
+        let _ = self.spring.step(dt);
+        self.spring.is_settled()
+            || now.saturating_duration_since(self.started_at).as_secs_f32() >= 0.6
+    }
+
+    pub(super) fn sample_progress(&self, now: Instant) -> f32 {
+        let mut spring = self.spring;
+        let dt = now
+            .saturating_duration_since(self.last_step_at)
+            .as_secs_f32();
+        if dt > 0.0 {
+            spring.step(dt).clamp(0.0, 1.0)
+        } else {
+            spring.position.clamp(0.0, 1.0)
+        }
     }
 }
 
@@ -271,7 +359,6 @@ impl AppWorkspaceView {
         self.shell_morph.is_some()
             || self.theme_transition.is_some()
             || self.page_transition.is_some()
-            || self.capsule_hover_pop_start.is_some()
             || self.capsule_scale_spring.is_some()
             || self.capsule_pulse_start.is_some()
     }
@@ -374,12 +461,6 @@ impl AppWorkspaceView {
             }
         }
 
-        if let Some(s) = self.capsule_hover_pop_start
-            && now.saturating_duration_since(s).as_secs_f32() * 1000.0
-                >= MotionSpec::CAPSULE_HOVER_SPRING_MS
-        {
-            self.capsule_hover_pop_start = None;
-        }
         if let Some((mut spring, last_at)) = self.capsule_scale_spring {
             spring.step(now.saturating_duration_since(last_at).as_secs_f32());
             self.capsule_scale_spring = (!spring.is_settled()).then_some((spring, now));
@@ -390,12 +471,14 @@ impl AppWorkspaceView {
             self.capsule_pulse_start = None;
         }
 
-        if let Some(tr) = self.page_transition
-            && tr.raw_progress(now) >= 1.0
-        {
-            self.page_transition = None;
-            if !tr.to_settings && self.page == ActivePage::History {
-                self.settings = None;
+        if let Some(mut tr) = self.page_transition {
+            if tr.advance(now) {
+                self.page_transition = None;
+                if !tr.to_settings && self.page == ActivePage::History {
+                    self.settings = None;
+                }
+            } else {
+                self.page_transition = Some(tr);
             }
         }
 
@@ -567,7 +650,7 @@ impl AppWorkspaceView {
                 .update(cx, |h, cx| h.apply_slim_mode(true, window, cx));
 
             if !cfg.smooth_collapse_animation {
-                self.pending_stage_transition = true;
+                self.pending_stage_transition = PendingStageTransition::ShrinkingToPanel;
                 let needs_curtain = to_x.abs() > 0.5
                     || to_y.abs() > 0.5
                     || cur_origin
@@ -631,7 +714,7 @@ impl AppWorkspaceView {
                     let _ = win_handle.update(cx, |_, _, cx| {
                         let _ = this.update(cx, |ws, _| {
                             if ws.geom_gen == geom_token {
-                                ws.pending_stage_transition = false;
+                                ws.pending_stage_transition = PendingStageTransition::None;
                             }
                         });
                     });
@@ -698,20 +781,17 @@ impl AppWorkspaceView {
         }
     }
 
-    pub(super) fn start_page_transition(&mut self, to_settings: bool, cx: &mut Context<'_, Self>) {
+    pub(super) fn start_page_transition(
+        &mut self,
+        to_settings: bool,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         if to_settings {
             let _ = self.dismiss_transient_popovers(cx);
         }
-        let duration_ms = if to_settings {
-            MotionSpec::SETTINGS_ENTER_MS
-        } else {
-            MotionSpec::SETTINGS_EXIT_MS
-        };
-        self.page_transition = Some(PageTransition {
-            to_settings,
-            started_at: Instant::now(),
-            duration_ms,
-        });
+        self.page_transition = Some(PageTransition::new(to_settings, Instant::now()));
+        self.schedule_animation_frame(window, cx);
         cx.notify();
     }
 
@@ -802,5 +882,126 @@ mod tests {
                 true
             )
         );
+    }
+
+    #[test]
+    fn capsule_expand_spring_holds_until_release_then_blooms_and_settles() {
+        let start = Instant::now();
+        let target_w = 768.0;
+        let target_h = LayoutSpec::WINDOW_HEIGHT;
+        let mut morph = ShellMorphAnim::new(
+            (
+                target_w - CAPSULE_IDLE_WIDTH,
+                (target_h - CAPSULE_IDLE_HEIGHT) * 0.5,
+                CAPSULE_IDLE_WIDTH,
+                CAPSULE_IDLE_HEIGHT,
+                CAPSULE_IDLE_RADIUS,
+            ),
+            (0.0, 0.0, target_w, target_h, LayoutSpec::WINDOW_RADIUS),
+            (target_w, target_h),
+            start,
+            MotionSpec::FULL_EXPAND_MS,
+        )
+        .with_capsule_openness(0.0, 1.0)
+        .with_hold(true)
+        .with_spring(SpringState::new(0.0, 1.0, SpringConfig::panel_expand()));
+
+        assert!(morph.is_capsule_morph());
+        assert!(morph.expects_full_viewport());
+
+        let ready = start + Duration::from_millis(100);
+        let (_, _, w, h, _, progress, done) = morph.sample(ready);
+        assert_eq!(
+            (w, h, progress, done),
+            (CAPSULE_IDLE_WIDTH, CAPSULE_IDLE_HEIGHT, 0.0, false)
+        );
+        assert_eq!(morph.sample_capsule_openness(ready), Some(0.0));
+
+        morph.release_hold(ready);
+        let mut t = ready;
+        let mut prev_open = 0.0_f32;
+        let mut settled = false;
+        for _ in 0..35 {
+            t += Duration::from_millis(16);
+            let (_, _, wm, _, _, p, done) = morph.advance(t);
+            let open = morph.sample_capsule_openness(t).unwrap_or(0.0);
+            assert!(
+                open >= prev_open - 1e-4,
+                "expand spring regressed: {open} < {prev_open}"
+            );
+            assert!(wm >= CAPSULE_IDLE_WIDTH && wm <= target_w + 0.5);
+            prev_open = open;
+            if done {
+                settled = true;
+                assert!((p - 1.0).abs() < 1e-2);
+                break;
+            }
+        }
+        assert!(
+            settled,
+            "panel_expand spring must settle cleanly within 560ms"
+        );
+        assert!(morph.sample_capsule_openness(t).unwrap_or(0.0) >= 0.99);
+    }
+
+    #[test]
+    fn mid_flight_capsule_reversal_inherits_openness_and_velocity_continuously() {
+        let t0 = Instant::now();
+        let mut closing = ShellMorphAnim::new(
+            (0.0, 0.0, 700.0, 440.0, LayoutSpec::WINDOW_RADIUS),
+            (
+                662.0,
+                191.0,
+                CAPSULE_IDLE_WIDTH,
+                CAPSULE_IDLE_HEIGHT,
+                CAPSULE_IDLE_RADIUS,
+            ),
+            (700.0, 440.0),
+            t0,
+            MotionSpec::CAPSULE_COLLAPSE_MS,
+        )
+        .with_capsule_openness(1.0, 0.0)
+        .with_spring(SpringState::new(0.0, 1.0, SpringConfig::panel_collapse()));
+
+        let t_mid = t0 + Duration::from_millis(55);
+        let (mx, my, mw, mh, mr, _, done) = closing.advance(t_mid);
+        assert!(!done);
+        let cur_open = closing.sample_capsule_openness(t_mid).unwrap_or(1.0);
+        let cur_vel = closing.capsule_openness_velocity(t_mid);
+        assert!(cur_open > 0.15 && cur_open < 0.85, "cur_open={cur_open}");
+        assert!(
+            cur_vel < -0.5,
+            "closing must have negative openness velocity: {cur_vel}"
+        );
+
+        let remaining = (1.0 - cur_open).max(0.15);
+        let inherited_vel = (cur_vel / remaining).clamp(-10.0, 10.0);
+        let mut reopening = ShellMorphAnim::new(
+            (mx, my, mw, mh, mr),
+            (0.0, 0.0, 700.0, 440.0, LayoutSpec::WINDOW_RADIUS),
+            (700.0, 440.0),
+            t_mid,
+            MotionSpec::FULL_EXPAND_MS,
+        )
+        .with_capsule_openness(cur_open, 1.0)
+        .with_spring(SpringState::with_velocity(
+            0.0,
+            1.0,
+            inherited_vel,
+            SpringConfig::panel_expand(),
+        ));
+
+        // Exact openness continuity at the reversal instant (`t_mid`) — zero visual snap!
+        let open_at_reverse = reopening.sample_capsule_openness(t_mid).unwrap_or(0.0);
+        assert!((open_at_reverse - cur_open).abs() < 1e-4);
+
+        let mut t = t_mid;
+        for _ in 0..40 {
+            t += Duration::from_millis(16);
+            if reopening.advance(t).6 {
+                break;
+            }
+        }
+        assert!(reopening.sample_capsule_openness(t).unwrap_or(0.0) >= 0.99);
     }
 }

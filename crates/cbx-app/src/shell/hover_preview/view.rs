@@ -37,6 +37,11 @@ pub(super) struct HoverPreviewRenderParams<'a> {
 }
 
 impl HoverPreviewPopupView {
+    pub(super) fn effective_hover_ui_scale(&self) -> f32 {
+        let font_factor = self.runtime.snapshot_config().font_scale_factor();
+        (hover_zoom_ui_scale(self.zoom_steps) * font_factor).clamp(0.75, 1.8)
+    }
+
     pub(super) fn render_card_interior(
         &mut self,
         copied_key: Option<&str>,
@@ -214,7 +219,7 @@ impl HoverPreviewPopupView {
             },
         };
 
-        let ui_s = hover_zoom_ui_scale(self.zoom_steps);
+        let ui_s = self.effective_hover_ui_scale();
         let zoom_pill = self.render_zoom_reset_pill(ui_s, palette, cx);
         let header_action = self.render_header_chip(item, prep, copied_key, palette, cx);
         let body = self.render_clip_body(

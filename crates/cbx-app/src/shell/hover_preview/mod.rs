@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use cbx_model::{ClipboardPayload, HoverPopupPlacement};
 use cbx_ui_primitives::{
-    MotionSpec, ThemePalette, ThemeSignature, ease_out_expo_cubic, lerp_f32, sync_readonly_textarea,
+    MotionSpec, SpringConfig, SpringState, ThemePalette, ThemeSignature, lerp_f32,
+    sync_readonly_textarea,
 };
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::prelude::*;
@@ -52,7 +53,8 @@ pub struct HoverPreviewPopupView {
     hover_op_gen: Rc<Cell<u64>>,
     cached_theme_sig: ThemeSignature,
     cached_palette: ThemePalette,
-    entrance_started_at: Option<Instant>,
+    entrance_spring: Option<(SpringState, Instant)>,
+    entrance_frame_scheduled: bool,
     pointer_inside: bool,
     pub(super) zoom_steps: i32,
     resize_finished_at: Option<Instant>,
@@ -89,7 +91,11 @@ impl HoverPreviewPopupView {
             hover_op_gen,
             cached_theme_sig: theme_sig,
             cached_palette: palette,
-            entrance_started_at: Some(Instant::now()),
+            entrance_spring: Some((
+                SpringState::new(0.0, 1.0, SpringConfig::popover()),
+                Instant::now(),
+            )),
+            entrance_frame_scheduled: false,
             pointer_inside: false,
             zoom_steps: 0,
             resize_finished_at: None,
@@ -130,11 +136,40 @@ impl HoverPreviewPopupView {
         self.copied_feedback = None;
         self.feedback_clear_task = None;
         if animate_entrance {
-            self.entrance_started_at = Some(Instant::now());
+            self.entrance_spring = Some((
+                SpringState::new(0.0, 1.0, SpringConfig::popover()),
+                Instant::now(),
+            ));
         } else {
-            self.entrance_started_at = None;
+            self.entrance_spring = None;
         }
         cx.notify();
+    }
+
+    fn step_entrance_spring(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> f32 {
+        let Some((mut spring, last_at)) = self.entrance_spring else {
+            return 1.0;
+        };
+        let now = Instant::now();
+        let p = spring
+            .step(now.saturating_duration_since(last_at).as_secs_f32())
+            .clamp(0.0, 1.0);
+        if spring.is_settled() {
+            self.entrance_spring = None;
+            return 1.0;
+        }
+        self.entrance_spring = Some((spring, now));
+        if !self.entrance_frame_scheduled {
+            self.entrance_frame_scheduled = true;
+            let weak = cx.weak_entity();
+            window.on_next_frame(move |_, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.entrance_frame_scheduled = false;
+                    cx.notify();
+                });
+            });
+        }
+        p
     }
 
     pub fn set_opened_on_left(&mut self, on_left: bool, cx: &mut Context<'_, Self>) {
@@ -268,20 +303,7 @@ impl Render for HoverPreviewPopupView {
         let geom = self.spec.geometry;
         let copied_key = self.active_copied_key();
 
-        let p = if let Some(started_at) = self.entrance_started_at {
-            let raw = (started_at.elapsed().as_secs_f32() * 1000.0
-                / MotionSpec::IMAGE_HOVER_ENTER_MS)
-                .clamp(0.0, 1.0);
-            if raw < 1.0 {
-                window.request_animation_frame();
-                ease_out_expo_cubic(raw)
-            } else {
-                self.entrance_started_at = None;
-                1.0
-            }
-        } else {
-            1.0
-        };
+        let p = self.step_entrance_spring(window, cx);
 
         let fixed_canvas = uses_fixed_hover_popup_canvas();
         let on_left = self.spec.opened_on_left;
@@ -297,7 +319,7 @@ impl Render for HoverPreviewPopupView {
         } else {
             0.0
         };
-        let cur_opacity = lerp_f32(0.72, 1.0, p);
+        let cur_opacity = p.clamp(0.0, 1.0);
         let interior = self.render_card_interior(copied_key.as_deref(), &palette, cx);
 
         div()
