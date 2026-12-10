@@ -172,8 +172,8 @@ pub fn capsule_liquid_glass_style_blended(
     }
 }
 
-/// Computes borderless liquid glass linear gradient, inset specular refraction shadows,
-/// and dual-layer ambient drop shadows for the current theme and interaction state.
+/// Computes the borderless glass gradient and inset refraction for the current
+/// theme and interaction state.
 pub fn capsule_liquid_glass_style(
     is_dark: bool,
     hovered: bool,
@@ -199,20 +199,6 @@ pub fn capsule_liquid_glass_style(
                         blur_radius: px(3.0),
                         spread_radius: px(0.0),
                         inset: true,
-                    },
-                    BoxShadow {
-                        color: rgba_hex(0x000000, 0.42),
-                        offset: point(px(0.0), px(8.0)),
-                        blur_radius: px(16.0),
-                        spread_radius: px(-2.0),
-                        inset: false,
-                    },
-                    BoxShadow {
-                        color: rgba_hex(0x000000, 0.24),
-                        offset: point(px(0.0), px(3.0)),
-                        blur_radius: px(6.0),
-                        spread_radius: px(0.0),
-                        inset: false,
                     },
                 ],
             }
@@ -241,20 +227,6 @@ pub fn capsule_liquid_glass_style(
                         spread_radius: px(0.0),
                         inset: true,
                     },
-                    BoxShadow {
-                        color: rgba_hex(0x3B82F6, 0.26),
-                        offset: point(px(0.0), px(0.0)),
-                        blur_radius: px(14.0),
-                        spread_radius: px(0.0),
-                        inset: false,
-                    },
-                    BoxShadow {
-                        color: rgba_hex(0x000000, 0.38),
-                        offset: point(px(0.0), px(7.0)),
-                        blur_radius: px(15.0),
-                        spread_radius: px(-2.0),
-                        inset: false,
-                    },
                 ],
             }
         } else if pulse > 0.01 {
@@ -277,20 +249,6 @@ pub fn capsule_liquid_glass_style(
                         blur_radius: px(5.0),
                         spread_radius: px(0.0),
                         inset: true,
-                    },
-                    BoxShadow {
-                        color: rgba_hex(0x38BDF8, 0.30 * pulse),
-                        offset: point(px(0.0), px(0.0)),
-                        blur_radius: px(14.0),
-                        spread_radius: px(0.0),
-                        inset: false,
-                    },
-                    BoxShadow {
-                        color: rgba_hex(0x000000, 0.36),
-                        offset: point(px(0.0), px(6.0)),
-                        blur_radius: px(15.0),
-                        spread_radius: px(-2.0),
-                        inset: false,
                     },
                 ],
             }
@@ -319,20 +277,6 @@ pub fn capsule_liquid_glass_style(
                         spread_radius: px(0.0),
                         inset: true,
                     },
-                    BoxShadow {
-                        color: rgba_hex(0x000000, 0.34),
-                        offset: point(px(0.0), px(6.0)),
-                        blur_radius: px(16.0),
-                        spread_radius: px(-2.0),
-                        inset: false,
-                    },
-                    BoxShadow {
-                        color: rgba_hex(0x000000, 0.20),
-                        offset: point(px(0.0), px(2.0)),
-                        blur_radius: px(5.0),
-                        spread_radius: px(0.0),
-                        inset: false,
-                    },
                 ],
             }
         }
@@ -354,20 +298,6 @@ pub fn capsule_liquid_glass_style(
                     spread_radius: px(0.0),
                     inset: true,
                 },
-                BoxShadow {
-                    color: rgba_hex(0x0F172A, 0.11),
-                    offset: point(px(0.0), px(8.0)),
-                    blur_radius: px(16.0),
-                    spread_radius: px(-1.0),
-                    inset: false,
-                },
-                BoxShadow {
-                    color: rgba_hex(0x0F172A, 0.07),
-                    offset: point(px(0.0), px(3.0)),
-                    blur_radius: px(6.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                },
             ],
         }
     } else if hovered {
@@ -387,20 +317,6 @@ pub fn capsule_liquid_glass_style(
                     blur_radius: px(4.0),
                     spread_radius: px(0.0),
                     inset: true,
-                },
-                BoxShadow {
-                    color: rgba_hex(0x2563EB, 0.15),
-                    offset: point(px(0.0), px(0.0)),
-                    blur_radius: px(13.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                },
-                BoxShadow {
-                    color: rgba_hex(0x0F172A, 0.09),
-                    offset: point(px(0.0), px(6.0)),
-                    blur_radius: px(15.0),
-                    spread_radius: px(-1.0),
-                    inset: false,
                 },
             ],
         }
@@ -424,20 +340,6 @@ pub fn capsule_liquid_glass_style(
                     blur_radius: px(5.0),
                     spread_radius: px(0.0),
                     inset: true,
-                },
-                BoxShadow {
-                    color: rgba_hex(0x2563EB, 0.20 * pulse),
-                    offset: point(px(0.0), px(0.0)),
-                    blur_radius: px(13.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                },
-                BoxShadow {
-                    color: rgba_hex(0x0F172A, 0.085),
-                    offset: point(px(0.0), px(6.0)),
-                    blur_radius: px(15.0),
-                    spread_radius: px(-1.0),
-                    inset: false,
                 },
             ],
         }
@@ -465,27 +367,6 @@ pub fn capsule_liquid_glass_style(
                     blur_radius: px(1.0),
                     spread_radius: px(0.0),
                     inset: true,
-                },
-                BoxShadow {
-                    color: rgba_hex(0x0F172A, 0.085),
-                    offset: point(px(0.0), px(6.0)),
-                    blur_radius: px(16.0),
-                    spread_radius: px(-1.0),
-                    inset: false,
-                },
-                BoxShadow {
-                    color: rgba_hex(0x0F172A, 0.055),
-                    offset: point(px(0.0), px(2.5)),
-                    blur_radius: px(6.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                },
-                BoxShadow {
-                    color: rgba_hex(0x0F172A, 0.04),
-                    offset: point(px(0.0), px(0.5)),
-                    blur_radius: px(1.5),
-                    spread_radius: px(0.0),
-                    inset: false,
                 },
             ],
         }
@@ -838,6 +719,48 @@ mod tests {
             "unexpected mid.y = {}",
             mid.1
         );
+    }
+
+    #[test]
+    fn capsule_shell_has_only_inset_shadows_in_each_interaction_state() {
+        let config = cbx_model::AppConfig::default();
+        for theme in [config.light_theme, config.dark_theme] {
+            let palette = ThemePalette::from_theme_id(theme);
+            for (hovered, dragging, pulse) in [
+                (false, false, 0.0),
+                (true, false, 0.0),
+                (false, true, 0.0),
+                (false, false, 1.0),
+            ] {
+                let style =
+                    capsule_liquid_glass_style_blended(&palette, hovered, dragging, pulse, 1.0);
+                assert!(!style.shadows.is_empty());
+                assert!(
+                    style.shadows.iter().all(|shadow| shadow.inset),
+                    "unexpected capsule outer shadow (dark={}, hovered={hovered}, dragging={dragging}, pulse={pulse})",
+                    palette.is_dark,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn morph_outer_shadows_only_come_from_the_fading_panel() {
+        let palette = ThemePalette::from_theme_id(cbx_model::AppConfig::default().light_theme);
+        let panel_shadows = palette.window_shadows();
+        let panel = capsule_liquid_glass_style_blended(&palette, false, false, 0.0, 0.0);
+        assert_eq!(panel.shadows, panel_shadows);
+
+        let midpoint = capsule_liquid_glass_style_blended(&palette, false, false, 0.0, 0.5);
+        let outer_shadows: Vec<_> = midpoint.shadows.into_iter().filter(|s| !s.inset).collect();
+        let faded_panel_shadows: Vec<_> = panel_shadows
+            .into_iter()
+            .map(|mut shadow| {
+                shadow.color.a *= 0.5;
+                shadow
+            })
+            .collect();
+        assert_eq!(outer_shadows, faded_panel_shadows);
     }
 
     #[test]
