@@ -100,6 +100,8 @@ preview:
   ocr_running: "Recognizing…"
   ocr_copy: "Copy OCR"
   ocr_empty: "No text detected"
+  ocr_disabled_badge: "OCR Off"
+  ocr_disabled: "Turn OCR back on in Settings → OCR & Plugins"
   ocr_unavailable_badge: "No Engine"
   ocr_unavailable: "No OCR engine is available on this platform; import an offline plugin in Settings → OCR"
   ocr_done_tag: "OCR"
@@ -657,6 +659,9 @@ settings:
     eviction_restored_msg: "Losslessly restored %{count} items from the pending eviction buffer"
     eviction_purged_msg: "Permanently purged %{count} buffered items and reclaimed unreferenced blobs"
   ocr:
+    enabled_title: "Enable OCR"
+    enabled_description: "Controls automatic and manual recognition. Existing text stays searchable and copyable"
+    auto_recognize: "Automatically recognize new images"
     title: "OCR & Offline Plugins"
     subtitle: "Prefer zero-footprint OS OCR or load SHA-256 verified JSON-RPC plugins."
     auto_native: "Native OS OCR"

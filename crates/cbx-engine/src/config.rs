@@ -228,6 +228,7 @@ mod tests {
         let partial: AppConfig = toml::from_str(
             r#"
             locale = "en-US"
+            auto_ocr_native = false
             [retention]
             max_days = 90
             "#,
@@ -236,6 +237,8 @@ mod tests {
         assert_eq!(partial.retention.max_days, 90);
         assert_eq!(partial.retention.max_items, 2000);
         assert_eq!(partial.vault_timeout_minutes, 10);
+        assert!(partial.ocr_enabled);
+        assert!(!partial.auto_ocr_native);
         Ok(())
     }
 

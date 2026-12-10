@@ -337,6 +337,7 @@ pub struct PreviewRenderProps<'a> {
     pub group_name: Option<&'a str>,
     pub copied_badge: Option<&'a str>,
     pub native_ocr_tag: &'a str,
+    pub ocr_enabled: bool,
     pub ocr_engine_available: bool,
     pub ocr_running: bool,
     pub search_query: &'a str,

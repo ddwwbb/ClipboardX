@@ -13,7 +13,6 @@ mod storage_worker;
 mod updater_worker;
 
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -26,8 +25,8 @@ use cbx_engine::{
     SnapshotReadHandle,
 };
 use cbx_model::{
-    AppConfig, ClipItemId, ClipboardXError, ForegroundWindowToken, HotkeyEventKind, Locale,
-    NativeTrayLabels, PlatformCapabilities, TrayAction, UpdateReleaseInfo,
+    AppConfig, ClipboardXError, ForegroundWindowToken, HotkeyEventKind, Locale, NativeTrayLabels,
+    PlatformCapabilities, TrayAction, UpdateReleaseInfo,
 };
 use cbx_ocr::OcrPluginManager;
 use cbx_platform::{
@@ -46,8 +45,9 @@ use crate::image_registry::{
 };
 
 use self::background_workers::{
-    ClipboardWatcherDeps, OcrWorkerDeps, prune_paste_staging_dir, spawn_background_maintenance,
-    spawn_background_ocr_worker, spawn_periodic_update_check, start_background_clipboard_watcher,
+    ClipboardWatcherDeps, OcrQueue, OcrRequest, OcrWorkerDeps, prune_paste_staging_dir,
+    spawn_background_maintenance, spawn_background_ocr_worker, spawn_periodic_update_check,
+    start_background_clipboard_watcher,
 };
 use self::config_persister::{
     ConfigPersister, PENDING_TOAST_TTL, push_toast_to_slot, take_fresh_toast_from_slot,
@@ -206,8 +206,8 @@ pub struct AppRuntime {
     pub(super) sync_credentials: SyncCredentialsStore,
     snapshot: SnapshotReadHandle,
     pub ocr_plugins: OcrPluginManager,
-    ocr_tx: Sender<ClipItemId>,
-    ocr_in_flight: Arc<Mutex<HashSet<ClipItemId>>>,
+    ocr_tx: Sender<OcrRequest>,
+    ocr_queue: Arc<Mutex<OcrQueue>>,
     ocr_download_status: Arc<Mutex<OcrDownloadStatus>>,
     update_status: Arc<Mutex<UpdateStatus>>,
     update_banner_dismissed: AtomicBool,
@@ -357,8 +357,8 @@ impl AppRuntime {
                 system_for_plugins.configure_background_child_command(cmd);
             }),
         );
-        let ocr_in_flight = Arc::new(Mutex::new(HashSet::new()));
-        let (ocr_tx, ocr_rx) = mpsc::channel::<ClipItemId>();
+        let ocr_queue = Arc::new(Mutex::new(OcrQueue::default()));
+        let (ocr_tx, ocr_rx) = mpsc::channel();
         if start_background_workers {
             spawn_background_ocr_worker(
                 OcrWorkerDeps {
@@ -366,7 +366,7 @@ impl AppRuntime {
                     engine: engine.clone(),
                     config: Arc::clone(&shared_config),
                     plugins_dir,
-                    ocr_in_flight: Arc::clone(&ocr_in_flight),
+                    ocr_queue: Arc::clone(&ocr_queue),
                     ui_tx: ui_tx.clone(),
                     ui_wakeup: Arc::clone(&ui_wakeup),
                 },
@@ -383,7 +383,7 @@ impl AppRuntime {
                 config: Arc::clone(&shared_config),
                 paused: Arc::clone(&paused),
                 ocr_tx: ocr_tx.clone(),
-                ocr_in_flight: Arc::clone(&ocr_in_flight),
+                ocr_queue: Arc::clone(&ocr_queue),
                 paste_queue: Arc::clone(&paste_queue),
                 ui_tx: ui_tx.clone(),
                 ui_wakeup: Arc::clone(&ui_wakeup),
@@ -432,7 +432,7 @@ impl AppRuntime {
             snapshot,
             ocr_plugins,
             ocr_tx,
-            ocr_in_flight,
+            ocr_queue,
             ocr_download_status,
             update_status,
             update_banner_dismissed: AtomicBool::new(false),
@@ -673,7 +673,14 @@ impl AppRuntime {
         let snapshot = if let Ok(mut cfg) = self.config.lock() {
             prev_locale = cfg.locale;
             prev_startup = cfg.launch_at_startup;
+            let was_ocr_enabled = cfg.ocr_enabled;
             mutator(&mut cfg);
+            if was_ocr_enabled
+                && !cfg.ocr_enabled
+                && let Ok(mut queue) = self.ocr_queue.lock()
+            {
+                queue.invalidate();
+            }
             cfg.clone()
         } else {
             AppConfig::default()

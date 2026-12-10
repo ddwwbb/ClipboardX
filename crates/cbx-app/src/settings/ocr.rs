@@ -75,6 +75,21 @@ impl SettingsView {
     ) -> AnyElement {
         let s = cfg.ui_scale_factor();
         let bold = ui_weight_bold();
+        let rt_ocr = Rc::clone(&self.runtime);
+        let ocr_switch = bento_switch_card(
+            "toggle-ocr-enabled",
+            &crate::t!("settings.ocr.enabled_title"),
+            &crate::t!("settings.ocr.enabled_description"),
+            cfg.ocr_enabled,
+            false,
+            s,
+            bold,
+            palette,
+            cx.listener(move |_, _, _, cx| {
+                rt_ocr.update_config(|c| c.ocr_enabled = !c.ocr_enabled);
+                cx.notify();
+            }),
+        );
 
         let native_section = self.render_native_ocr_cards(cfg, s, bold, palette, cx);
         let plugins = self.cached_ocr_plugins.clone();
@@ -102,6 +117,11 @@ impl SettingsView {
             .flex()
             .flex_col()
             .gap(px(spx(s, 6.5)))
+            .child(
+                div()
+                    .debug_selector(|| "toggle-ocr-enabled".to_owned())
+                    .child(ocr_switch),
+            )
             .child(sec_head(
                 bi(
                     cfg.locale,
@@ -221,14 +241,10 @@ impl SettingsView {
         let rt_auto = Rc::clone(&self.runtime);
         let auto_ocr_card = bento_switch_card(
             "toggle-auto-ocr",
+            &crate::t!("settings.ocr.auto_recognize"),
             &crate::t!("settings.ocr.auto_native_sub"),
-            bi(
-                cfg.locale,
-                "检索框可直接秒搜历史截图文字",
-                "Instantly search recognized screenshot text",
-            ),
             cfg.auto_ocr_native,
-            false,
+            !cfg.ocr_enabled,
             s,
             bold_weight,
             palette,
@@ -284,7 +300,11 @@ impl SettingsView {
             .flex_col()
             .gap(px(spx(s, 6.0)))
             .child(probe_card)
-            .child(auto_ocr_card)
+            .child(
+                div()
+                    .debug_selector(|| "toggle-auto-ocr".to_owned())
+                    .child(auto_ocr_card),
+            )
             .child(lang_card)
             .into_any_element()
     }
@@ -966,7 +986,60 @@ impl StreamingSha256 {
 
 #[cfg(test)]
 mod tests {
+    use cbx_engine::ConfigStore;
+    use cbx_model::{ClipItemId, SettingsTab};
+    use gpui_kit::{AppContext, Modifiers, TestAppContext, VisualTestContext, size};
+
+    use crate::headless_ui_tests::{
+        IsolatedTestDir, acquire_headless_ui_test_lock, build_test_runtime, click_debug_selector,
+        redraw_headless,
+    };
+
     use super::*;
+
+    #[gpui_kit::test]
+    fn ocr_switch_persists_off_and_restores_the_auto_recognition_preference(
+        cx: &mut TestAppContext,
+    ) {
+        let _serial_guard = acquire_headless_ui_test_lock();
+        let dir = IsolatedTestDir::new("ocr_switch");
+        let runtime = build_test_runtime(&dir).expect("isolated runtime");
+        let store = ConfigStore::new(runtime.app_paths_snapshot().config_path);
+        runtime.update_config(|cfg| cfg.auto_ocr_native = false);
+
+        cx.update(gpui_kit::init);
+        let rt = Rc::clone(&runtime);
+        let handle = cx.open_window(size(px(820.0), px(560.0)), move |window, cx| {
+            let view = cx.new(|cx| {
+                let mut view = SettingsView::new(rt, Rc::new(|_, _| {}), window, cx);
+                view.select_tab(SettingsTab::OcrPlugins, cx);
+                view
+            });
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        redraw_headless(&mut vcx);
+
+        assert!(runtime.ocr_enabled());
+        click_debug_selector(&mut vcx, "toggle-ocr-enabled", Modifiers::none());
+        redraw_headless(&mut vcx);
+        assert!(!runtime.ocr_enabled());
+        assert!(!runtime.trigger_ocr_now(ClipItemId(1)));
+        click_debug_selector(&mut vcx, "toggle-auto-ocr", Modifiers::none());
+        runtime.flush_pending_config();
+        let disabled = store.load_or_default().expect("persisted OCR settings");
+        assert!(!disabled.ocr_enabled);
+        assert!(!disabled.auto_ocr_native);
+
+        click_debug_selector(&mut vcx, "toggle-ocr-enabled", Modifiers::none());
+        redraw_headless(&mut vcx);
+        assert!(runtime.ocr_enabled());
+        assert!(!runtime.snapshot_config().auto_ocr_native);
+        click_debug_selector(&mut vcx, "toggle-auto-ocr", Modifiers::none());
+        assert!(runtime.snapshot_config().auto_ocr_native);
+        runtime.shutdown_gracefully();
+        runtime.engine.shutdown();
+    }
 
     #[test]
     fn ocr_download_progress_clamps_bounds_and_handles_unknown_total() {

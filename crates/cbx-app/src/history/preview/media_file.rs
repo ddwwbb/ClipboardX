@@ -189,6 +189,7 @@ pub(super) fn render_image_main(
     let is_panning = props.image_panning;
     let copied_badge = props.copied_badge;
     let native_ocr_tag = props.native_ocr_tag;
+    let ocr_enabled = props.ocr_enabled;
     let ocr_engine_available = props.ocr_engine_available;
     let ocr_running = props.ocr_running;
     let ui_scale = props.ui_scale;
@@ -483,7 +484,11 @@ pub(super) fn render_image_main(
                                 .line_height(px(spx(ui_scale, 13.0)))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.accent_amber_ink)
-                                .child(crate::t!("preview.ocr_unavailable_badge").to_string())
+                                .child(if ocr_enabled {
+                                    crate::t!("preview.ocr_unavailable_badge").into_owned()
+                                } else {
+                                    crate::t!("preview.ocr_disabled_badge").into_owned()
+                                })
                                 .into_any_element()
                         } else {
                             div()
@@ -571,6 +576,8 @@ pub(super) fn render_image_main(
                             ocr_text
                         } else if ocr_running {
                             crate::t!("preview.ocr_running").to_string()
+                        } else if !ocr_enabled {
+                            crate::t!("preview.ocr_disabled").into_owned()
                         } else if !ocr_engine_available {
                             crate::t!("preview.ocr_unavailable").to_string()
                         } else {

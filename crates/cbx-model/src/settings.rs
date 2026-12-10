@@ -468,6 +468,7 @@ pub struct AppConfig {
     #[serde(default)]
     pub app_blacklist: Vec<String>,
     pub retention: RetentionPolicy,
+    pub ocr_enabled: bool,
     pub auto_ocr_native: bool,
     #[serde(default)]
     pub ocr_language_strategy: OcrLanguageStrategy,
@@ -596,6 +597,7 @@ impl AppConfig {
             capture_file_manager_files: true,
             app_blacklist: Vec::new(),
             retention: RetentionPolicy::default(),
+            ocr_enabled: true,
             auto_ocr_native: true,
             ocr_language_strategy: OcrLanguageStrategy::MixedZhEn,
             active_ocr_plugin: None,

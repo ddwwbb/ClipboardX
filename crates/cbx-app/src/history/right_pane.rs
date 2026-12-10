@@ -542,10 +542,11 @@ impl HistoryPanel {
         };
 
         let active_ocr_tag = self.runtime.active_ocr_short_name();
-        let ocr_running = self
-            .selected_item
-            .as_ref()
-            .is_some_and(|it| self.runtime.is_ocr_running(it.summary.id));
+        let ocr_running = cfg.ocr_enabled
+            && self
+                .selected_item
+                .as_ref()
+                .is_some_and(|it| self.runtime.is_ocr_running(it.summary.id));
 
         let selected_snippet = selected_textarea_snippet(&self.preview_textarea, cx);
         let reveal_sensitive = self
@@ -567,7 +568,8 @@ impl HistoryPanel {
                 group_name,
                 copied_badge,
                 native_ocr_tag: &active_ocr_tag,
-                ocr_engine_available: self.runtime.has_available_ocr_engine(),
+                ocr_enabled: cfg.ocr_enabled,
+                ocr_engine_available: cfg.ocr_enabled && self.runtime.has_available_ocr_engine(),
                 ocr_running,
                 search_query: &self.search_query,
                 ui_scale: cfg.ui_scale_factor(),

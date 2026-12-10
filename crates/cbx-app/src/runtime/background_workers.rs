@@ -40,8 +40,8 @@ pub(super) struct ClipboardWatcherDeps {
     pub(super) engine: CoreEngineActor,
     pub(super) config: Arc<Mutex<AppConfig>>,
     pub(super) paused: Arc<AtomicBool>,
-    pub(super) ocr_tx: Sender<ClipItemId>,
-    pub(super) ocr_in_flight: Arc<Mutex<HashSet<ClipItemId>>>,
+    pub(super) ocr_tx: Sender<OcrRequest>,
+    pub(super) ocr_queue: Arc<Mutex<OcrQueue>>,
     pub(super) paste_queue: Arc<Mutex<SequentialPasteQueue>>,
     pub(super) ui_tx: Sender<UiEvent>,
     pub(super) ui_wakeup: UiWakeupSlot,
@@ -60,7 +60,7 @@ pub(super) fn start_background_clipboard_watcher(
         config,
         paused,
         ocr_tx,
-        ocr_in_flight,
+        ocr_queue,
         paste_queue,
         ui_tx,
         ui_wakeup,
@@ -110,11 +110,8 @@ pub(super) fn start_background_clipboard_watcher(
                         let _ = ui_tx.send(UiEvent::HistoryUpdated);
                         trigger_ui_wakeup(&ui_wakeup);
                     }
-                    if is_image_event && cfg_snap.auto_ocr_native {
-                        if let Ok(mut set) = ocr_in_flight.lock() {
-                            set.insert(id);
-                        }
-                        let _ = ocr_tx.send(id);
+                    if is_image_event && cfg_snap.ocr_enabled && cfg_snap.auto_ocr_native {
+                        enqueue_ocr_request(id, &config, &ocr_queue, &ocr_tx);
                     }
                     if is_image_event {
                         platform_for_watch.system.trim_process_working_set();
@@ -335,18 +332,105 @@ pub(super) struct OcrWorkerDeps {
     pub(super) engine: CoreEngineActor,
     pub(super) config: Arc<Mutex<AppConfig>>,
     pub(super) plugins_dir: PathBuf,
-    pub(super) ocr_in_flight: Arc<Mutex<HashSet<ClipItemId>>>,
+    pub(super) ocr_queue: Arc<Mutex<OcrQueue>>,
     pub(super) ui_tx: Sender<UiEvent>,
     pub(super) ui_wakeup: UiWakeupSlot,
 }
 
-pub(super) fn spawn_background_ocr_worker(deps: OcrWorkerDeps, ocr_rx: Receiver<ClipItemId>) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct OcrRequest {
+    item_id: ClipItemId,
+    generation: u64,
+}
+
+#[derive(Default)]
+pub(super) struct OcrQueue {
+    generation: u64,
+    pending: HashSet<ClipItemId>,
+}
+
+impl OcrQueue {
+    pub(super) fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.pending.clear();
+    }
+
+    pub(super) fn contains(&self, item_id: ClipItemId) -> bool {
+        self.pending.contains(&item_id)
+    }
+
+    fn is_current(&self, request: OcrRequest) -> bool {
+        self.generation == request.generation && self.contains(request.item_id)
+    }
+}
+
+pub(super) fn enqueue_ocr_request(
+    item_id: ClipItemId,
+    config: &Mutex<AppConfig>,
+    queue: &Mutex<OcrQueue>,
+    tx: &Sender<OcrRequest>,
+) -> bool {
+    let Ok(config) = config.lock() else {
+        return false;
+    };
+    if !config.ocr_enabled {
+        return false;
+    }
+    let Ok(mut queue) = queue.lock() else {
+        return false;
+    };
+    if !queue.pending.insert(item_id) {
+        return false;
+    }
+    let request = OcrRequest {
+        item_id,
+        generation: queue.generation,
+    };
+    if tx.send(request).is_err() {
+        queue.pending.remove(&item_id);
+        return false;
+    }
+    true
+}
+
+fn process_ocr_request<Recognize>(
+    queue: &Mutex<OcrQueue>,
+    request: OcrRequest,
+    prepare: impl FnOnce() -> Option<Recognize>,
+    store: impl FnOnce(String),
+) -> bool
+where
+    Recognize: FnOnce() -> Option<String>,
+{
+    let is_current = || queue.lock().is_ok_and(|queue| queue.is_current(request));
+    if !is_current() {
+        return false;
+    }
+    let recognized = prepare()
+        .filter(|_| is_current())
+        .and_then(|recognize| recognize());
+
+    let Ok(mut queue) = queue.lock() else {
+        return false;
+    };
+    if !queue.is_current(request) {
+        return false;
+    }
+    // Serialize result storage with disabling OCR. Image preparation and recognition run unlocked.
+    if let Some(full_text) = recognized.filter(|text| !text.trim().is_empty()) {
+        store(full_text);
+    }
+    queue.pending.remove(&request.item_id);
+    true
+}
+
+pub(super) fn spawn_background_ocr_worker(deps: OcrWorkerDeps, ocr_rx: Receiver<OcrRequest>) {
     let OcrWorkerDeps {
         platform,
         engine,
         config,
         plugins_dir,
-        ocr_in_flight,
+        ocr_queue,
         ui_tx,
         ui_wakeup,
     } = deps;
@@ -358,54 +442,55 @@ pub(super) fn spawn_background_ocr_worker(deps: OcrWorkerDeps, ocr_rx: Receiver<
                 system_for_hook.configure_background_child_command(cmd);
             });
 
-            while let Ok(item_id) = ocr_rx.recv() {
-                {
-                    let ocr_png_bytes = match engine.load_paste_payload(item_id, false) {
-                        Ok(ClipboardPayload::Image { png_bytes, .. }) => Some(png_bytes),
-                        Ok(payload) => single_image_file_path_from_payload(&payload)
-                            .and_then(|path| load_image_file_as_png_bytes(&path)),
-                        Err(_) => None,
-                    };
-                    let recognized = if let Some(png_bytes) = ocr_png_bytes {
-                        let active_plugin =
-                            config.lock().ok().and_then(|c| c.active_ocr_plugin.clone());
-                        if active_plugin.is_none() && platform.capabilities().os_kind().is_windows()
-                        {
-                            run_isolated_native_ocr(&platform, &png_bytes)
-                        } else {
-                            let provider = resolve_active_provider_with_configurator(
+            while let Ok(request) = ocr_rx.recv() {
+                let item_id = request.item_id;
+                let platform = platform.as_ref();
+                let completed = process_ocr_request(
+                    &ocr_queue,
+                    request,
+                    || {
+                        let active_plugin = config.lock().ok()?.active_ocr_plugin.clone();
+                        let png_bytes = match engine.load_paste_payload(item_id, false) {
+                            Ok(ClipboardPayload::Image { png_bytes, .. }) => Some(png_bytes),
+                            Ok(payload) => single_image_file_path_from_payload(&payload)
+                                .and_then(|path| load_image_file_as_png_bytes(&path)),
+                            Err(_) => None,
+                        }?;
+                        let isolate_native = active_plugin.is_none()
+                            && platform.capabilities().os_kind().is_windows();
+                        let provider = (!isolate_native).then(|| {
+                            resolve_active_provider_with_configurator(
                                 active_plugin.as_deref(),
                                 &plugins_dir,
                                 platform.system.native_ocr_provider(),
                                 Some(Arc::clone(&cmd_hook)),
+                            )
+                        });
+                        if let Some(provider) = &provider
+                            && !provider.is_available()
+                        {
+                            tracing::info!(
+                                item_id = item_id.0,
+                                provider = provider.display_name(),
+                                "OCR skipped because no available engine is configured"
                             );
-                            if provider.is_available() {
-                                provider
-                                    .recognize_png(&png_bytes, None)
-                                    .ok()
-                                    .map(|out| out.full_text)
-                            } else {
-                                tracing::info!(
-                                    item_id = item_id.0,
-                                    provider = provider.display_name(),
-                                    "OCR skipped because no available engine is configured"
-                                );
-                                None
-                            }
+                            return None;
                         }
-                    } else {
-                        None
-                    };
-
-                    if let Ok(mut set) = ocr_in_flight.lock() {
-                        set.remove(&item_id);
-                    }
-                    if let Some(full_text) = recognized
-                        && !full_text.trim().is_empty()
-                        && let Err(err) = engine.update_ocr_text(item_id, full_text)
-                    {
-                        tracing::warn!(error = %err, "failed to store OCR text");
-                    }
+                        Some(move || match provider {
+                            Some(provider) => provider
+                                .recognize_png(&png_bytes, None)
+                                .ok()
+                                .map(|out| out.full_text),
+                            None => run_isolated_native_ocr(platform, &png_bytes),
+                        })
+                    },
+                    |full_text| {
+                        if let Err(err) = engine.update_ocr_text(item_id, full_text) {
+                            tracing::warn!(error = %err, "failed to store OCR text");
+                        }
+                    },
+                );
+                if completed {
                     let _ = ui_tx.send(UiEvent::HistoryUpdated);
                     trigger_ui_wakeup(&ui_wakeup);
                 }
@@ -543,9 +628,124 @@ fn run_isolated_native_ocr(platform: &PlatformBundle, png_bytes: &[u8]) -> Optio
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc::{self, TryRecvError};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
+
+    #[test]
+    fn ocr_queue_blocks_when_disabled_and_resumes_when_enabled() {
+        let config = Mutex::new(AppConfig {
+            ocr_enabled: false,
+            ..AppConfig::default()
+        });
+        let queue = Mutex::new(OcrQueue::default());
+        let (tx, rx) = mpsc::channel();
+        let id = ClipItemId(1);
+
+        assert!(!enqueue_ocr_request(id, &config, &queue, &tx));
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+        assert!(!queue.lock().expect("OCR queue").contains(id));
+
+        config.lock().expect("OCR settings").ocr_enabled = true;
+        assert!(enqueue_ocr_request(id, &config, &queue, &tx));
+        assert!(!enqueue_ocr_request(id, &config, &queue, &tx));
+        assert_eq!(rx.try_recv().expect("queued OCR request").item_id, id);
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+
+        drop(rx);
+        let unsent_id = ClipItemId(2);
+        assert!(!enqueue_ocr_request(unsent_id, &config, &queue, &tx));
+        assert!(!queue.lock().expect("OCR queue").contains(unsent_id));
+    }
+
+    #[test]
+    fn ocr_disable_invalidates_queued_work_without_clearing_a_retry() {
+        use crate::headless_ui_tests::{
+            IsolatedTestDir, acquire_headless_ui_test_lock, build_test_runtime,
+        };
+
+        let _serial_guard = acquire_headless_ui_test_lock();
+        let dir = IsolatedTestDir::new("ocr_queue_invalidation");
+        let runtime = build_test_runtime(&dir).expect("isolated runtime");
+        let queue = &runtime.ocr_queue;
+        let (tx, rx) = mpsc::channel();
+        let id = ClipItemId(1);
+
+        assert!(enqueue_ocr_request(id, &runtime.config, queue, &tx));
+        let old_request = rx.try_recv().expect("queued OCR request");
+        runtime.update_config(|cfg| cfg.ocr_enabled = false);
+        assert!(!runtime.is_ocr_running(id));
+        runtime.update_config(|cfg| cfg.ocr_enabled = true);
+        assert!(enqueue_ocr_request(id, &runtime.config, queue, &tx));
+        let retry = rx.try_recv().expect("retried OCR request");
+
+        assert!(!process_ocr_request(
+            queue,
+            old_request,
+            || -> Option<fn() -> Option<String>> { panic!("stale OCR request loaded an image") },
+            |_| panic!("stale OCR request stored text"),
+        ));
+        assert!(runtime.is_ocr_running(id));
+
+        let mut stored = None;
+        assert!(process_ocr_request(
+            queue,
+            retry,
+            || Some(|| Some("recognized text".to_owned())),
+            |text| stored = Some(text),
+        ));
+        assert_eq!(stored.as_deref(), Some("recognized text"));
+        assert!(!runtime.is_ocr_running(id));
+        runtime.shutdown_gracefully();
+        runtime.engine.shutdown();
+    }
+
+    #[test]
+    fn ocr_disable_during_image_preparation_skips_recognition() {
+        let queue = Mutex::new(OcrQueue::default());
+        let (tx, rx) = mpsc::channel();
+        assert!(enqueue_ocr_request(
+            ClipItemId(1),
+            &Mutex::new(AppConfig::default()),
+            &queue,
+            &tx,
+        ));
+
+        assert!(!process_ocr_request(
+            &queue,
+            rx.try_recv().expect("queued OCR request"),
+            || {
+                queue.lock().expect("OCR queue").invalidate();
+                Some(|| panic!("OCR started after being disabled"))
+            },
+            |_| panic!("disabled OCR stored text"),
+        ));
+    }
+
+    #[test]
+    fn ocr_disable_during_recognition_discards_the_result() {
+        let config = Mutex::new(AppConfig::default());
+        let queue = Mutex::new(OcrQueue::default());
+        let (tx, rx) = mpsc::channel();
+        let id = ClipItemId(1);
+        assert!(enqueue_ocr_request(id, &config, &queue, &tx));
+
+        assert!(!process_ocr_request(
+            &queue,
+            rx.try_recv().expect("queued OCR request"),
+            || {
+                Some(|| {
+                    queue.lock().expect("OCR queue").invalidate();
+                    assert!(enqueue_ocr_request(id, &config, &queue, &tx));
+                    Some("obsolete text".to_owned())
+                })
+            },
+            |_| panic!("invalidated OCR stored text"),
+        ));
+        let retry = rx.try_recv().expect("retried OCR request");
+        assert!(queue.lock().expect("OCR queue").is_current(retry));
+    }
 
     #[test]
     fn periodic_update_check_delay_policy_retries_startup_failure_then_runs_every_six_hours() {

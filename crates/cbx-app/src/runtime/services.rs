@@ -22,6 +22,7 @@ use cbx_ocr::{
 };
 use cbx_updater::{UpdateApplyOutcome, detect_self_update_strategy};
 
+use super::background_workers::enqueue_ocr_request;
 use super::storage_worker::{LoadedSyncCredentials, SyncCredentialsStore};
 use super::updater_worker::{
     spawn_manual_update_check, spawn_rapidocr_download, spawn_update_download,
@@ -244,26 +245,30 @@ impl AppRuntime {
         Ok(stats)
     }
 
-    pub fn trigger_ocr_now(&self, id: ClipItemId) {
+    pub fn ocr_enabled(&self) -> bool {
+        self.config.lock().is_ok_and(|cfg| cfg.ocr_enabled)
+    }
+
+    pub fn trigger_ocr_now(&self, id: ClipItemId) -> bool {
+        if !self.ocr_enabled() {
+            return false;
+        }
         if !self.has_available_ocr_engine() {
             tracing::info!(
                 item_id = id.0,
                 "skipping OCR request: no native or plugin OCR engine is available on this platform"
             );
-            return;
+            return false;
         }
-        if let Ok(mut set) = self.ocr_in_flight.lock() {
-            set.insert(id);
+        if !enqueue_ocr_request(id, &self.config, &self.ocr_queue, &self.ocr_tx) {
+            return false;
         }
         self.notify_ui(UiEvent::HistoryUpdated);
-        let _ = self.ocr_tx.send(id);
+        true
     }
 
     pub fn is_ocr_running(&self, id: ClipItemId) -> bool {
-        self.ocr_in_flight
-            .lock()
-            .map(|set| set.contains(&id))
-            .unwrap_or(false)
+        self.ocr_queue.lock().is_ok_and(|queue| queue.contains(id))
     }
 
     /// Returns whether the built-in OS native OCR engine is available on this platform.

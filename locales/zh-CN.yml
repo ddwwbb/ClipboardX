@@ -100,6 +100,8 @@ preview:
   ocr_running: "识别中…"
   ocr_copy: "复制文字"
   ocr_empty: "未识别到文本"
+  ocr_disabled_badge: "OCR 已关闭"
+  ocr_disabled: "可在「设置 → OCR 与插件」重新开启 OCR"
   ocr_unavailable_badge: "未配置引擎"
   ocr_unavailable: "当前平台无可用 OCR 引擎，请在「设置 → OCR 与插件」导入离线插件"
   ocr_done_tag: "已识字"
@@ -657,6 +659,9 @@ settings:
     eviction_restored_msg: "已从待清理缓冲池无损找回 %{count} 条历史记录"
     eviction_purged_msg: "已彻底清理 %{count} 条缓冲池记录并回收无引用 Blob"
   ocr:
+    enabled_title: "启用 OCR"
+    enabled_description: "控制自动和手动识别。已识别的文字仍可搜索和复制"
+    auto_recognize: "自动识别新图片"
     title: "OCR 识别与离线插件"
     subtitle: "优先调用系统原生 OCR（零体积），或按需下载高精度离线插件。"
     auto_native: "系统原生 OCR"
