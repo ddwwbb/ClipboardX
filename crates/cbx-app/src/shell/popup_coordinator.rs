@@ -12,7 +12,7 @@ use cbx_model::{
     WindowBlurBehavior,
 };
 use cbx_shell_fsm::{
-    FullscreenCapsuleAction, HoverBridgeAction, HoverPopupLayoutInput,
+    FullscreenCapsuleAction, HoverBridgeAction, HoverPopupLayoutInput, PanelFocusMode,
     compute_hover_card_screen_rect, estimate_hover_popup_on_left,
     evaluate_fullscreen_capsule_action, next_hover_bridge_action,
 };
@@ -26,8 +26,8 @@ use gpui_kit::{
 use crate::history::HoverPreviewRequest;
 use crate::history::preview::PreparedPreview;
 use crate::platform_bridge::{
-    apply_borderless_window_chrome, hover_popup_canvas_size, resolve_window_role_app_id,
-    restore_borderless_window_decorations, window_shadow_margin,
+    apply_borderless_window_chrome, hover_popup_canvas_size, hover_popup_shadow_margin,
+    resolve_window_role_app_id, restore_borderless_window_decorations, window_shadow_margin,
 };
 use crate::runtime::UiEvent;
 use crate::shell::effect_executor::{
@@ -103,9 +103,10 @@ impl ShellController {
                 .as_ref()
                 .is_some_and(|(_, view)| view.read(cx).is_quiet_capsule_idle());
 
+        let effective_blur = crate::platform_bridge::effective_blur_behavior(cfg);
         if !self.capsule_hidden_for_fullscreen
             && (!cfg.hide_capsule_in_fullscreen
-                || cfg.blur_behavior != WindowBlurBehavior::DockRightCapsule
+                || effective_blur != WindowBlurBehavior::DockRightCapsule
                 || !is_capsule_idle)
         {
             return;
@@ -120,7 +121,7 @@ impl ShellController {
         self.last_fullscreen_check_at = Some(now);
 
         let fullscreen_active = if cfg.hide_capsule_in_fullscreen
-            && cfg.blur_behavior == WindowBlurBehavior::DockRightCapsule
+            && effective_blur == WindowBlurBehavior::DockRightCapsule
         {
             self.runtime
                 .platform
@@ -132,7 +133,7 @@ impl ShellController {
 
         match evaluate_fullscreen_capsule_action(
             cfg.hide_capsule_in_fullscreen,
-            cfg.blur_behavior,
+            effective_blur,
             is_capsule_idle,
             self.capsule_hidden_for_fullscreen,
             fullscreen_active,
@@ -154,7 +155,12 @@ impl ShellController {
         self.capsule_hidden_for_fullscreen = false;
         self.close_hover_preview(cx);
         self.close_external_context_menu(cx);
-        self.non_activating_target = None;
+        self.runtime
+            .platform
+            .input
+            .set_passive_overlay_key_capture(false);
+        self.panel_focus_mode = PanelFocusMode::PassiveOverlay;
+        self.passive_anchor_target = None;
         self.last_window_focused = false;
         self.awaiting_initial_focus = false;
         self.panel_opened_at = None;
@@ -227,16 +233,7 @@ impl ShellController {
                         .as_ref()
                         .is_some_and(|(_, view)| view.read(cx).stage == FloatingStage::FullPanel);
                 if is_full_visible_and_active {
-                    let blur_mode = self.runtime.snapshot_config().blur_behavior;
-                    if blur_mode == WindowBlurBehavior::AutoHide {
-                        self.hide_panel(cx);
-                    } else {
-                        self.last_window_focused = false;
-                        self.blur_started_at = None;
-                        self.suppress_focus_expand_until =
-                            Some(Instant::now() + Duration::from_millis(360));
-                        self.enter_standby_for_config(cx);
-                    }
+                    self.dismiss_panel_explicitly(360, cx);
                 } else {
                     self.show_panel(cx);
                 }
@@ -571,19 +568,20 @@ impl ShellController {
             HOVER_POPUP_CANVAS_WIDTH,
             HOVER_POPUP_CANVAS_HEIGHT,
         );
+        let hover_shadow = hover_popup_shadow_margin();
         let placement = HoverPopupPlacement {
             phys_canvas_w: (canvas_w * scale).round() as i32,
             phys_canvas_h: (canvas_h * scale).round() as i32,
             phys_card_w: (geom.card_w * scale).round() as i32,
             phys_card_h: (geom.card_h * scale).round() as i32,
             phys_card_radius: (geom.card_radius * scale).round() as i32,
-            phys_shadow_margin: (window_shadow_margin() * scale).round() as i32,
+            phys_shadow_margin: (hover_shadow * scale).round() as i32,
             phys_row_center_y: row_center_y,
             gap_phys: (HOVER_CARD_GAP * scale).round() as i32,
         };
         let layout_input = HoverPopupLayoutInput::from(placement);
 
-        let pad = window_shadow_margin() * 2.0;
+        let pad = hover_shadow * 2.0;
         let total_w = canvas_w + pad;
         let total_h = canvas_h + pad;
 
@@ -681,10 +679,7 @@ impl ShellController {
                 let vis_y = (anchor_y - canvas_h * 0.5).max(4.0);
                 (
                     WindowBounds::Windowed(Bounds::new(
-                        point(
-                            px(vis_x - window_shadow_margin()),
-                            px(vis_y - window_shadow_margin()),
-                        ),
+                        point(px(vis_x - hover_shadow), px(vis_y - hover_shadow)),
                         size(px(total_w), px(total_h)),
                     )),
                     on_left,
@@ -735,6 +730,7 @@ impl ShellController {
             opened_on_left: initial_on_left,
             anchor_row_center_y: row_center_y,
         };
+        cbx_ui_primitives::ensure_embedded_fonts_registered(cx);
         let open_task = cx.open_window(options, move |window, cx| {
             restore_borderless_window_decorations(window, cx.compositor_name());
             plat_register.window_focus.register_hover_preview_window();
@@ -881,6 +877,7 @@ impl ShellController {
         let tx = self.tray_menu_tx.clone();
         let wake_tray = Rc::clone(&self.wake_drain);
         let plat_register = Arc::clone(&platform);
+        cbx_ui_primitives::ensure_embedded_fonts_registered(cx);
         let open_task = cx.open_window(options, move |window, cx| {
             restore_borderless_window_decorations(window, cx.compositor_name());
             plat_register.window_focus.register_tray_popup_window();
@@ -1027,6 +1024,7 @@ impl ShellController {
             Rc::new(RefCell::new(None));
         let built_view_capture = Rc::clone(&built_view_slot);
 
+        cbx_ui_primitives::ensure_embedded_fonts_registered(cx);
         let open_task = cx.open_window(options, move |window, cx| {
             restore_borderless_window_decorations(window, cx.compositor_name());
             schedule_pin_sticker_window_config(cx);

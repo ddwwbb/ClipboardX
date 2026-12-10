@@ -4,6 +4,66 @@
 
 发版时，[`.github/workflows/release.yml`](.github/workflows/release.yml) 会优先提取本文件中对应版本标签（如 `## [v0.3.2]`）下的内容作为 GitHub Release 正文与应用内更新说明；若未手动编写，则自动基于两次标签之间的提交历史按类别生成变更列表。
 
+## [v0.8.3] - 2026-12-10
+
+### ✨ 新功能与交互升级
+- **左上角品牌图标悬停图钉「临时固定窗口」**：保持顶栏右侧仅两个功能按钮的极简布局，直接复用左上角 `26×26` 品牌图标槽位——平时显示品牌 Logo，鼠标悬停时切换为图钉图标，点击即可临时钉住面板（切换外部窗口与点击外部均保持置顶常显不收起），再次点击图钉或按 `Esc` 即可解除固定。
+- **可选的零依赖「复制 / 粘贴微音效」反馈**：在「设置 → 常规与粘贴」新增「复制微音效」与「粘贴微音效」两个独立开关（全平台默认关闭，开启时即时试听）；采用纯内存程序化合成的无爆音微音效（复制 `34ms` 清脆微点击音、粘贴 `46ms` 上行双音提示）与 `75ms` 无锁防连响节流，分别通过 Windows `PlaySoundW`、macOS `NSSound` 及 Linux `pw-play` / `paplay` / `aplay` 零阻塞播放，密码保险箱与隐私排除拷贝全程静默（#25，感谢 `@kabuka7777` 建议）。
+
+### 🐛 问题修复与性能优化
+- **大批量图片清除/删除零卡死重构（单事务批量算子 + 部分覆盖索引 GC + 异步后台执行）**：彻底根治在分类标签页或双栏批量模式下清除数百张图片记录时 UI 主线程卡死无响应的问题——为 `clip_items(blob_ref)` 与 `clip_items(thumb_ref)` 补齐非空部分覆盖索引以彻底消除文件引用计数 GC 的全表扫描，新增单事务批量删除/批量分组/批量恢复与有界撤销快照预算（`<= 64` 条且总二进制 `<= 32 MiB`），单批操作仅发布 `1` 次渲染快照，并将批量删除、范围清空、全局清空与磁盘空间回收全面迁入后台执行器，UI 点击当帧即时响应零阻塞。
+- **修复无抢焦覆盖层（`PassiveOverlay`）下点击双栏「批量管理」及弹出层闪退消失**：在 `cbx-shell-fsm` 提炼 `should_dismiss_transient_popovers_on_poll` 纯函数并在异步焦点晋升时附加过渡抑制窗，修复面板处于默认无抢焦 `PassiveOverlay` 常态（`now_focused == false`）时被 `30ms` 焦点轮询误触 `dismiss_transient_popovers` 导致点击顶栏「批量管理」、分组下拉菜单或确认弹窗闪一下即自动关闭的问题；同时在临时钉住窗口期间保留双栏批量管理与已勾选状态。
+- **macOS 全局快捷键唤起面板置顶与 `AutoHide` 失焦收起修复**：修复 macOS 下按全局快捷键唤起历史面板时被当前前台窗口遮挡，以及开启「自动隐藏」后点击外部应用窗口不自动收起的问题；在 `cbx-shell-fsm` 统一收敛 `resolve_visible_panel_topmost` 置顶层级仲裁，并在 `cbx-platform-macos` 统一 `order_panel_front_and_make_key` 与可见面板 `keyWindow` 归属判定（#23, PR #24，感谢 `@Korov` 贡献与反馈）。
+- **Linux Wayland（`niri` / `Hyprland` / `Sway`）待机内存深度瘦身**：
+  - 新增 `PlatformCapabilities.edge_capsule_docking` 平台能力探针，在不支持边缘胶囊停靠的 Wayland 会话下自动以 `AutoHide` 运行（不覆盖用户落盘配置），收起面板时直接销毁 `WaylandWindow` 以彻底释放 `wl_surface`、Vulkan 交换链帧缓冲与 `WgpuRenderer` 纹理图集；
+  - 将内嵌 UI 字体改为首次开窗前惰性注册，消除 `--minimized` 静默自启时的早期字体内存驻留；
+  - 隐窗 `200ms` 后立即执行 `mi_collect(true)` 与 `malloc_trim(0)` 双层工作集修剪，主动将 Rust `mimalloc` 空闲段与 C 堆物理页归还内核（#22，感谢 `@sxqsfun` 反馈）。
+
+---
+
+### ✨ What's New & UX Upgrades (English)
+- **Top-Left Brand Slot Hover-to-Pin Temporary Window Lock**: Preserved the clean two-button top-right header chrome by reusing the top-left `26×26` brand icon slot—displaying the brand logo at rest, morphing into a pin button on hover, and locking the panel topmost across external focus switches when pinned (click again or press `Esc` to unpin).
+- **Zero-Dependency Opt-In Copy & Paste Micro-Sound Cues**: Added independent **Copy Micro-Sound** and **Paste Micro-Sound** toggles under **Settings → General & Paste** (disabled by default across all platforms, with instant preview on enable and a `75ms` lock-free cooldown; muted automatically for Vault and privacy-excluded copies), backed by procedural click-free WAV synthesis (`34ms` copy droplet click, `46ms` paste ascending chime) over native WinMM `PlaySoundW`, AppKit `NSSound`, and non-blocking Linux `pw-play` / `paplay` / `aplay` (#25, thanks `@kabuka7777`).
+
+### 🐛 Bug Fixes & Performance (English)
+- **Zero-Freeze Bulk Image Clear & Delete (Single-Transaction Batch Ops + Covering Partial-Index GC + Async Execution)**: Eliminated UI-thread hangs ("Not Responding") when clearing or deleting hundreds of image records by adding `WHERE IS NOT NULL` covering partial indexes on `clip_items(blob_ref)` and `clip_items(thumb_ref)` (zero full-table `SCAN` passes during blob reference GC), introducing single-transaction batch delete/group-assign/restore commands with bounded undo capture (`<= 64` items and `<= 32 MiB` aggregate blobs) that publish strictly one `RenderSnapshot`, and offloading all bulk clear, delete, and SQLite space-reclamation work onto `background_executor`.
+- **Fixed Dual-Pane Batch Management & Popovers Flashing Closed Under `PassiveOverlay`**: Extracted `cbx-shell-fsm::should_dismiss_transient_popovers_on_poll` with an active-input promotion blur-suppression grace window so periodic `30ms` focus polls never mistake `PassiveOverlay`'s expected `now_focused == false` steady state for focus loss, and preserved active batch-selection state while the panel is temporarily pinned.
+- **macOS Summoned Panel Front-Ordering & `AutoHide` Blur Dismissal**: Fixed summoned history panels opening behind the active application window on macOS and restored `AutoHide` dismissal on external window activation; unified visible panel z-order arbitration via `cbx-shell-fsm::resolve_visible_panel_topmost` and consolidated AppKit `order_panel_front_and_make_key` + visible `keyWindow` ownership checks (#23, PR #24, thanks `@Korov`).
+- **Linux Wayland (`niri` / `Hyprland` / `Sway`) Idle Memory Reduction**:
+  - Added `PlatformCapabilities.edge_capsule_docking` so Wayland sessions without edge-docking protocol support resolve blur behavior to `AutoHide` without mutating saved config, tearing down `WaylandWindow`, `wl_surface`, Vulkan swapchains, and `WgpuRenderer` texture atlases whenever the panel closes;
+  - Deferred bundled font registration until right before the first window opens, keeping `--minimized` background autostart lean;
+  - Triggered immediate `200ms` post-hide `mi_collect(true)` + `malloc_trim(0)` purging to return idle `mimalloc` segments and C heap pages to the OS kernel (#22, thanks `@sxqsfun`).
+
+## [v0.8.2] - 2026-12-09
+
+### ✨ 新功能与核心交互重构
+- **两态无抢焦覆盖层（`PassiveOverlay` / `ActiveInput`）与瞬态弹窗保护**：彻底移除旧版按窗口类名猜测瞬态弹窗的启发式补丁，所有历史面板唤起（快捷键、鼠标长按、小胶囊展开）默认运行于零抢焦覆盖层模式——在 IntelliJ IDEA `Search Everywhere`、VS Code `Quick Open`、浏览器扩展浮窗或 Raycast 等失焦即隐的输入框上按快捷键呼出时，原输入框全程保持存活且不被顶掉；支持方向键/回车/面板快捷键与打字即搜无缝导航，仅在点击搜索框/编辑框、按 `Ctrl/Cmd+F` / `F2` / `Ctrl/Cmd+E` 或直接输入搜索字符时自动按需晋升至 `ActiveInput` 挂载完整输入法（感谢 `@taozi` 反馈）。
+- **支持收录文件管理器 `Ctrl+C` 复制的文件并随时复用直贴**：解除旧版对资源管理器（Explorer / Finder / Nautilus / Dolphin）复制文件列表的硬编码拦截，默认支持收录单批 `1 ~ 256` 个本地复制文件进入「文件」分类（可在「设置 → 账号与隐私」按需开关），普通点击或 `Enter` 执行原生文件对象直贴，`Shift+Enter` 直接粘贴换行分隔的文件绝对路径纯文本（感谢 `@XianYuDaXian` 反馈）。
+
+### 🐛 问题修复
+- **统一面板快捷键单一事实源（SSOT）与收藏移出提示**：彻底统一键盘路由与单栏/双栏右键菜单角标——`Ctrl/Cmd+T` 贴到屏幕（置顶桌面贴纸）、`Ctrl/Cmd+P` 固定到顶部、`Ctrl/Cmd+S` 加入/取消收藏、`Ctrl/Cmd+C` 仅复制到剪贴板；当开启「全部列表隐藏已收藏条目」并在非收藏页按 `Ctrl/Cmd+S` 收藏时弹出明确 Toast 提示去向，避免误以为条目丢失（感谢 `@taozi` 反馈）。
+- **异构混合 DPI 双屏跨屏唤起零压扁物理几何求解**：重构两阶段不动点目标显示器优先物理几何求解器（`resolve_popup_physical_placement`），彻底修复在 200% 与 100% 缩放异构双屏下使用「记住上次位置」、「跟随输入光标」或跨屏展开小胶囊时窗口按错误屏幕 DPI 换算导致 UI 严重压扁变形的问题，并为 macOS 补齐目标坐标 `NSScreen.backingScaleFactor` 硬件级缩放探测（感谢 `@taozi` 反馈）。
+- **macOS 悬浮胶囊幽灵阴影/末帧闪白消除与焦点排空直贴栅栏**：
+  - 将 macOS 主窗口升级为与 Windows 对齐的 `14pt` 透明自绘阴影画布，用全透明 `[NSColor clearColor]`（`alpha = 0.0`）+ `setHasShadow: false` 覆盖工具包默认的 `0.0001` 微透明底色，并跳过非 DWM 合成器的收缩冻结幕布空等帧，彻底消除 macOS 小胶囊展开/收缩背后的 `336×440` 原生大阴影残框、静止态边角灰影及收缩落地第 21 帧空壳闪白；
+  - 精确追踪 macOS `NonactivatingPanel` 的 `keyWindow` 持有状态，在点击条目直贴前同步隐藏左侧悬停预览浮卡、主动释放自身 `keyWindow` 并调用 macOS 14+ `yieldActivationToApplication:`，在 `is_macos_target_ready_for_paste` 确认目标编辑器真正重获键盘路由后再注入合成 `⌘V`，修复点击胶囊条目发出了 `⌘V` 却粘贴不进目标编辑器的问题（感谢 `@wyztony` 反馈）。
+- **双栏拖拽缩放防回弹跳动与单栏切换即时提交**：实现阶段感知的动态原生最小追踪尺寸（Windows `WM_GETMINMAXINFO` / macOS `contentMinSize`：胶囊与变形期 `38×38`、单栏 `280×320`、双栏与设置页 `560×320`），修复双栏缩窄越过 `560px` 边界松手回弹跳动、拖左/上边框后未保存新坐标导致下次呼出跳回原位的问题；将双栏收拢单栏的领域状态改为第 0 帧同步提交落盘，彻底修复「展开双栏 → 收缩单栏 → 立即缩成胶囊 → 再悬停展开仍显示双栏」的状态回退。
+- **`Win+V` 智能混合触发防误缩回加固**：将智能混合模式默认长按速览阈值从 `260ms` 提升至 `500ms`（自动平滑迁移旧默认 `260ms`，保留用户自定义值），一旦在面板内产生按键或点击交互即解除松手自动收起，并将 Windows 开始菜单掩码键升级为成对原子 `KEYDOWN + KEYUP` 注入，消除偶发按 `Win+V` 展开后立即缩回的问题。
+
+---
+
+### ✨ What's New & Core Interaction Redesign (English)
+- **Two-State Non-Activating Overlay (`PassiveOverlay` / `ActiveInput`)**: Replaced fragile Win32 class/style transient-popup heuristics with an explicit two-state focus architecture. Every history summon now opens in `PassiveOverlay` without stealing OS foreground activation—keeping focus-sensitive external popups such as IntelliJ IDEA `Search Everywhere`, VS Code `Quick Open`, browser extension popups, and Raycast alive—while routing arrow keys, shortcuts, and type-to-search seamlessly and promoting to `ActiveInput` on demand when clicking an input, pressing `Ctrl/Cmd+F` / `F2` / `Ctrl/Cmd+E`, or typing a search query (thanks `@taozi`).
+- **Capture & Re-Paste Files Copied in File Managers**: Enabled bounded file-list capture (`1..=256` files per copy, configurable under **Settings → Account Vault & Privacy**) from Explorer, Finder, Nautilus, Dolphin, and other desktop file managers into the **Files** tab; pressing `Enter` or clicking re-pastes native file objects, while `Shift+Enter` pastes newline-separated file paths as plain text (thanks `@XianYuDaXian`).
+
+### 🐛 Bug Fixes (English)
+- **Unified Panel Shortcut SSOT & Favorite Move Toast**: Unified keyboard routing and context-menu shortcut badges on `cbx-model::ShortcutAction` (`Ctrl/Cmd+T` Pin to Screen desktop sticker, `Ctrl/Cmd+P` Pin to Top, `Ctrl/Cmd+S` Favorite, `Ctrl/Cmd+C` Copy Only) and added an explicit clarifying Toast when favoriting an item moves it out of the filtered **All** timeline (thanks `@taozi`).
+- **Target-Monitor-First Mixed-DPI Multi-Display Placement**: Built a two-stage fixed-point physical placement solver (`resolve_popup_physical_placement`) paired with per-point `NSScreen.backingScaleFactor` probing so summoning via **Remember Last**, **Follow Caret**, or cross-monitor capsule expansion across heterogeneous 200% / 100% displays never squashes or mis-scales the UI (thanks `@taozi`).
+- **macOS Transparent Custom-Shadow Chrome & Key-Window Drain Paste Gate**:
+  - Enabled `14pt` transparent custom-shadow margins on macOS with zero-alpha `[NSColor clearColor]` + `setHasShadow: false` and single-step `!atomic_window_transition` capsule landing, eliminating WindowServer `336×440` ghost shadow frames, resting capsule corner artifacts, and frame-21 blank capsule flashes;
+  - Tracked `NonactivatingPanel` key-window ownership, synchronously hid hover preview popups and yielded focus (`relinquish_own_window_focus` + macOS 14+ `yieldActivationToApplication:`), and gated synthetic `Cmd+V` emission on `is_macos_target_ready_for_paste` so capsule paste clicks reliably reach the target editor (thanks `@wyztony`).
+- **Stage-Aware Native Min-Track Resize & Frame-0 Compact State Commit**: Enforced dynamic stage-aware native minimum track sizes (`38×38` capsule/morph, `280×320` slim, `560×320` dual/settings) with resting origin persistence after left/top border drags to eliminate dual-pane resize bounce and origin jumps; committed compact-mode transitions synchronously at frame 0 so collapsing dual-pane to slim and immediately parking into the mini-capsule never reverts to dual-pane on re-expand.
+- **`Win+V` Hybrid Trigger Anti-Collapse Hardening**: Raised the default `SmartHybrid` hold-to-peek threshold from `260ms` to `500ms` (migrating legacy `260ms` defaults without overriding custom values), disarmed release auto-hide upon any panel interaction, and emitted paired atomic `KEYDOWN + KEYUP` Win-menu mask events to eliminate intermittent immediate collapse after pressing `Win+V`.
+
 ## [v0.8.1] - 2026-12-09
 
 ### ✨ 新功能与核心体验升级

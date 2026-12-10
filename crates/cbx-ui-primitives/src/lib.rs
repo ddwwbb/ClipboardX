@@ -24,15 +24,16 @@ pub use controls::{
     clean_toggle_row, clean_toggle_row_stateful, evaluate_shell_blind_drag_move,
     finish_shell_blind_drag, handle_hotkey_key_down, input_shield, is_blind_dragging,
     is_hotkey_held, lang_pill, next_cycle, poll_hotkey_physical_release,
-    render_selectable_text_box, reset_blind_drag_click_guard, reset_window_input_arbiter,
-    scaled_toggle_track, section_header, selected_textarea_snippet, soft_group, spx,
-    sync_readonly_textarea, textarea_shield, toggle_switch, was_blind_drag_consumed,
-    with_input_arbiter,
+    render_selectable_text_box, request_active_input_promotion, reset_blind_drag_click_guard,
+    reset_window_input_arbiter, scaled_toggle_track, section_header, selected_textarea_snippet,
+    soft_group, spx, sync_readonly_textarea, take_active_input_promotion_request, textarea_shield,
+    toggle_switch, was_blind_drag_consumed, with_input_arbiter,
 };
 pub use spring::{SpringConfig, SpringState};
 pub use theme::{
     GlassTokensCache, MotionSpec, ThemePalette, ThemeSignature, contrasting_fg_for_hex,
-    ease_out_expo_cubic, extract_color_swatch_hsla, hex_to_hsla, inter_font_family, lerp_f32,
-    lerp_hsla, mono_font_family, parse_hex_str_hsla, register_embedded_fonts, resolve_theme_id,
-    spring_overshoot, sync_component_theme, ui_font_family, ui_weight_bold_for,
+    ease_out_expo_cubic, ensure_embedded_fonts_registered, extract_color_swatch_hsla, hex_to_hsla,
+    inter_font_family, lerp_f32, lerp_hsla, mono_font_family, parse_hex_str_hsla,
+    register_embedded_fonts, resolve_theme_id, spring_overshoot, sync_component_theme,
+    ui_font_family, ui_weight_bold_for,
 };

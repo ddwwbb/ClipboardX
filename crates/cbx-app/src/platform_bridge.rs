@@ -4,7 +4,10 @@
 use std::process::Command;
 use std::sync::{Arc, OnceLock};
 
-use cbx_model::{AppWindowRole, PlatformCapabilities, WindowResizeEdge, wayland_window_app_id};
+use cbx_model::{
+    AppConfig, AppWindowRole, PlatformCapabilities, WindowBlurBehavior, WindowResizeEdge,
+    wayland_window_app_id,
+};
 pub use cbx_platform::PlatformBundle;
 use cbx_shell_fsm::{
     hover_popup_canvas_size_for, is_panel_initially_focused_for, needs_window_active_poll_for,
@@ -35,16 +38,37 @@ pub fn live_capabilities() -> PlatformCapabilities {
     global_platform_bundle().capabilities()
 }
 
+/// Returns `true` when the active desktop session supports client-driven screen-edge capsule docking.
+pub fn supports_edge_capsule_docking() -> bool {
+    static_capabilities().edge_capsule_docking
+}
+
+/// Resolves the runtime focus-loss behavior, degrading `DockRightCapsule` to `AutoHide` on
+/// Wayland sessions that cannot dock floating capsules to screen edges.
+pub fn effective_blur_behavior(cfg: &AppConfig) -> WindowBlurBehavior {
+    cfg.effective_blur_behavior(static_capabilities())
+}
+
 /// Returns `true` when the active runtime has a stable OS credential store capable of
 /// caching a trusted passwordless vault DEK.
 pub fn supports_trusted_vault_keyring() -> bool {
     static_capabilities().supports_trusted_vault_keyring()
 }
 
-/// Returns the outer transparent shadow expansion margin in logical pixels
-/// (`52.0` on Windows transparent custom-shadow HWNDs; `0.0` on macOS/Linux).
+/// Returns the outer transparent shadow expansion margin in logical pixels around custom-shadow
+/// main/menu windows (`14.0` on Windows and macOS; `0.0` on Linux).
 pub fn window_shadow_margin() -> f32 {
     static_capabilities().custom_shadow_margin_logical
+}
+
+/// Returns the outer transparent shadow margin for the hover preview popup window (`14.0` on
+/// fixed-canvas platforms with hit-test passthrough; `0.0` on `FitToCardNativeShadow` platforms).
+pub fn hover_popup_shadow_margin() -> f32 {
+    if uses_fixed_hover_popup_canvas() {
+        window_shadow_margin()
+    } else {
+        0.0
+    }
 }
 
 /// Returns whether the hover preview popup uses a fixed maximum-size canvas with transparent

@@ -35,12 +35,26 @@ pub trait WindowFrameBackend: Send + Sync {
         self.set_main_window_topmost(keep_topmost);
     }
 
+    /// Shows the main floating panel ready for passive keyboard navigation without activating
+    /// the ClipboardX application process (`NonactivatingPanel` key window on macOS; non-activating
+    /// `SW_SHOWNOACTIVATE` paired with low-level key routing on Windows).
+    fn show_main_window_passive_key(&self, keep_topmost: bool) {
+        self.show_main_window_no_activate(keep_topmost);
+    }
+
     /// Controls whether mouse clicks on the main floating window suppress automatic OS foreground
     /// activation (`WM_MOUSEACTIVATE -> MA_NOACTIVATE`) so transient external popups stay open.
     fn set_main_window_no_activate_click(&self, _enabled: bool) {}
 
     /// Configures custom transparent shadow margins and rounded-corner hit-test pass-through.
     fn configure_custom_shadow_window(&self, phys_shadow_margin: i32, phys_corner_radius: i32);
+
+    /// Updates the stage-aware minimum logical visual dimensions `(min_logical_w, min_logical_h)`
+    /// enforced by the OS native resize loop (`WM_GETMINMAXINFO` / `NSWindow.contentMinSize`).
+    fn set_main_window_min_visual_size(&self, min_logical_w: f32, min_logical_h: f32) {
+        cbx_model::global_window_chrome()
+            .set_main_min_visual_size_logical(min_logical_w, min_logical_h);
+    }
 
     /// Configures an active desktop pin-sticker window without touching other window roles.
     fn configure_pin_sticker_window(&self);

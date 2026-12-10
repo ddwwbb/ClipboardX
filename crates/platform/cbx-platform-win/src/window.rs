@@ -18,8 +18,8 @@ impl WinWindowFrameBackend {
 mod frame {
     use cbx_model::{
         BASE_DPI, RoundedBox, ScreenPoint, ScreenRect, WindowResizeEdge, WindowRole,
-        clamp_origin_in_work_area, global_subclass_chain_table, global_window_chrome,
-        global_window_roles,
+        clamp_origin_in_work_area, compute_min_track_outer_size, global_subclass_chain_table,
+        global_window_chrome, global_window_roles,
     };
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Gdi::{RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow};
@@ -42,8 +42,8 @@ mod frame {
         apply_capture_protection_to_hwnd, compute_visual_rect_for_main_hwnd,
         corner_radius_for_hwnd, forward_to_original_wndproc, install_wndproc_subclass,
         is_hwnd_live, is_layered_window, is_no_activate_click_mode, is_substantial_visible_hwnd,
-        monitor_work_area_for_window, non_client_size_delta, query_window_dpi,
-        remember_main_window_hwnd, resolve_main_hwnd, set_no_activate_click_mode,
+        monitor_work_area_at_point, monitor_work_area_for_window, non_client_size_delta,
+        query_window_dpi, remember_main_window_hwnd, resolve_main_hwnd, set_no_activate_click_mode,
         shadow_margin_for_hwnd, suppress_dwm_frame_and_shadow,
     };
 
@@ -101,10 +101,16 @@ mod frame {
             return LRESULT(MA_NOACTIVATE as isize);
         }
         if msg == WM_GETMINMAXINFO && lparam.0 != 0 {
+            let dpi = query_window_dpi(hwnd);
+            let min_vis = global_window_chrome().main_min_visual_size_phys(dpi);
+            let margin = shadow_margin_for_hwnd(hwnd);
+            let nc_delta = non_client_size_delta(hwnd);
+            let (min_outer_w, min_outer_h) =
+                compute_min_track_outer_size(min_vis, margin, nc_delta);
             // SAFETY: For `WM_GETMINMAXINFO`, Win32 passes a valid mutable `MINMAXINFO` pointer in `lparam`.
             let mmi = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
-            mmi.ptMinTrackSize.x = 32;
-            mmi.ptMinTrackSize.y = 32;
+            mmi.ptMinTrackSize.x = min_outer_w;
+            mmi.ptMinTrackSize.y = min_outer_h;
             return LRESULT(0);
         }
         if msg == WM_NCHITTEST {
@@ -418,7 +424,10 @@ mod frame {
             current_rect.left + shadow_pad,
             current_rect.top + shadow_pad,
         ));
-        if let Some(work_area) = monitor_work_area_for_window(hwnd) {
+        let target_work = preferred_visual_origin
+            .and_then(|(px, py)| monitor_work_area_at_point(px, py))
+            .or_else(|| monitor_work_area_for_window(hwnd));
+        if let Some(work_area) = target_work {
             Some(clamp_origin_in_work_area(
                 work_area,
                 vis_w,
@@ -455,7 +464,10 @@ mod frame {
             current_rect.left + shadow_pad,
             current_rect.top + shadow_pad,
         ));
-        let (vis_x, vis_y) = if let Some(work_area) = monitor_work_area_for_window(hwnd) {
+        let target_work = preferred_visual_origin
+            .and_then(|(px, py)| monitor_work_area_at_point(px, py))
+            .or_else(|| monitor_work_area_for_window(hwnd));
+        let (vis_x, vis_y) = if let Some(work_area) = target_work {
             clamp_origin_in_work_area(work_area, vis_w, vis_h, preferred, edge_margin)
         } else {
             preferred

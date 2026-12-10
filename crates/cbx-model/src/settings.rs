@@ -44,6 +44,14 @@ pub enum PasteActionMode {
     CopyOnly,
 }
 
+/// Discrete acoustic feedback cues emitted on clipboard capture or paste dispatch when opted in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SoundCue {
+    CopyCaptured,
+    PasteDispatched,
+}
+
 /// Behavior when the floating panel loses focus to another desktop window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -352,6 +360,10 @@ pub struct AppConfig {
     pub paste_mode: PasteActionMode,
     #[serde(default)]
     pub paste_plain_text_by_default: bool,
+    #[serde(default)]
+    pub sound_on_copy: bool,
+    #[serde(default)]
+    pub sound_on_paste: bool,
     #[serde(default = "default_true")]
     pub dual_channel_image_paste: bool,
     #[serde(default)]
@@ -429,6 +441,8 @@ pub struct AppConfig {
     pub auto_expire_otp_seconds: u32,
     #[serde(default = "default_true")]
     pub mask_sensitive_preview: bool,
+    #[serde(default = "default_true")]
+    pub capture_file_manager_files: bool,
     #[serde(default)]
     pub app_blacklist: Vec<String>,
     pub retention: RetentionPolicy,
@@ -475,6 +489,9 @@ impl AppConfig {
     pub const DUAL_WIDTH_MAX: f32 = 1280.0;
     pub const HOVER_PREVIEW_HEIGHT_MIN: f32 = 80.0;
     pub const HOVER_PREVIEW_HEIGHT_MAX: f32 = 560.0;
+    pub const DEFAULT_HOLD_THRESHOLD_MS: u64 = 500;
+    pub const MAX_CAPTURED_FILE_LIST_ENTRIES: usize = 256;
+    const LEGACY_HOLD_THRESHOLD_MS: u64 = 260;
 
     /// Returns the default configuration tailored to `os` without `target_os` conditional compilation.
     pub fn default_for_os(os: OsKind) -> Self {
@@ -496,11 +513,13 @@ impl AppConfig {
             pause_hotkey: "Ctrl+Alt+P".to_owned(),
             queue_paste_hotkey,
             hotkey_trigger_mode: HotkeyTriggerMode::SmartHybrid,
-            hold_threshold_ms: 260,
+            hold_threshold_ms: Self::DEFAULT_HOLD_THRESHOLD_MS,
             mouse_trigger_button: MouseTriggerButton::Disabled,
             mouse_hold_threshold_ms: default_mouse_hold_threshold_ms(),
             paste_mode: PasteActionMode::AutoPaste,
             paste_plain_text_by_default: false,
+            sound_on_copy: false,
+            sound_on_paste: false,
             dual_channel_image_paste: true,
             external_editor_command: String::new(),
             app_paste_rules: Vec::new(),
@@ -545,6 +564,7 @@ impl AppConfig {
             restore_clipboard_after_autofill: true,
             auto_expire_otp_seconds: 0,
             mask_sensitive_preview: true,
+            capture_file_manager_files: true,
             app_blacklist: Vec::new(),
             retention: RetentionPolicy::default(),
             auto_ocr_native: true,
@@ -687,11 +707,27 @@ impl AppConfig {
         }
     }
 
+    /// Resolves the effective focus-loss behavior for `caps`, degrading `DockRightCapsule` to
+    /// `AutoHide` on sessions (such as native Wayland) where client-driven screen-edge capsule
+    /// docking is unsupported so idle panels tear down their GPU swapchain instead of retaining
+    /// ~200 MB of Vulkan/Mesa surface memory without preserving or mutating `self.blur_behavior`.
+    pub const fn effective_blur_behavior(&self, caps: &PlatformCapabilities) -> WindowBlurBehavior {
+        if caps.edge_capsule_docking {
+            self.blur_behavior
+        } else {
+            WindowBlurBehavior::AutoHide
+        }
+    }
+
     /// Normalizes legacy configuration fields loaded from disk (such as retired `300ms`
-    /// pointer-leave collapse delay or narrow pre-drawer dual-pane widths).
+    /// pointer-leave collapse delay, `260ms` hybrid hotkey hold threshold, or narrow pre-drawer
+    /// dual-pane widths) without overriding custom user values.
     pub fn normalize_legacy_fields(&mut self) {
         if self.capsule_collapse_delay_ms == 300 {
             self.capsule_collapse_delay_ms = 0;
+        }
+        if self.hold_threshold_ms == Self::LEGACY_HOLD_THRESHOLD_MS {
+            self.hold_threshold_ms = Self::DEFAULT_HOLD_THRESHOLD_MS;
         }
         if let Some(w) = self.remembered_dual_width
             && (!w.is_finite() || (w - 700.0).abs() <= 0.5)
@@ -1023,6 +1059,103 @@ mod tests {
                     "dual-pane width must always leave room for the right island"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn counterexample_legacy_260ms_hold_threshold_migrates_to_500ms_without_overwriting_custom_values()
+     {
+        assert_eq!(
+            AppConfig::default().hold_threshold_ms,
+            AppConfig::DEFAULT_HOLD_THRESHOLD_MS
+        );
+
+        let mut legacy = AppConfig {
+            hold_threshold_ms: 260,
+            ..Default::default()
+        };
+        legacy.normalize_legacy_fields();
+        assert_eq!(legacy.hold_threshold_ms, 500);
+
+        for custom in [180_u64, 350, 500, 750] {
+            let mut user_cfg = AppConfig {
+                hold_threshold_ms: custom,
+                ..Default::default()
+            };
+            user_cfg.normalize_legacy_fields();
+            assert_eq!(user_cfg.hold_threshold_ms, custom);
+        }
+    }
+
+    #[test]
+    fn counterexample_wayland_default_capsule_config_resolves_to_auto_hide_for_zero_swapchain_standby()
+     {
+        let cfg = AppConfig::default();
+        assert_eq!(cfg.blur_behavior, WindowBlurBehavior::DockRightCapsule);
+
+        let wayland_pure =
+            PlatformCapabilities::linux_wayland(false, crate::ClipboardWatchMode::EventDriven);
+        let wayland_xw =
+            PlatformCapabilities::linux_wayland(true, crate::ClipboardWatchMode::EventDriven);
+        assert_eq!(
+            cfg.effective_blur_behavior(&wayland_pure),
+            WindowBlurBehavior::AutoHide
+        );
+        assert_eq!(
+            cfg.effective_blur_behavior(&wayland_xw),
+            WindowBlurBehavior::AutoHide
+        );
+        assert_eq!(cfg.blur_behavior, WindowBlurBehavior::DockRightCapsule);
+    }
+
+    #[test]
+    fn property_effective_blur_behavior_degrades_capsule_only_without_edge_docking_and_preserves_persisted_field()
+     {
+        let all_caps = [
+            PlatformCapabilities::windows_desktop(),
+            PlatformCapabilities::macos_cocoa(true),
+            PlatformCapabilities::linux_x11(),
+            PlatformCapabilities::linux_wayland(false, crate::ClipboardWatchMode::EventDriven),
+            PlatformCapabilities::linux_wayland(true, crate::ClipboardWatchMode::EventDriven),
+        ];
+        for configured in [
+            WindowBlurBehavior::DockRightCapsule,
+            WindowBlurBehavior::AutoHide,
+        ] {
+            let cfg = AppConfig {
+                blur_behavior: configured,
+                ..Default::default()
+            };
+            for caps in &all_caps {
+                let effective = cfg.effective_blur_behavior(caps);
+                if caps.edge_capsule_docking {
+                    assert_eq!(effective, configured);
+                } else {
+                    assert_eq!(effective, WindowBlurBehavior::AutoHide);
+                }
+                assert_eq!(cfg.blur_behavior, configured);
+            }
+        }
+    }
+
+    #[test]
+    fn sound_cues_default_to_disabled_across_all_platforms_and_legacy_toml() {
+        for os in [OsKind::Windows, OsKind::MacOs, OsKind::Linux] {
+            let cfg = AppConfig::default_for_os(os);
+            assert!(!cfg.sound_on_copy);
+            assert!(!cfg.sound_on_paste);
+        }
+        let mut serialized = toml::to_string(&AppConfig::default()).unwrap_or_default();
+        serialized = serialized
+            .lines()
+            .filter(|l| !l.starts_with("sound_on_"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let parsed: Option<AppConfig> = toml::from_str(&serialized).ok();
+        assert!(parsed.is_some());
+        if let Some(cfg) = parsed {
+            assert!(!cfg.sound_on_copy);
+            assert!(!cfg.sound_on_paste);
         }
     }
 }

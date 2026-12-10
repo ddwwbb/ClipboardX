@@ -24,7 +24,8 @@ pub use clipboard::{
 };
 pub use desktop::{MacosDesktopBackend, decode_brand_tray_icon_rgba, map_macos_tray_click};
 pub use display::{
-    MacosDisplayBackend, cocoa_mouse_location_to_top_left_pts, resolve_work_area_in_space,
+    MacosDisplayBackend, cocoa_mouse_location_to_top_left_pts, resolve_scale_factor_in_space,
+    resolve_work_area_in_space,
 };
 pub use drag::{
     MacosDragBackend, NS_DRAG_OPERATION_COPY, NS_DRAG_OPERATION_GENERIC,
@@ -33,7 +34,8 @@ pub use drag::{
 };
 pub use focus::{
     MacosWindowFocusBackend, POPUP_HIDDEN_COLLECTION_BEHAVIOR, POPUP_VISIBLE_COLLECTION_BEHAVIOR,
-    is_valid_ax_caret_size, popup_collection_behavior, popup_logical_corner_radius,
+    is_macos_target_ready_for_paste, is_valid_ax_caret_size, popup_collection_behavior,
+    popup_logical_corner_radius,
 };
 pub use input::{
     ACCESSIBILITY_PROMPT_COOLDOWN, K_CG_EVENT_FILTER_MASK_PERMIT_LOCAL_KEYBOARD_EVENTS,

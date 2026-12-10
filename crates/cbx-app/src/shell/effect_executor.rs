@@ -11,11 +11,14 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cbx_model::{BlindDragMoveDecision, BlindDragOrigin, HoverPopupPlacement, LayoutSpec};
+use cbx_model::{
+    BlindDragMoveDecision, BlindDragOrigin, HoverPopupPlacement, LayoutSpec, WindowPopupPosition,
+};
 use cbx_shell_fsm::{
-    DOCK_MARGIN_LOGICAL, LogicalRect, PopupPositionInput, compute_drawer_expand_origin,
-    compute_initial_popup_logical_rect, compute_initial_tray_menu_logical_rect,
-    compute_logical_hover_popup_rect,
+    DOCK_MARGIN_LOGICAL, LogicalRect, ResolvedPopupPlacement, TargetMonitorInput,
+    compute_drawer_expand_origin, compute_initial_tray_menu_logical_rect,
+    compute_logical_hover_popup_rect, estimate_display_scale_factor,
+    resolve_popup_physical_placement,
 };
 use cbx_ui_primitives::{
     MotionSpec, SpringConfig, SpringState, arm_shell_blind_drag, evaluate_shell_blind_drag_move,
@@ -27,7 +30,12 @@ use gpui_kit::{
 };
 
 use crate::history::DrawerTransitionVisual;
-use crate::platform_bridge::{PlatformBundle, global_platform_bundle, window_shadow_margin};
+use crate::platform_bridge::{
+    PlatformBundle, global_platform_bundle, hover_popup_shadow_margin, static_capabilities,
+    window_shadow_margin,
+};
+use crate::shell::capsule::CAPSULE_IDLE_WIDTH;
+use crate::shell::focus_controller::capture_caret_context;
 use crate::shell::layout_transition::{AtomicDrawerExpandTarget, FluidDrawerSpec, ShellMorphAnim};
 use crate::shell::{ActivePage, AppWorkspaceView, ShellController};
 
@@ -59,12 +67,83 @@ pub(super) fn bounds_to_logical_rect(bounds: Bounds<Pixels>) -> LogicalRect {
 /// Pre-computes logical `Bounds<Pixels>` for opening the main floating panel directly at its
 /// target popup origin without first-frame centered flashing.
 pub(super) fn compute_initial_popup_window_bounds(
-    visual_size: (f32, f32),
-    scale: f32,
-    input: PopupPositionInput<'_>,
+    placement: ResolvedPopupPlacement,
 ) -> Option<Bounds<Pixels>> {
-    compute_initial_popup_logical_rect(visual_size, scale, window_shadow_margin(), input)
-        .map(logical_rect_to_bounds)
+    let (px_x, px_y) = placement.visual_origin?;
+    let scale = if placement.scale.is_finite() {
+        placement.scale.clamp(0.5, 8.0)
+    } else {
+        1.0
+    };
+    let shadow = window_shadow_margin().max(0.0);
+    let pad = shadow * 2.0;
+    Some(logical_rect_to_bounds(LogicalRect {
+        x: px_x as f32 / scale - shadow,
+        y: px_y as f32 / scale - shadow,
+        width: placement.logical_w + pad,
+        height: placement.logical_h + pad,
+    }))
+}
+
+/// Resolves target-monitor-first physical placement across heterogeneous mixed-DPI monitors for
+/// every main-panel invocation path (cold open, hidden resident reuse, and cross-monitor capsule summon).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "popup placement unifies OS display queries, popup mode, persisted origin, desired logical dimensions, cursor override, and toolkit fallback metrics"
+)]
+pub(super) fn resolve_panel_placement_with_platform(
+    platform: &PlatformBundle,
+    mode: WindowPopupPosition,
+    remembered_origin: Option<(i32, i32)>,
+    desired_logical_w: f32,
+    desired_logical_h: f32,
+    cursor_override: Option<(i32, i32)>,
+    fallback_scale: f32,
+    primary_logical_size: Option<(f32, f32)>,
+) -> ResolvedPopupPlacement {
+    let cursor_pos = cursor_override.or_else(|| platform.display.cursor_screen_pos());
+    let cursor_work = cursor_pos
+        .and_then(|(cx_p, cy_p)| platform.display.monitor_work_area_at(cx_p, cy_p))
+        .or_else(|| platform.display.cursor_monitor_work_area());
+    let fallback_work = platform.display.main_window_monitor_work_area();
+    let all_monitors = platform.display.all_monitor_work_areas();
+    let (caret_rect, caret_work) = capture_caret_context(platform, mode);
+
+    resolve_popup_physical_placement(
+        TargetMonitorInput {
+            mode,
+            cursor_pos,
+            cursor_work_area: cursor_work,
+            caret_rect,
+            caret_work_area: caret_work,
+            remembered_origin,
+            fallback_work_area: fallback_work,
+            all_work_areas: &all_monitors,
+        },
+        desired_logical_w,
+        desired_logical_h,
+        |work_opt| {
+            let Some(work) = work_opt else {
+                return if fallback_scale >= 0.5 {
+                    fallback_scale
+                } else {
+                    1.0
+                };
+            };
+            let probe_x = work.0.saturating_add(work.2.saturating_sub(work.0) / 2);
+            let probe_y = work.1.saturating_add(work.3.saturating_sub(work.1) / 2);
+            if let Some(hw_scale) = platform.display.monitor_scale_factor_at(probe_x, probe_y) {
+                return hw_scale;
+            }
+            if primary_logical_size.is_some() {
+                estimate_display_scale_factor(work, primary_logical_size)
+            } else if fallback_scale >= 0.5 {
+                fallback_scale
+            } else {
+                1.0
+            }
+        },
+    )
 }
 
 /// Pre-computes logical `Bounds<Pixels>` for opening the custom tray context menu directly
@@ -100,7 +179,7 @@ pub(super) fn compute_logical_popup_bounds(
         card_w,
         total_w,
         total_h,
-        window_shadow_margin(),
+        hover_popup_shadow_margin(),
     );
     (logical_rect_to_bounds(rect), on_left)
 }
@@ -117,12 +196,14 @@ pub(super) fn sync_native_shadow_region_scaled(scale: f32, visual_radius: f32) {
     } else {
         1.0
     };
+    let logical_margin = window_shadow_margin();
     global_platform_bundle()
         .window_frame
         .configure_custom_shadow_window(
-            (window_shadow_margin() * safe_scale).round() as i32,
+            (logical_margin * safe_scale).round() as i32,
             (visual_radius * safe_scale).round() as i32,
         );
+    cbx_model::global_window_chrome().record_main_chrome_logical(logical_margin, visual_radius);
 }
 
 /// Resizes `window`'s outer GPUI bounds to fit `(visual_w, visual_h)` plus the custom shadow margin.
@@ -131,21 +212,47 @@ pub(super) fn resize_visual_window(window: &mut Window, visual_w: f32, visual_h:
     window.resize(size(px(visual_w + pad), px(visual_h + pad)));
 }
 
+/// Physical main-window placement request carrying target monitor shadow metrics.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct MainWindowPlacement {
+    pub(super) x: i32,
+    pub(super) y: i32,
+    pub(super) phys_w: i32,
+    pub(super) phys_h: i32,
+    pub(super) shadow_scale_and_radius: Option<(f32, f32)>,
+    pub(super) keep_topmost: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum MainWindowShowAction {
-    /// Raises and activates the window (`SetForegroundWindow`).
+    /// Raises and activates the window (`SetForegroundWindow` / `activateIgnoringOtherApps:`).
     Activate { keep_topmost: bool },
-    /// Shows and raises the window above transient external popups without stealing OS focus.
+    /// Shows the panel for passive keyboard navigation without activating the app process.
+    ShowPassiveKey { keep_topmost: bool },
+    /// Shows and raises the window above external popups without stealing OS or key-window focus.
     ShowNoActivate { keep_topmost: bool },
     /// Updates topmost state without changing visibility or focus.
     TopmostOnly(bool),
+}
+
+/// Resolves the [`MainWindowShowAction`] for summoning the floating history panel in
+/// [`cbx_shell_fsm::PanelFocusMode::PassiveOverlay`].
+pub(super) fn passive_panel_show_action(
+    keep_topmost: bool,
+    from_hover: bool,
+) -> MainWindowShowAction {
+    if from_hover || static_capabilities().supports_passive_overlay_key_hook() {
+        MainWindowShowAction::ShowNoActivate { keep_topmost: true }
+    } else {
+        MainWindowShowAction::ShowPassiveKey { keep_topmost }
+    }
 }
 
 /// Defers OS main-window visual bounds, foreground activation, or non-activating topmost changes
 /// outside active GPUI `App` borrows, cancelling any superseded in-flight placement task.
 pub(super) fn schedule_main_window_placement(
     gen_cell: &Rc<Cell<u64>>,
-    bounds: Option<(i32, i32, i32, i32, bool)>,
+    placement: Option<MainWindowPlacement>,
     action: Option<MainWindowShowAction>,
     cx: &mut App,
 ) {
@@ -155,13 +262,19 @@ pub(super) fn schedule_main_window_placement(
             return;
         }
         let platform = global_platform_bundle();
-        if let Some((px_x, px_y, phys_w, phys_h, keep_topmost)) = bounds {
+        if let Some(spec) = placement {
+            platform
+                .window_frame
+                .set_main_window_min_visual_size(CAPSULE_IDLE_WIDTH, CAPSULE_IDLE_WIDTH);
+            if let Some((target_scale, visual_radius)) = spec.shadow_scale_and_radius {
+                sync_native_shadow_region_scaled(target_scale, visual_radius);
+            }
             let _ = platform.window_frame.apply_main_window_visual_bounds(
-                px_x,
-                px_y,
-                phys_w,
-                phys_h,
-                Some(keep_topmost),
+                spec.x,
+                spec.y,
+                spec.phys_w,
+                spec.phys_h,
+                Some(spec.keep_topmost),
             );
         }
         match action {
@@ -169,6 +282,11 @@ pub(super) fn schedule_main_window_placement(
                 platform
                     .window_frame
                     .bring_main_window_to_front(keep_topmost);
+            }
+            Some(MainWindowShowAction::ShowPassiveKey { keep_topmost }) => {
+                platform
+                    .window_frame
+                    .show_main_window_passive_key(keep_topmost);
             }
             Some(MainWindowShowAction::ShowNoActivate { keep_topmost }) => {
                 platform
@@ -199,24 +317,40 @@ pub(super) fn schedule_main_window_hide(
             return;
         }
         let platform = global_platform_bundle();
-        if platform.window_frame.set_main_window_visible(false) {
+        if !platform.window_frame.set_main_window_visible(false) {
+            cx.update(|cx| {
+                if guard_cell.get() != token {
+                    return;
+                }
+                if let Some(handle) = fallback_handle {
+                    let _ = handle.update(cx, |_, window, _| {
+                        window.remove_window();
+                    });
+                }
+                if let Some(ctrl) = weak_ctrl.upgrade() {
+                    let mut shell = ctrl.borrow_mut();
+                    if shell.main_window_hidden {
+                        shell.active_window = None;
+                        shell.main_window_hidden = false;
+                        shell.runtime.platform.window_frame.reset_main_window();
+                    }
+                }
+            });
+        }
+        // Give the GPU driver (e.g. Mesa Vulkan on Wayland) a short grace window to finalize
+        // asynchronous swapchain / buffer destruction, then purge allocator segments immediately.
+        cx.background_executor()
+            .timer(Duration::from_millis(200))
+            .await;
+        if guard_cell.get() != token {
             return;
         }
-        cx.update(|cx| {
-            if guard_cell.get() != token {
-                return;
-            }
-            if let Some(handle) = fallback_handle {
-                let _ = handle.update(cx, |_, window, _| {
-                    window.remove_window();
-                });
-            }
+        cx.update(|_| {
             if let Some(ctrl) = weak_ctrl.upgrade() {
-                let mut shell = ctrl.borrow_mut();
-                if shell.main_window_hidden {
-                    shell.active_window = None;
-                    shell.main_window_hidden = false;
-                    shell.runtime.platform.window_frame.reset_main_window();
+                let shell = ctrl.borrow();
+                if shell.main_window_hidden || shell.active_window.is_none() {
+                    shell.runtime.reclaim_storage_memory();
+                    shell.runtime.platform.system.trim_process_working_set();
                 }
             }
         });
@@ -377,6 +511,9 @@ pub(super) async fn place_panel_and_wait(
     spec: PanelPlaceSpec,
     cx: &mut AsyncApp,
 ) -> bool {
+    platform
+        .window_frame
+        .set_main_window_min_visual_size(CAPSULE_IDLE_WIDTH, CAPSULE_IDLE_WIDTH);
     sync_native_shadow_region_scaled(spec.scale, LayoutSpec::WINDOW_RADIUS);
     let placed = if let Some((tx, ty)) = spec.exact_origin {
         platform.window_frame.apply_main_window_visual_bounds(
@@ -426,17 +563,12 @@ impl AppWorkspaceView {
         morph: ShellMorphAnim,
         target_origin: Option<(i32, i32)>,
         target_size: (f32, f32),
-        apply_slim: Option<bool>,
-        window: &mut Window,
+        window: &Window,
         cx: &mut Context<'_, Self>,
     ) {
         let (target_width, target_height) = target_size;
         self.geom_gen = self.geom_gen.wrapping_add(1);
         let geom_token = self.geom_gen;
-        if let Some(slim_flag) = apply_slim {
-            self.history
-                .update(cx, |h, cx| h.apply_slim_mode(slim_flag, window, cx));
-        }
         self.pending_stage_transition = true;
         self.locked_shell_rect = Some((morph.to_x, morph.to_y, target_width, target_height));
         self.locked_shell_hide_content = false;
@@ -534,6 +666,7 @@ impl AppWorkspaceView {
         cx: &mut Context<'_, Self>,
     ) {
         let geom_token = self.cancel_pending_geometry();
+        self.last_synced_min_visual_size = (0.0, 0.0);
         let scale = window.scale_factor();
         let win_handle = window.window_handle();
         let phys_w = (visual_w * scale).round() as i32;
@@ -547,6 +680,9 @@ impl AppWorkspaceView {
             if !still_valid {
                 return;
             }
+            platform
+                .window_frame
+                .set_main_window_min_visual_size(CAPSULE_IDLE_WIDTH, CAPSULE_IDLE_WIDTH);
             sync_native_shadow_region_scaled(scale, LayoutSpec::WINDOW_RADIUS);
             let settled = platform.window_frame.resize_main_window_clamped(
                 phys_w,
@@ -845,7 +981,7 @@ impl BlindDragTracker {
 #[cfg(test)]
 mod tests {
     use cbx_model::WindowPopupPosition;
-    use cbx_shell_fsm::{DOCK_MARGIN_LOGICAL, TRAY_MENU_HEIGHT, TRAY_MENU_WIDTH};
+    use cbx_shell_fsm::{TRAY_MENU_HEIGHT, TRAY_MENU_WIDTH};
 
     use super::*;
 
@@ -877,14 +1013,9 @@ mod tests {
         let scale = 1.5;
         let pad = window_shadow_margin() * 2.0;
 
-        let popup = compute_initial_popup_window_bounds(
-            (680.0, 420.0),
-            scale,
-            PopupPositionInput {
+        let placement = resolve_popup_physical_placement(
+            TargetMonitorInput {
                 mode: WindowPopupPosition::AutoEdge,
-                phys_w: (680.0 * scale).round() as i32,
-                phys_h: (420.0 * scale).round() as i32,
-                margin: (DOCK_MARGIN_LOGICAL * scale).round() as i32,
                 cursor_pos: Some((1000, 800)),
                 cursor_work_area: work,
                 caret_rect: None,
@@ -893,7 +1024,11 @@ mod tests {
                 fallback_work_area: work,
                 all_work_areas: &monitors,
             },
+            680.0,
+            420.0,
+            |_| scale,
         );
+        let popup = compute_initial_popup_window_bounds(placement);
         assert!(popup.is_some());
         if let Some(b) = popup {
             assert_eq!(f32::from(b.size.width), 680.0 + pad);
@@ -906,5 +1041,64 @@ mod tests {
             assert_eq!(f32::from(tb.size.width), TRAY_MENU_WIDTH + pad);
             assert_eq!(f32::from(tb.size.height), TRAY_MENU_HEIGHT + pad);
         }
+    }
+
+    #[test]
+    fn remember_last_across_mixed_dpi_monitors_preserves_full_logical_bounds() {
+        let screen_a_200 = (0, 0, 3840, 2080);
+        let screen_b_100 = (3840, 0, 5760, 1040);
+        let monitors = [screen_a_200, screen_b_100];
+        let pad = window_shadow_margin() * 2.0;
+
+        let placement = resolve_popup_physical_placement(
+            TargetMonitorInput {
+                mode: WindowPopupPosition::RememberLast,
+                cursor_pos: Some((4500, 500)),
+                cursor_work_area: Some(screen_b_100),
+                caret_rect: None,
+                caret_work_area: None,
+                remembered_origin: Some((800, 400)),
+                fallback_work_area: Some(screen_b_100),
+                all_work_areas: &monitors,
+            },
+            336.0,
+            520.0,
+            |work| {
+                if work == Some(screen_a_200) { 2.0 } else { 1.0 }
+            },
+        );
+        assert_eq!(placement.scale, 2.0);
+        assert_eq!(placement.phys_w, 672);
+        assert_eq!(placement.phys_h, 1040);
+
+        let bounds = compute_initial_popup_window_bounds(placement);
+        assert!(bounds.is_some());
+        if let Some(b) = bounds {
+            assert_eq!(f32::from(b.size.width), 336.0 + pad);
+            assert_eq!(f32::from(b.size.height), 520.0 + pad);
+            assert_eq!(f32::from(b.origin.x), 400.0 - window_shadow_margin());
+            assert_eq!(f32::from(b.origin.y), 200.0 - window_shadow_margin());
+        }
+    }
+
+    #[test]
+    fn stage_min_visual_size_locks_slim_and_dual_while_freeing_capsule_morphs() {
+        use cbx_model::AppConfig;
+        assert_eq!(
+            AppWorkspaceView::stage_min_visual_size(true, true),
+            (CAPSULE_IDLE_WIDTH, CAPSULE_IDLE_WIDTH)
+        );
+        assert_eq!(
+            AppWorkspaceView::stage_min_visual_size(true, false),
+            (CAPSULE_IDLE_WIDTH, CAPSULE_IDLE_WIDTH)
+        );
+        assert_eq!(
+            AppWorkspaceView::stage_min_visual_size(false, false),
+            (AppConfig::SLIM_WIDTH_MIN, AppConfig::WINDOW_HEIGHT_MIN)
+        );
+        assert_eq!(
+            AppWorkspaceView::stage_min_visual_size(false, true),
+            (AppConfig::DUAL_WIDTH_MIN, AppConfig::WINDOW_HEIGHT_MIN)
+        );
     }
 }

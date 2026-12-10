@@ -6,22 +6,22 @@ use std::time::{Duration, Instant};
 
 use cbx_model::{AppConfig, CapsuleExpandTrigger, LayoutSpec, SettingsTab, WindowPopupPosition};
 use cbx_shell_fsm::{
-    DOCK_MARGIN_LOGICAL, HoverExpandLockState, HoverExpandedCollapseInput, PopupPositionInput,
-    ScreenRect, SearchFocusTrigger, compute_capsule_collapse_plan,
-    compute_panel_bounds_from_capsule, compute_popup_visual_origin, compute_resting_capsule_bounds,
-    compute_slim_collapse_target, should_collapse_hover_expanded_panel,
-    should_promote_hover_expanded_to_focused,
+    DOCK_MARGIN_LOGICAL, HoverExpandLockState, HoverExpandedCollapseInput, ScreenRect,
+    SearchFocusTrigger, compute_capsule_collapse_plan, compute_panel_bounds_from_capsule,
+    compute_resting_capsule_bounds, compute_slim_collapse_target,
+    should_collapse_hover_expanded_panel, should_promote_hover_expanded_to_focused,
 };
-use cbx_ui_primitives::{MotionSpec, SpringConfig, SpringState, is_blind_dragging};
+use cbx_ui_primitives::{
+    MotionSpec, SpringConfig, SpringState, is_blind_dragging, request_active_input_promotion,
+};
 use gpui_kit::{App, Context, Window};
 
-use crate::platform_bridge::window_shadow_margin;
+use crate::platform_bridge::{static_capabilities, window_shadow_margin};
 use crate::shell::capsule::{CAPSULE_IDLE_HEIGHT, CAPSULE_IDLE_WIDTH};
 use crate::shell::effect_executor::{
-    resize_visual_window, sync_native_shadow_region, sync_native_shadow_region_scaled,
-    wait_for_render_advance,
+    MainWindowPlacement, resize_visual_window, resolve_panel_placement_with_platform,
+    sync_native_shadow_region, sync_native_shadow_region_scaled, wait_for_render_advance,
 };
-use crate::shell::focus_controller::capture_caret_context;
 use crate::shell::layout_transition::{AtomicDrawerExpandTarget, MorphCompletion, ShellMorphAnim};
 use crate::shell::{
     ActivePage, AppWorkspaceView, CAPSULE_DOCK_MARGIN_LOGICAL, CAPSULE_IDLE_RADIUS,
@@ -155,6 +155,10 @@ impl AppWorkspaceView {
         self.hover_left_at = None;
         self.suppress_hover_until_leave = self.is_pointer_over;
         self.capsule_hover_pop_start = None;
+        self.runtime
+            .platform
+            .input
+            .set_passive_overlay_key_capture(false);
         self.capsule_collapse_task = None;
         self.page_transition = None;
         let prev_morph = self.shell_morph;
@@ -264,13 +268,13 @@ impl AppWorkspaceView {
 
     /// Resets the workspace directly into a quiet, non-focused `MiniCapsuleIdle` footprint without
     /// expanding into `FullPanel` or stealing OS foreground focus, returning the target physical
-    /// capsule bounds `(cap_x, cap_y, phys_w, phys_h, keep_topmost)` when display metrics exist.
+    /// capsule placement spec when display metrics exist.
     pub(super) fn prepare_silent_capsule_restore(
         &mut self,
         cursor_screen_pos: Option<(i32, i32)>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) -> Option<(i32, i32, i32, i32, bool)> {
+    ) -> Option<MainWindowPlacement> {
         let _ = self.cancel_pending_geometry();
         if self.page == ActivePage::Settings {
             self.page = ActivePage::History;
@@ -290,21 +294,31 @@ impl AppWorkspaceView {
         });
         self.runtime
             .platform
+            .input
+            .set_passive_overlay_key_capture(false);
+        self.runtime
+            .platform
             .window_frame
-            .set_main_window_no_activate_click(false);
+            .set_main_window_no_activate_click(true);
         if let Ok(mut sm) = self.runtime.trigger_sm.lock() {
             sm.mark_hidden();
         }
 
-        let scale = window.scale_factor().max(0.5);
-        sync_native_shadow_region_scaled(scale, CAPSULE_IDLE_RADIUS);
-
+        let fallback_scale = window.scale_factor().max(0.5);
         let platform = &self.runtime.platform;
         let work_opt = platform
             .display
             .main_window_monitor_work_area()
             .or_else(|| platform.display.cursor_monitor_work_area());
         if let Some(work) = work_opt {
+            let probe_x = work.0.saturating_add(work.2.saturating_sub(work.0) / 2);
+            let probe_y = work.1.saturating_add(work.3.saturating_sub(work.1) / 2);
+            let scale = platform
+                .display
+                .monitor_scale_factor_at(probe_x, probe_y)
+                .unwrap_or(fallback_scale)
+                .max(0.5);
+            sync_native_shadow_region_scaled(scale, CAPSULE_IDLE_RADIUS);
             let phys_cap_margin = (CAPSULE_DOCK_MARGIN_LOGICAL * scale).round() as i32;
             let (cap_x, cap_y, phys_w, phys_h, updated_placement) = compute_resting_capsule_bounds(
                 ScreenRect::from_tuple(work),
@@ -322,8 +336,16 @@ impl AppWorkspaceView {
             self.is_pointer_over = cursor_on_capsule;
             self.suppress_hover_until_leave = cursor_on_capsule;
             cx.notify();
-            Some((cap_x, cap_y, phys_w, phys_h, true))
+            Some(MainWindowPlacement {
+                x: cap_x,
+                y: cap_y,
+                phys_w,
+                phys_h,
+                shadow_scale_and_radius: Some((scale, CAPSULE_IDLE_RADIUS)),
+                keep_topmost: true,
+            })
         } else {
+            sync_native_shadow_region_scaled(fallback_scale, CAPSULE_IDLE_RADIUS);
             self.is_pointer_over = false;
             self.suppress_hover_until_leave = false;
             let (cap_w, cap_h) = self.capsule_placement.capsule_logical_size();
@@ -351,18 +373,97 @@ impl AppWorkspaceView {
         self.hover_expanded_panel = false;
         self.is_focused = false;
         self.pending_stage_transition = true;
-        self.locked_shell_rect = Some((morph.to_x, morph.to_y, morph.to_w, morph.to_h));
-        self.locked_shell_hide_content = true;
         self.capsule_hover_pop_start = None;
         self.runtime
             .platform
+            .input
+            .set_passive_overlay_key_capture(false);
+        self.runtime
+            .platform
             .window_frame
-            .set_main_window_no_activate_click(false);
-        let pre_handoff_render = self.render_count;
+            .set_main_window_no_activate_click(true);
+        self.runtime
+            .platform
+            .window_frame
+            .set_main_window_min_visual_size(CAPSULE_IDLE_WIDTH, CAPSULE_IDLE_WIDTH);
+        self.last_synced_min_visual_size = (CAPSULE_IDLE_WIDTH, CAPSULE_IDLE_WIDTH);
         let scale = window.scale_factor().max(0.5);
         let win_handle = window.window_handle();
         let (phys_w, phys_h) = self.capsule_placement.capsule_physical_size(scale);
         let platform = Arc::clone(&self.runtime.platform);
+
+        if !static_capabilities().atomic_window_transition {
+            // On compositors without DWM freeze-curtain capture (such as macOS AppKit and Linux),
+            // skip the intermediate content-hidden capture frame and switch directly into the
+            // shrunken `MiniCapsuleIdle` surface in a single non-reentrant handoff so frame 21
+            // never flashes a blank empty capsule shell.
+            if self.page == ActivePage::Settings {
+                self.page = ActivePage::History;
+            }
+            self.stage = FloatingStage::MiniCapsuleIdle;
+            self.locked_shell_rect = None;
+            self.locked_shell_hide_content = false;
+            if let Ok(mut sm) = self.runtime.trigger_sm.lock() {
+                sm.mark_hidden();
+            }
+            self.window_geom_task = Some(cx.spawn(async move |this, cx| {
+                let still_valid = this
+                    .read_with(cx, |ws, _| ws.geom_gen == geom_token)
+                    .unwrap_or(false);
+                if !still_valid {
+                    return;
+                }
+                sync_native_shadow_region_scaled(scale, CAPSULE_IDLE_RADIUS);
+                let placed = target_vis_origin.is_some_and(|(tx, ty)| {
+                    platform.window_frame.apply_main_window_visual_bounds(
+                        tx,
+                        ty,
+                        phys_w,
+                        phys_h,
+                        Some(true),
+                    )
+                });
+                if !placed {
+                    let _ = win_handle.update(cx, |_, window, _| {
+                        resize_visual_window(window, capsule_w, capsule_h);
+                    });
+                }
+                let cursor_still_on_capsule = platform
+                    .window_focus
+                    .is_cursor_over_main_window()
+                    .unwrap_or(false);
+                let _ = win_handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |ws, cx| {
+                        if ws.geom_gen != geom_token {
+                            return;
+                        }
+                        ws.pending_stage_transition = false;
+                        ws.is_pointer_over = cursor_still_on_capsule;
+                        ws.suppress_hover_until_leave = cursor_still_on_capsule;
+                        if !cursor_still_on_capsule {
+                            ws.hover_entered_at = None;
+                        }
+                        ws.capsule_scale_spring = Some((
+                            SpringState::with_velocity(
+                                1.0,
+                                1.0,
+                                -2.5,
+                                SpringConfig::capsule_bounce(),
+                            ),
+                            Instant::now(),
+                        ));
+                        ws.schedule_animation_frame(window, cx);
+                        cx.notify();
+                    });
+                    window.refresh();
+                });
+            }));
+            return;
+        }
+
+        self.locked_shell_rect = Some((morph.to_x, morph.to_y, morph.to_w, morph.to_h));
+        self.locked_shell_hide_content = true;
+        let pre_handoff_render = self.render_count;
 
         self.window_geom_task = Some(cx.spawn(async move |this, cx| {
             if !wait_for_render_advance(
@@ -556,69 +657,115 @@ impl AppWorkspaceView {
         } else {
             self.slim_width()
         };
-        let scale = window.scale_factor().max(0.5);
-        let target_h = self.base_height_for_monitor(scale);
+        let capsule_scale = window.scale_factor().max(0.5);
         let win_handle = window.window_handle();
-        let phys_w = (target_w * scale).round() as i32;
-        let phys_h = (target_h * scale).round() as i32;
-        let phys_margin = (DOCK_MARGIN_LOGICAL * scale).round() as i32;
 
         let cfg = self.runtime.snapshot_config();
         let platform = Arc::clone(&self.runtime.platform);
-        let transient_fg = !from_hover
-            && self.page != ActivePage::Settings
-            && self
-                .runtime
-                .current_foreground_target()
-                .is_some_and(|tok| platform.window_focus.is_transient_popup_target(tok));
+        let opening_settings = self.page == ActivePage::Settings;
+        let use_passive_key_hook =
+            !opening_settings && static_capabilities().supports_passive_overlay_key_hook();
+        let no_activate_clicks = !opening_settings && (from_hover || use_passive_key_hook);
         platform
             .window_frame
-            .set_main_window_no_activate_click(from_hover || transient_fg);
-        if transient_fg {
+            .set_main_window_no_activate_click(no_activate_clicks);
+        platform
+            .input
+            .set_passive_overlay_key_capture(use_passive_key_hook);
+        if opening_settings {
+            request_active_input_promotion();
+        } else if use_passive_key_hook {
             self.is_focused = false;
         }
-        let keep_topmost =
-            self.window_pinned || cfg.blur_behavior != cbx_model::WindowBlurBehavior::AutoHide;
-        let all_monitors = platform.display.all_monitor_work_areas();
-        let (caret_rect, caret_work_area) =
-            capture_caret_context(platform.as_ref(), cfg.popup_position);
-        let (target_panel_origin, from_x, from_y) = if !from_hover
-            && cfg.popup_position != WindowPopupPosition::AutoEdge
-            && let Some((px_x, px_y)) = compute_popup_visual_origin(PopupPositionInput {
-                mode: cfg.popup_position,
-                phys_w,
-                phys_h,
-                margin: phys_margin,
-                cursor_pos: platform.display.cursor_screen_pos(),
-                cursor_work_area: platform.display.cursor_monitor_work_area(),
-                caret_rect,
-                caret_work_area,
-                remembered_origin: cfg.remembered_window_origin,
-                fallback_work_area: platform.display.main_window_monitor_work_area(),
-                all_work_areas: &all_monitors,
-            }) {
-            (Some((px_x, px_y)), 0.0, 0.0)
+        let keep_topmost = cbx_shell_fsm::resolve_visible_panel_topmost(
+            opening_settings,
+            self.runtime.has_active_modal_dialog(),
+            self.window_pinned,
+        );
+        let primary_logical = cx.primary_display().map(|d| {
+            let b = d.bounds();
+            (f32::from(b.size.width), f32::from(b.size.height))
+        });
+
+        let (
+            target_panel_origin,
+            target_scale,
+            target_h,
+            phys_w,
+            phys_h,
+            phys_margin,
+            from_x,
+            from_y,
+        ) = if !from_hover && cfg.popup_position != WindowPopupPosition::AutoEdge {
+            let placement = resolve_panel_placement_with_platform(
+                platform.as_ref(),
+                cfg.popup_position,
+                cfg.remembered_window_origin,
+                target_w,
+                self.base_height(),
+                None,
+                capsule_scale,
+                primary_logical,
+            );
+            if let Some((px_x, px_y)) = placement.visual_origin {
+                (
+                    Some((px_x, px_y)),
+                    placement.scale,
+                    placement.logical_h,
+                    placement.phys_w,
+                    placement.phys_h,
+                    placement.phys_margin,
+                    0.0,
+                    0.0,
+                )
+            } else {
+                let h = self.base_height_for_monitor(capsule_scale);
+                (
+                    None,
+                    capsule_scale,
+                    h,
+                    (target_w * capsule_scale).round() as i32,
+                    (h * capsule_scale).round() as i32,
+                    (DOCK_MARGIN_LOGICAL * capsule_scale).round() as i32,
+                    0.0,
+                    0.0,
+                )
+            }
         } else if let (Some(cap_rect), Some(work)) = (
             platform.window_frame.main_window_visual_rect(),
             platform.display.main_window_monitor_work_area(),
         ) {
+            let h = self.base_height_for_monitor(capsule_scale);
+            let pw = (target_w * capsule_scale).round() as i32;
+            let ph = (h * capsule_scale).round() as i32;
+            let pm = (DOCK_MARGIN_LOGICAL * capsule_scale).round() as i32;
             let (px_x, px_y, new_free_offset) = compute_panel_bounds_from_capsule(
                 ScreenRect::from_tuple(cap_rect),
                 ScreenRect::from_tuple(work),
                 self.capsule_placement,
                 self.free_capsule_panel_offset,
-                phys_w,
-                phys_h,
-                phys_margin,
+                pw,
+                ph,
+                pm,
             );
             if new_free_offset.is_some() {
                 self.free_capsule_panel_offset = new_free_offset;
             }
-            let lx = (cap_rect.0 - px_x) as f32 / scale;
-            let ly = (cap_rect.1 - px_y) as f32 / scale;
-            (Some((px_x, px_y)), lx, ly)
+            let lx = (cap_rect.0 - px_x) as f32 / capsule_scale;
+            let ly = (cap_rect.1 - px_y) as f32 / capsule_scale;
+            (Some((px_x, px_y)), capsule_scale, h, pw, ph, pm, lx, ly)
         } else {
-            (None, 0.0, 0.0)
+            let h = self.base_height_for_monitor(capsule_scale);
+            (
+                None,
+                capsule_scale,
+                h,
+                (target_w * capsule_scale).round() as i32,
+                (h * capsule_scale).round() as i32,
+                (DOCK_MARGIN_LOGICAL * capsule_scale).round() as i32,
+                0.0,
+                0.0,
+            )
         };
 
         self.window_geom_task = Some(cx.spawn(async move |this, cx| {
@@ -652,7 +799,7 @@ impl AppWorkspaceView {
                 return;
             }
 
-            sync_native_shadow_region_scaled(scale, LayoutSpec::WINDOW_RADIUS);
+            sync_native_shadow_region_scaled(target_scale, LayoutSpec::WINDOW_RADIUS);
             let placed = if let Some((px_x, px_y)) = target_panel_origin {
                 platform
                     .window_frame
@@ -678,20 +825,18 @@ impl AppWorkspaceView {
                         return;
                     }
                     active_gen = true;
-                    if !from_hover && !transient_fg {
-                        if ws.page == ActivePage::Settings {
-                            if let Some(settings) = &ws.settings {
-                                settings.update(cx, |s, cx| s.focus_self(window, cx));
-                            }
-                        } else {
-                            ws.history.update(cx, |h, cx| {
-                                h.focus_for_trigger(
-                                    SearchFocusTrigger::PanelSummonOrRestore,
-                                    window,
-                                    cx,
-                                )
-                            });
+                    if opening_settings {
+                        if let Some(settings) = &ws.settings {
+                            settings.update(cx, |s, cx| s.focus_self(window, cx));
                         }
+                    } else if !from_hover && !use_passive_key_hook {
+                        ws.history.update(cx, |h, cx| {
+                            h.focus_for_trigger(
+                                SearchFocusTrigger::PanelSummonOrRestore,
+                                window,
+                                cx,
+                            )
+                        });
                     }
                     ws.schedule_animation_frame(window, cx);
                     cx.notify();
@@ -700,19 +845,22 @@ impl AppWorkspaceView {
                     window.refresh();
                 }
             });
-            // Perform OS foreground activation strictly outside `win_handle.update` so cross-monitor
-            // `WM_ACTIVATE` / `WM_DISPLAYCHANGE` callbacks never re-enter an active GPUI `App` borrow,
-            // and skip activation when pasting into a transient browser extension popup.
+            // Perform OS window show/focus changes strictly outside `win_handle.update` so
+            // cross-monitor callbacks never re-enter an active GPUI `App` borrow.
             let still_active = this
                 .read_with(cx, |ws, _| ws.geom_gen == geom_token)
                 .unwrap_or(false);
             if still_active {
-                if !from_hover && !transient_fg {
+                if opening_settings {
                     platform
                         .window_frame
                         .bring_main_window_to_front(keep_topmost);
-                } else if transient_fg {
+                } else if from_hover || use_passive_key_hook {
                     platform.window_frame.show_main_window_no_activate(true);
+                } else {
+                    platform
+                        .window_frame
+                        .show_main_window_passive_key(keep_topmost);
                 }
             }
         }));
@@ -760,6 +908,15 @@ impl AppWorkspaceView {
             return;
         }
         self.commit_user_resize_if_armed(window, cx);
+        request_active_input_promotion();
+        self.runtime
+            .platform
+            .input
+            .set_passive_overlay_key_capture(false);
+        self.runtime
+            .platform
+            .window_frame
+            .set_main_window_no_activate_click(false);
         let slim_now = self.history.read(cx).is_slim();
         self.was_slim_before_settings = slim_now;
         let geom_token = self.cancel_pending_geometry();
@@ -883,7 +1040,6 @@ impl AppWorkspaceView {
                     target_origin,
                     target_width: slim_w,
                     target_height: cur_h,
-                    apply_slim: None,
                 })
                 .with_spring(SpringState::new(0.0, 1.0, SpringConfig::drawer())),
             );

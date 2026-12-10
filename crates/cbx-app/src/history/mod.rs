@@ -237,6 +237,7 @@ pub struct HistoryPanel {
     pub(super) content_input: Entity<TextareaState>,
     pub(super) content_editing_id: Option<ClipItemId>,
     pub(super) preview_textarea: Entity<TextareaState>,
+    pub(super) last_synced_preview_sig: Option<(ClipItemId, usize, usize)>,
     pub(super) color_picker: Option<ColorPickerOverlayState>,
     pub(super) lan_drop: Option<LanDropModalState>,
     pub(super) group_popover_open: bool,
@@ -256,6 +257,7 @@ pub struct HistoryPanel {
     pub(super) is_slim: bool,
     pub(super) drawer_transition: Option<DrawerTransitionVisual>,
     pub(super) window_pinned: bool,
+    pub(super) brand_pin_hovered: bool,
 
     pub(super) active_tab: FilterTab,
     pub(super) tab_spring: SpringState,
@@ -396,6 +398,7 @@ impl HistoryPanel {
             content_input,
             content_editing_id: None,
             preview_textarea,
+            last_synced_preview_sig: None,
             color_picker: None,
             lan_drop: None,
             group_popover_open: false,
@@ -415,6 +418,7 @@ impl HistoryPanel {
             is_slim,
             drawer_transition: None,
             window_pinned: false,
+            brand_pin_hovered: false,
             active_tab: FilterTab::All,
             tab_spring: SpringState::new(0.0, 0.0, FILTER_TAB_SPRING_CONFIG),
             tab_spring_last_tick: None,
@@ -469,12 +473,40 @@ impl HistoryPanel {
         cx.notify();
     }
 
+    pub fn is_window_pinned(&self) -> bool {
+        self.window_pinned
+    }
+
     /// Syncs the shell's pin-window (always-on-top / disable blur-hide) indicator into the top bar.
     pub fn set_window_pinned(&mut self, pinned: bool, cx: &mut Context<'_, Self>) {
-        if self.window_pinned != pinned {
+        let reset_hover = !pinned && self.brand_pin_hovered;
+        if self.window_pinned != pinned || reset_hover {
             self.window_pinned = pinned;
+            if !pinned {
+                self.brand_pin_hovered = false;
+            }
             cx.notify();
         }
+    }
+
+    /// Toggles the temporary window-pin state from the top-left brand slot and notifies the shell.
+    pub(super) fn toggle_brand_window_pin(&mut self, cx: &mut Context<'_, Self>) {
+        self.window_pinned = !self.window_pinned;
+        if !self.window_pinned {
+            self.brand_pin_hovered = false;
+        }
+        cx.notify();
+        (self.on_request)(PanelRequest::ToggleWindowPin);
+    }
+
+    /// Requests hiding the main panel while resetting any temporary window pin back to the brand icon.
+    pub(super) fn request_hide_window(&mut self, cx: &mut Context<'_, Self>) {
+        if self.window_pinned || self.brand_pin_hovered {
+            self.window_pinned = false;
+            self.brand_pin_hovered = false;
+            cx.notify();
+        }
+        (self.on_request)(PanelRequest::HideWindow);
     }
 
     /// Returns `true` while an inline form or context popover is open and blur-auto-hide must pause.
@@ -495,10 +527,11 @@ impl HistoryPanel {
             || is_native_drag_active()
     }
 
-    /// Returns `true` when focus loss should be ignored (editing form, active IME composition,
-    /// active clip drag, or OS modal file dialog).
+    /// Returns `true` when focus loss should be ignored (temporarily pinned window, editing form,
+    /// active IME composition, active clip drag, or OS modal file dialog).
     pub fn is_blur_exempt(&self, cx: &App) -> bool {
-        self.is_editing_inline_form()
+        self.window_pinned
+            || self.is_editing_inline_form()
             || self.confirm_clear_open
             || self.batch_group_modal_open
             || self.is_color_picker_open()
@@ -507,28 +540,30 @@ impl HistoryPanel {
             || self.runtime.has_active_modal_dialog()
     }
 
-    /// Closes transient overlay popovers, clears multi-selection, and zeroizes any revealed vault secret
-    /// when the panel loses focus or hides.
+    /// Closes transient overlay popovers, clears multi-selection when the panel is unpinned, and
+    /// zeroizes any revealed vault secret when the panel loses focus or hides.
     pub fn dismiss_transient_popovers(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        let clear_batch = !self.window_pinned;
         let stopped_lan_drop = self.stop_lan_drop_server();
         let had = stopped_lan_drop
             || self.group_popover_open
             || self.confirm_clear_open
-            || self.batch_manage_mode
+            || (clear_batch && (self.batch_manage_mode || !self.multi_selection.is_empty()))
             || self.batch_group_modal_open
             || self.color_picker.is_some()
             || self.context_menu.is_some()
-            || !self.multi_selection.is_empty()
             || self.revealed_vault_secret.is_some();
         self.group_popover_open = false;
         self.confirm_clear_open = false;
         self.scoped_clear_ids = None;
-        self.batch_manage_mode = false;
+        if clear_batch {
+            self.batch_manage_mode = false;
+            self.multi_selection.clear();
+        }
         self.batch_group_modal_open = false;
         self.color_picker = None;
         self.context_menu = None;
         self.external_context_anchor_row = None;
-        self.multi_selection.clear();
         self.revealed_vault_secret = None;
         self.vault_ui.reveal_password = false;
         if had {
@@ -914,6 +949,19 @@ impl HistoryPanel {
     pub(crate) fn test_external_context_anchor_row(&self) -> Option<usize> {
         self.external_context_anchor_row
     }
+
+    #[cfg(test)]
+    pub(crate) fn test_first_clip_summary(&self) -> Option<cbx_model::ClipRowMeta> {
+        self.rows.iter().find_map(|r| match r {
+            RowEntry::Clip(s) => Some((**s).clone()),
+            RowEntry::Vault(_) => None,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_toast_message(&self) -> Option<String> {
+        self.toast_banner.as_ref().map(|b| b.message.clone())
+    }
 }
 
 impl Render for HistoryPanel {
@@ -963,8 +1011,12 @@ impl Render for HistoryPanel {
                 }
             };
             if let Some(text) = text_opt {
-                let bounded = clamp_textarea_preview_text(text);
-                sync_readonly_textarea(&self.preview_textarea, &bounded, window, cx);
+                let sig = (item.summary.id, text.as_ptr() as usize, text.len());
+                if self.last_synced_preview_sig != Some(sig) {
+                    self.last_synced_preview_sig = Some(sig);
+                    let bounded = clamp_textarea_preview_text(text);
+                    sync_readonly_textarea(&self.preview_textarea, &bounded, window, cx);
+                }
             }
         }
 

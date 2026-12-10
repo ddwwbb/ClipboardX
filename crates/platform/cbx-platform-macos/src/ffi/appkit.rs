@@ -2,17 +2,20 @@
 //! `NSScreen` coordinate mapping, and `NSPasteboard` / `NSBitmapImageRep` FFI helpers.
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use cbx_model::{
     CapturedNativeFormat, ClipboardPayload, ClipboardWriteBatch, CocoaMultiDisplaySpace,
     CocoaScreenMetrics, MAX_SINGLE_NATIVE_FORMAT_BYTES, MAX_TOTAL_NATIVE_BATCH_BYTES, OsKind,
-    PlatformError, ScreenPoint, ScreenRect, WindowRole, cocoa_rect_to_top_left,
-    global_window_chrome, global_window_roles, sanitize_backing_scale, select_work_area_for_point,
+    PlatformError, ScreenPoint, ScreenRect, SoundCue, WindowRole, cocoa_rect_to_top_left,
+    expand_visual_bounds_by_shadow_margin, global_window_chrome, global_window_roles,
+    inset_visual_rect_by_shadow_margin, sanitize_backing_scale, select_work_area_for_point,
     top_left_to_cocoa_origin,
 };
 use cbx_platform_shared::{
     NativeFormatBudgetCollector, is_forbidden_native_raw_format,
-    normalize_html_for_clipboard_write, read_png_ihdr_dimensions,
+    normalize_html_for_clipboard_write, read_png_ihdr_dimensions, sound_cue_wav_bytes,
+    try_acquire_global_audio_cue_slot,
 };
 
 use super::ax_cg::{CGDisplayBounds, CGMainDisplayID};
@@ -20,14 +23,79 @@ use super::objc::{
     AutoreleasePool, CgPoint, CgRect, CgSize, cls, msg_bool0, msg_bool1_isize, msg_bool1_ptr,
     msg_bool2_ptr_ptr, msg_f64_0, msg_init_rgba_bitmap_rep, msg_init_with_size, msg_isize0,
     msg_point0, msg_ptr0, msg_ptr1_ptr, msg_ptr1_usize, msg_ptr2_usize_ptr, msg_rect0, msg_usize0,
-    msg_void_set_frame, msg_void1_ptr, msg_void1_usize, nsdata_to_vec, nsstring_to_rust_lossless,
-    rust_to_nsstring, sel, slice_to_nsdata,
+    msg_void_set_frame, msg_void0, msg_void1_bool, msg_void1_ptr, msg_void1_size, msg_void1_usize,
+    nsdata_to_vec, nsstring_to_rust_lossless, rust_to_nsstring, sel, slice_to_nsdata,
 };
 
 pub(crate) const NS_NORMAL_WINDOW_LEVEL: isize = 0;
 pub(crate) const NS_FLOATING_WINDOW_LEVEL: isize = 3;
 pub(crate) const NS_APPLICATION_ACTIVATION_POLICY_REGULAR: isize = 0;
+pub(crate) const NS_APPLICATION_ACTIVATE_ALL_WINDOWS: usize = 1 << 0;
 pub(crate) const NS_APPLICATION_ACTIVATE_IGNORING_OTHER_APPS: usize = 1 << 1;
+
+static OWN_PANEL_HOLDS_KEY: AtomicBool = AtomicBool::new(false);
+
+/// Records whether any ClipboardX `NSPanel` / `NSWindow` currently holds AppKit `keyWindow` focus.
+///
+/// On macOS, a `NonactivatingPanel` (`WindowKind::PopUp`) can hold `[NSApp keyWindow]` keyboard
+/// routing while `[NSWorkspace frontmostApplication]` still reports the underlying external editor
+/// PID; tracking key-window ownership explicitly ensures synthetic `Cmd+V` paste never fires into
+/// ClipboardX's own shrinking capsule panel.
+pub(crate) fn set_own_panel_holds_key(holds_key: bool) {
+    OWN_PANEL_HOLDS_KEY.store(holds_key, Ordering::Release);
+}
+
+pub(crate) fn own_panel_holds_key() -> bool {
+    let _pool = AutoreleasePool::new();
+    // SAFETY: Only query AppKit windows on the main thread. The paste worker reads the cache.
+    let observed = unsafe {
+        if msg_bool0(cls(c"NSThread"), sel(c"isMainThread")) {
+            let app = shared_application();
+            let key = msg_ptr0(app, sel(c"keyWindow"));
+            let holds = if key.is_null() {
+                false
+            } else {
+                let is_key = msg_bool0(key, sel(c"isKeyWindow"));
+                let is_vis = msg_bool0(key, sel(c"isVisible"));
+                let style = msg_usize0(key, sel(c"styleMask"));
+                is_own_visible_panel_key(is_key, is_vis, style)
+            };
+            Some(holds)
+        } else {
+            None
+        }
+    };
+    resolve_panel_key_focus(&OWN_PANEL_HOLDS_KEY, observed)
+}
+
+const fn is_own_visible_panel_key(is_key: bool, is_visible: bool, style: usize) -> bool {
+    is_key && is_visible && is_main_panel_style(style)
+}
+
+/// Raises `win` to the front of its assigned window level and grants AppKit `keyWindow` focus
+/// without requiring process activation, preventing `makeKeyAndOrderFront:` from ordering a
+/// nonactivating panel behind an overlapping frontmost external window.
+pub(crate) unsafe fn order_panel_front_and_make_key(win: *mut c_void) {
+    if win.is_null() {
+        return;
+    }
+    // SAFETY: Caller verified `win` is a live ClipboardX `NSPanel` / `NSWindow`.
+    unsafe {
+        set_window_becomes_key_only_if_needed(win, false);
+        msg_void0(win, sel(c"orderFrontRegardless"));
+        msg_void0(win, sel(c"makeKeyWindow"));
+    }
+    set_own_panel_holds_key(true);
+}
+
+fn resolve_panel_key_focus(cache: &AtomicBool, observed: Option<bool>) -> bool {
+    if let Some(holds_key) = observed {
+        cache.store(holds_key, Ordering::Release);
+        holds_key
+    } else {
+        cache.load(Ordering::Acquire)
+    }
+}
 
 const NS_APPLICATION_ACTIVATION_POLICY_ACCESSORY: isize = 1;
 const NS_WINDOW_SHARING_NONE: usize = 0;
@@ -132,6 +200,23 @@ unsafe fn register_role_window(role: WindowRole, win: *mut c_void) {
     }
 }
 
+// GPUI creates the ClipboardX main window as a nonactivating NSPanel.
+const NS_WINDOW_STYLE_MASK_NONACTIVATING_PANEL: usize = 1 << 7;
+
+const fn is_main_panel_style(style: usize) -> bool {
+    style & NS_WINDOW_STYLE_MASK_NONACTIVATING_PANEL != 0
+}
+
+/// Tests unregistered AppKit windows before treating them as a ClipboardX window role.
+unsafe fn is_role_window_candidate(win: *mut c_void, role: WindowRole) -> bool {
+    if win.is_null() || global_window_roles().is_reserved_for_other_role(win as usize, role) {
+        return false;
+    }
+    // SAFETY: The caller obtained this live NSWindow from NSApplication. The style mask
+    // distinguishes the main panel from native status-item and utility windows.
+    role != WindowRole::Main || unsafe { is_main_panel_style(msg_usize0(win, sel(c"styleMask"))) }
+}
+
 pub(crate) unsafe fn resolve_role_window(role: WindowRole) -> Option<*mut c_void> {
     let roles = global_window_roles();
     let cached = roles.get(role) as *mut c_void;
@@ -146,7 +231,7 @@ pub(crate) unsafe fn resolve_role_window(role: WindowRole) -> Option<*mut c_void
     unsafe {
         let app = shared_application();
         let key = msg_ptr0(app, sel(c"keyWindow"));
-        if !key.is_null() && !roles.is_reserved_for_other_role(key as usize, role) {
+        if is_role_window_candidate(key, role) {
             register_role_window(role, key);
             return Some(key);
         }
@@ -156,10 +241,7 @@ pub(crate) unsafe fn resolve_role_window(role: WindowRole) -> Option<*mut c_void
         let is_visible = sel(c"isVisible");
         for i in 0..count {
             let win = msg_ptr1_usize(windows, obj_at, i);
-            if !win.is_null()
-                && !roles.is_reserved_for_other_role(win as usize, role)
-                && msg_bool0(win, is_visible)
-            {
+            if is_role_window_candidate(win, role) && msg_bool0(win, is_visible) {
                 register_role_window(role, win);
                 return Some(win);
             }
@@ -170,12 +252,11 @@ pub(crate) unsafe fn resolve_role_window(role: WindowRole) -> Option<*mut c_void
 
 pub(crate) fn capture_active_window_for_role(role: WindowRole) {
     let _pool = AutoreleasePool::new();
-    let roles = global_window_roles();
     // SAFETY: Captures the currently key or most recently added visible unreserved `NSWindow`.
     unsafe {
         let app = shared_application();
         let key = msg_ptr0(app, sel(c"keyWindow"));
-        if !key.is_null() && !roles.is_reserved_for_other_role(key as usize, role) {
+        if is_role_window_candidate(key, role) {
             register_role_window(role, key);
             return;
         }
@@ -185,10 +266,7 @@ pub(crate) fn capture_active_window_for_role(role: WindowRole) {
         let is_visible = sel(c"isVisible");
         for i in (0..count).rev() {
             let win = msg_ptr1_usize(windows, obj_at, i);
-            if !win.is_null()
-                && !roles.is_reserved_for_other_role(win as usize, role)
-                && msg_bool0(win, is_visible)
-            {
+            if is_role_window_candidate(win, role) && msg_bool0(win, is_visible) {
                 register_role_window(role, win);
                 return;
             }
@@ -308,17 +386,165 @@ fn phys_rect_to_cocoa(phys_x: i32, phys_y: i32, phys_w: i32, phys_h: i32) -> CgR
     }
 }
 
-pub(crate) unsafe fn window_visual_rect_phys(win: *mut c_void) -> ScreenRect {
+/// Configures `NSPanel.becomesKeyOnlyIfNeeded` when supported so passive capsule and overlay clicks
+/// never steal `[NSApp keyWindow]` from the underlying target editor.
+pub(crate) unsafe fn set_window_becomes_key_only_if_needed(win: *mut c_void, enabled: bool) {
+    if win.is_null() {
+        return;
+    }
+    // SAFETY: Guards `setBecomesKeyOnlyIfNeeded:` behind `respondsToSelector:` so regular
+    // non-`NSPanel` windows ignore the call safely.
+    unsafe {
+        let s = sel(c"setBecomesKeyOnlyIfNeeded:");
+        if msg_bool1_ptr(win, sel(c"respondsToSelector:"), s) {
+            msg_void1_bool(win, s, enabled);
+        }
+    }
+}
+
+/// Synchronously relinquishes AppKit `keyWindow` status across all ClipboardX panels and
+/// deactivates `NSApp` so synthetic `Cmd+V` keystrokes land cleanly in the external paste target.
+pub(crate) unsafe fn relinquish_all_own_key_windows() {
+    // SAFETY: Executes on an AppKit-capable thread inside an active autorelease pool; restores
+    // `becomesKeyOnlyIfNeeded = true` on the main panel, resigns any active `keyWindow`, and
+    // clears `OWN_PANEL_HOLDS_KEY`.
+    unsafe {
+        if let Some(main_win) = resolve_role_window(WindowRole::Main) {
+            set_window_becomes_key_only_if_needed(main_win, true);
+            if msg_bool0(main_win, sel(c"isKeyWindow")) {
+                msg_void0(main_win, sel(c"resignKeyWindow"));
+            }
+        }
+        let app = shared_application();
+        if !app.is_null() {
+            let key = msg_ptr0(app, sel(c"keyWindow"));
+            if !key.is_null() {
+                msg_void0(key, sel(c"resignKeyWindow"));
+            }
+            if msg_bool0(app, sel(c"isActive")) {
+                msg_void0(app, sel(c"deactivate"));
+            }
+        }
+    }
+    set_own_panel_holds_key(false);
+}
+
+/// Configures an AppKit `NSWindow` for GPUI-rendered custom drop shadows by enforcing zero-alpha
+/// `[NSColor clearColor]` background (overriding GPUI's `0.0001` alpha workaround so transparent
+/// outer shadow margins pass through mouse clicks naturally) and disabling WindowServer's native
+/// rectangular/theme-frame drop shadow (`setHasShadow: false`).
+pub(crate) unsafe fn apply_transparent_custom_shadow_chrome(win: *mut c_void) {
+    if win.is_null() {
+        return;
+    }
+    // SAFETY: Caller verified `win` is a live `NSWindow*` inside an active autorelease pool.
+    unsafe {
+        msg_void1_bool(win, sel(c"setOpaque:"), false);
+        let clear = msg_ptr0(cls(c"NSColor"), sel(c"clearColor"));
+        if !clear.is_null() {
+            msg_void1_ptr(win, sel(c"setBackgroundColor:"), clear);
+        }
+        msg_void1_bool(win, sel(c"setHasShadow:"), false);
+    }
+}
+
+/// Applies `[win setContentMinSize:]` in AppKit logical points to enforce stage-aware minimum
+/// resize tracking dimensions including both sides of the custom shadow margin.
+pub(crate) unsafe fn apply_window_min_content_size_pts(
+    win: *mut c_void,
+    min_logical_w: f64,
+    min_logical_h: f64,
+    shadow_margin_pt: f64,
+) {
+    if win.is_null() {
+        return;
+    }
+    let pad = shadow_margin_pt.max(0.0) * 2.0;
+    let size = CgSize {
+        width: (min_logical_w.max(24.0) + pad).max(24.0),
+        height: (min_logical_h.max(24.0) + pad).max(24.0),
+    };
+    // SAFETY: Caller verified `win` is a live `NSWindow*`; `setContentMinSize:` accepts `NSSize`.
+    unsafe {
+        msg_void1_size(win, sel(c"setContentMinSize:"), size);
+    }
+}
+
+pub(crate) unsafe fn nswindow_dpi(win: *mut c_void) -> u32 {
+    if win.is_null() {
+        return 96;
+    }
+    // SAFETY: Caller verified `win` is a live `NSWindow*`.
+    let scale = sanitize_backing_scale(unsafe { msg_f64_0(win, sel(c"backingScaleFactor")) });
+    (scale * 96.0).round().clamp(48.0, 768.0) as u32
+}
+
+fn dpi_at_phys_point(space: &CocoaMultiDisplaySpace, phys_x: i32, phys_y: i32) -> u32 {
+    let scale = space.scale_for_point_phys(phys_x, phys_y);
+    (scale * 96.0).round().clamp(48.0, 768.0) as u32
+}
+
+pub(crate) fn inset_rect_by_margin(rect: ScreenRect, margin: i32) -> ScreenRect {
+    inset_visual_rect_by_shadow_margin(rect, margin)
+}
+
+pub(crate) fn expand_bounds_by_margin(
+    vis_x: i32,
+    vis_y: i32,
+    vis_w: i32,
+    vis_h: i32,
+    margin: i32,
+) -> (i32, i32, i32, i32) {
+    expand_visual_bounds_by_shadow_margin(vis_x, vis_y, vis_w, vis_h, margin)
+}
+
+pub(crate) unsafe fn window_frame_rect_phys(win: *mut c_void) -> ScreenRect {
     // SAFETY: Caller verified `win` is a live `NSWindow*`.
     let frame = unsafe { msg_rect0(win, sel(c"frame")) };
     cocoa_frame_to_phys_rect(frame)
 }
 
-pub(crate) unsafe fn set_window_bounds_phys(win: *mut c_void, x: i32, y: i32, w: i32, h: i32) {
+pub(crate) unsafe fn set_window_frame_phys(win: *mut c_void, x: i32, y: i32, w: i32, h: i32) {
     let rect = phys_rect_to_cocoa(x, y, w, h);
     // SAFETY: Caller verified `win` is a live `NSWindow*`.
     unsafe {
         msg_void_set_frame(win, rect, true, false);
+    }
+}
+
+pub(crate) unsafe fn main_window_visual_rect_phys(win: *mut c_void) -> ScreenRect {
+    // SAFETY: Caller verified `win` is a live `NSWindow*`.
+    let outer = unsafe { window_frame_rect_phys(win) };
+    let (_, space) = snapshot_display_space();
+    let cx = outer.0.saturating_add((outer.2 - outer.0) / 2);
+    let cy = outer.1.saturating_add((outer.3 - outer.1) / 2);
+    let dpi = dpi_at_phys_point(&space, cx, cy);
+    let margin = global_window_chrome().main_shadow_margin_phys(dpi);
+    inset_rect_by_margin(outer, margin)
+}
+
+pub(crate) fn main_window_corner_radius_phys_at(phys_x: i32, phys_y: i32) -> i32 {
+    let (_, space) = snapshot_display_space();
+    let dpi = dpi_at_phys_point(&space, phys_x, phys_y);
+    global_window_chrome().main_corner_radius_phys(dpi)
+}
+
+pub(crate) unsafe fn set_main_window_visual_bounds_phys(
+    win: *mut c_void,
+    vis_x: i32,
+    vis_y: i32,
+    vis_w: i32,
+    vis_h: i32,
+) {
+    let (_, space) = snapshot_display_space();
+    let cx = vis_x.saturating_add(vis_w.max(24) / 2);
+    let cy = vis_y.saturating_add(vis_h.max(24) / 2);
+    let dpi = dpi_at_phys_point(&space, cx, cy);
+    let margin = global_window_chrome().main_shadow_margin_phys(dpi);
+    let (ox, oy, ow, oh) = expand_bounds_by_margin(vis_x, vis_y, vis_w, vis_h, margin);
+    // SAFETY: Caller verified `win` is a live `NSWindow*`.
+    unsafe {
+        set_window_frame_phys(win, ox, oy, ow, oh);
     }
 }
 
@@ -364,16 +590,13 @@ unsafe fn resolve_live_main_nswindow_readonly() -> Option<*mut c_void> {
             }
         }
         let key = msg_ptr0(app, sel(c"keyWindow"));
-        if !key.is_null() && !roles.is_reserved_for_other_role(key as usize, WindowRole::Main) {
+        if is_role_window_candidate(key, WindowRole::Main) {
             return Some(key);
         }
         let is_vis = sel(c"isVisible");
         for i in 0..count {
             let win = msg_ptr1_usize(windows, obj_at, i);
-            if !win.is_null()
-                && !roles.is_reserved_for_other_role(win as usize, WindowRole::Main)
-                && msg_bool0(win, is_vis)
-            {
+            if is_role_window_candidate(win, WindowRole::Main) && msg_bool0(win, is_vis) {
                 return Some(win);
             }
         }
@@ -862,4 +1085,109 @@ pub(crate) fn write_pasteboard_batch(batch: &ClipboardWriteBatch) -> Result<(), 
         &batch.native_formats,
         &batch.staged_file_paths,
     )
+}
+
+/// Plays a cached in-memory RIFF/WAVE cue asynchronously via AppKit `NSSound` without spawning
+/// external subprocesses or holding open a persistent CoreAudio device stream.
+pub(crate) fn play_sound_cue_appkit(cue: SoundCue) {
+    static COPY_NS_SOUND: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    static PASTE_NS_SOUND: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+
+    if !try_acquire_global_audio_cue_slot() {
+        return;
+    }
+
+    let _pool = AutoreleasePool::new();
+    let slot = match cue {
+        SoundCue::CopyCaptured => &COPY_NS_SOUND,
+        SoundCue::PasteDispatched => &PASTE_NS_SOUND,
+    };
+    let sound_addr = *slot.get_or_init(|| {
+        let wav = sound_cue_wav_bytes(cue);
+        // SAFETY: Allocates and retains a process-lifetime `NSSound*` initialized from valid
+        // in-memory RIFF/WAVE bytes wrapped in a temporary `NSData*`.
+        unsafe {
+            let Some(data) = slice_to_nsdata(wav) else {
+                return 0;
+            };
+            let raw = msg_ptr0(cls(c"NSSound"), sel(c"alloc"));
+            if raw.is_null() {
+                return 0;
+            }
+            let initialized = msg_ptr1_ptr(raw, sel(c"initWithData:"), data.cast_const());
+            initialized as usize
+        }
+    });
+    if sound_addr == 0 {
+        return;
+    }
+    let sound = sound_addr as *mut c_void;
+    // SAFETY: `sound` is a retained `NSSound*` initialized once for the lifetime of the process;
+    // stopping any overlapping playback before `[sound play]` restarts the short cue cleanly.
+    unsafe {
+        if msg_bool0(sound, sel(c"isPlaying")) {
+            msg_void0(sound, sel(c"stop"));
+        }
+        let _ = msg_bool0(sound, sel(c"play"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+
+    use super::{
+        AtomicBool, NS_WINDOW_STYLE_MASK_NONACTIVATING_PANEL, is_main_panel_style,
+        is_own_visible_panel_key, resolve_panel_key_focus,
+    };
+
+    #[test]
+    fn ordinary_status_window_cannot_be_captured_as_the_main_panel() {
+        let borderless_style = 0;
+        assert!(!is_main_panel_style(borderless_style));
+        assert!(is_main_panel_style(
+            NS_WINDOW_STYLE_MASK_NONACTIVATING_PANEL
+        ));
+    }
+
+    #[test]
+    fn native_key_focus_overrides_stale_cache_after_external_focus_change() {
+        let cached = AtomicBool::new(true);
+
+        // A nonactivating panel can receive keystrokes while an external editor is foreground.
+        assert!(resolve_panel_key_focus(&cached, Some(true)));
+        assert!(resolve_panel_key_focus(&cached, None));
+
+        // After AppKit reports key loss, the old true value must not keep the panel open.
+        assert!(!resolve_panel_key_focus(&cached, Some(false)));
+        assert!(!resolve_panel_key_focus(&cached, None));
+    }
+
+    #[test]
+    fn counterexample_hidden_or_status_bar_window_never_counts_as_holding_panel_key() {
+        assert!(!is_own_visible_panel_key(
+            true,
+            false,
+            NS_WINDOW_STYLE_MASK_NONACTIVATING_PANEL
+        ));
+        assert!(!is_own_visible_panel_key(true, true, 0));
+        assert!(is_own_visible_panel_key(
+            true,
+            true,
+            NS_WINDOW_STYLE_MASK_NONACTIVATING_PANEL
+        ));
+    }
+
+    #[test]
+    fn property_panel_key_focus_cache_synchronizes_all_observations() {
+        for initial in [false, true] {
+            for observed in [None, Some(false), Some(true)] {
+                let cache = AtomicBool::new(initial);
+                let out = resolve_panel_key_focus(&cache, observed);
+                let expected = observed.unwrap_or(initial);
+                assert_eq!(out, expected);
+                assert_eq!(cache.load(Ordering::Acquire), expected);
+            }
+        }
+    }
 }
