@@ -396,7 +396,7 @@ pub fn compute_popup_visual_origin(input: PopupPositionInput<'_>) -> Option<(i32
 
     let follow_cursor_or_center = || {
         if let Some((cx, cy)) = cursor_pos {
-            let offset = (margin.max(8) + 6).min(24);
+            let offset = (margin / 2).clamp(3, 12);
             let x = cx.saturating_add(offset).clamp(min_x, max_x);
             let y = cy.saturating_add(offset).clamp(min_y, max_y);
             (x, y)
@@ -703,6 +703,39 @@ pub fn compute_logical_hover_popup_rect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn follow_cursor_keeps_panel_close_to_pointer_and_inside_work_area() {
+        let work = (0, 0, 1920, 1040);
+        let input = PopupPositionInput {
+            mode: WindowPopupPosition::FollowCursor,
+            phys_w: 680,
+            phys_h: 420,
+            margin: 12,
+            cursor_pos: Some((400, 300)),
+            cursor_work_area: Some(work),
+            caret_rect: None,
+            caret_work_area: None,
+            remembered_origin: None,
+            fallback_work_area: None,
+            all_work_areas: &[work],
+        };
+        assert_eq!(compute_popup_visual_origin(input), Some((406, 306)));
+        assert_eq!(
+            compute_popup_visual_origin(PopupPositionInput {
+                mode: WindowPopupPosition::FollowCaret,
+                ..input
+            }),
+            compute_popup_visual_origin(input)
+        );
+        assert_eq!(
+            compute_popup_visual_origin(PopupPositionInput {
+                cursor_pos: Some((1910, 1030)),
+                ..input
+            }),
+            Some((1228, 608))
+        );
+    }
 
     #[test]
     fn external_monitor_unplug_reclamps_remembered_origin_onto_active_work_area() {

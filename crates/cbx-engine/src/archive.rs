@@ -1095,7 +1095,7 @@ mod tests {
         let src_history = open_test_history(&dir.join("src"))?;
         let dst_history = open_test_history(&dir.join("dst"))?;
 
-        // 1. Archive exported on macOS (`Cmd+Shift+V`) imported onto Windows preserves Windows hotkeys.
+        // 1. Archive exported on macOS (`Control+\``) imported onto Windows preserves Windows hotkeys.
         let mut mac_cfg = AppConfig::default_for_os(OsKind::MacOs);
         mac_cfg.locale = cbx_model::Locale::EnUs;
         mac_cfg.ui_scale_percent = 120;
@@ -1128,7 +1128,7 @@ mod tests {
         );
         assert_eq!(merged_on_win.locale, cbx_model::Locale::EnUs);
         assert_eq!(merged_on_win.ui_scale_percent, 120);
-        assert_eq!(merged_on_win.toggle_hotkey, "Alt+V");
+        assert_eq!(merged_on_win.toggle_hotkey, "Ctrl+`");
         assert_eq!(merged_on_win.compact_hotkey, "Ctrl+\\");
         assert_eq!(merged_on_win.pause_hotkey, "Ctrl+Alt+P");
         assert_eq!(merged_on_win.remembered_window_origin, Some((300, 180)));
@@ -1145,23 +1145,26 @@ mod tests {
             mac_stats.source_os,
             OsKind::MacOs,
         );
-        assert_eq!(merged_same_mac.toggle_hotkey, "Cmd+Shift+V");
+        assert_eq!(merged_same_mac.toggle_hotkey, "Control+`");
         assert_eq!(merged_same_mac.compact_hotkey, "Cmd+\\");
         assert_eq!(merged_same_mac.pause_hotkey, "Cmd+Opt+P");
 
         // 3. Legacy archive without `source_os` carrying Windows `Alt+V` or `Win+V` imported onto macOS
-        //    preserves local macOS `Cmd+Shift+V`; legacy `Cmd+Shift+V` imported onto Linux preserves `Alt+V`.
+        //    preserves local macOS `Control+\``; legacy `Cmd+Shift+V` imported onto Linux preserves `Ctrl+\``.
         let mut legacy_win_cfg = AppConfig::default_for_os(OsKind::Windows);
+        legacy_win_cfg.toggle_hotkey = "Alt+V".to_owned();
         legacy_win_cfg.pause_hotkey = "Win+Alt+P".to_owned();
         let merged_legacy_on_mac =
             merge_imported_config_for_os(&mac_local, legacy_win_cfg, None, OsKind::MacOs);
-        assert_eq!(merged_legacy_on_mac.toggle_hotkey, "Cmd+Shift+V");
+        assert_eq!(merged_legacy_on_mac.toggle_hotkey, "Control+`");
         assert_eq!(merged_legacy_on_mac.pause_hotkey, "Ctrl+Alt+P");
 
+        let mut legacy_mac_cfg = mac_cfg;
+        legacy_mac_cfg.toggle_hotkey = "Cmd+Shift+V".to_owned();
         let linux_local = AppConfig::default_for_os(OsKind::Linux);
         let merged_legacy_mac_on_linux =
-            merge_imported_config_for_os(&linux_local, mac_cfg, None, OsKind::Linux);
-        assert_eq!(merged_legacy_mac_on_linux.toggle_hotkey, "Alt+V");
+            merge_imported_config_for_os(&linux_local, legacy_mac_cfg, None, OsKind::Linux);
+        assert_eq!(merged_legacy_mac_on_linux.toggle_hotkey, "Ctrl+`");
         assert_eq!(merged_legacy_mac_on_linux.compact_hotkey, "Ctrl+\\");
         assert_eq!(merged_legacy_mac_on_linux.pause_hotkey, "Ctrl+Alt+P");
 

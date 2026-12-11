@@ -54,13 +54,13 @@ const fn default_batch_undo_budget() -> UndoCaptureBudget {
 impl HistoryPanel {
     /// Returns `true` when dual-pane history batch management mode is active.
     ///
-    /// Single-column slim mode and the isolated `Accounts` vault tab never activate batch mode.
+    /// Single-column slim mode never activates batch mode.
     pub(super) fn is_dual_batch_mode(&self) -> bool {
-        !self.is_slim && self.active_tab != FilterTab::Accounts && self.batch_manage_mode
+        !self.is_slim && self.batch_manage_mode
     }
 
     pub(super) fn enter_batch_manage_mode(&mut self, cx: &mut Context<'_, Self>) {
-        if self.is_slim || self.active_tab == FilterTab::Accounts {
+        if self.is_slim {
             return;
         }
         self.context_menu = None;
@@ -345,23 +345,8 @@ impl HistoryPanel {
         let Some(idx) = self.active_index else {
             return;
         };
-        match self.rows.get(idx).cloned() {
-            Some(RowEntry::Clip(summary)) => {
-                self.delete_clip_with_undo(summary.id, cx);
-            }
-            Some(RowEntry::Vault(entry))
-                if self.runtime.engine.delete_vault_entry(entry.id).is_ok() =>
-            {
-                if self
-                    .revealed_vault_secret
-                    .as_ref()
-                    .is_some_and(|(vid, _)| *vid == entry.id)
-                {
-                    self.revealed_vault_secret = None;
-                }
-                self.refresh_items(cx);
-            }
-            _ => {}
+        if let Some(RowEntry::Clip(summary)) = self.rows.get(idx) {
+            self.delete_clip_with_undo(summary.id, cx);
         }
     }
 
@@ -372,7 +357,7 @@ impl HistoryPanel {
     }
 
     fn collect_current_filter_unprotected_ids(&self) -> Vec<ClipItemId> {
-        if self.active_tab == FilterTab::Accounts || self.active_tab == FilterTab::Favorites {
+        if self.active_tab == FilterTab::Favorites {
             return Vec::new();
         }
         let filter = ViewFilterState {
@@ -404,7 +389,7 @@ impl HistoryPanel {
     /// Opens the unpinned-clear confirmation modal, adapting automatically between global clear
     /// (`All` tab with no group/search filter) and scoped filter clear.
     pub(super) fn open_clear_unpinned_prompt(&mut self, cx: &mut Context<'_, Self>) {
-        if self.is_slim || self.active_tab == FilterTab::Accounts {
+        if self.is_slim {
             return;
         }
         self.batch_group_modal_open = false;
@@ -666,12 +651,11 @@ impl HistoryPanel {
     pub(super) fn render_batch_manage_header_strip(
         &self,
         slim_visual: bool,
-        is_accounts: bool,
         ui_scale: f32,
         palette: &ThemePalette,
         cx: &mut Context<'_, Self>,
     ) -> Option<AnyElement> {
-        if slim_visual || is_accounts || !self.is_dual_batch_mode() {
+        if slim_visual || !self.is_dual_batch_mode() {
             return None;
         }
         let count = self.multi_selection.len();

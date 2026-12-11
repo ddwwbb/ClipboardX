@@ -53,7 +53,7 @@ pub(super) fn localized_source_badge(
 
 fn localized_source_subtitle(source: DataDirSource) -> String {
     match source {
-        DataDirSource::OsDefault => "history.db · vault.db · blobs · logs".to_owned(),
+        DataDirSource::OsDefault => "history.db · blobs · logs".to_owned(),
         DataDirSource::CustomPointer => {
             crate::t!("settings.storage.data_dir_sub_custom").into_owned()
         }

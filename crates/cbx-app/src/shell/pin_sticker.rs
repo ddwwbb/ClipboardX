@@ -1,5 +1,5 @@
 //! Always-on-top frameless desktop pin-sticker ("Pin to Screen") state, sizing geometry,
-//! zoom/opacity stepping, derived soft-tint hex calculation, and GPU texture lifecycle cleanup.
+//! zoom/opacity stepping, and GPU texture lifecycle cleanup.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -70,11 +70,6 @@ pub const PIN_NOTE_CHROME_H: f32 = PIN_NOTE_CARD_PAD_TOP
     + PIN_NOTE_GAP * 2.0
     + PIN_NOTE_WELL_PAD_TOP
     + PIN_NOTE_WELL_PAD_BOTTOM;
-
-pub const PIN_COLOR_BASE_W: f32 = 248.0;
-pub const PIN_COLOR_BASE_H: f32 = 196.0;
-pub const PIN_COLOR_MIN_W: f32 = 220.0;
-pub const PIN_COLOR_MIN_H: f32 = 172.0;
 
 /// Declarative window style contract for pinned desktop stickers.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -175,9 +170,6 @@ pub fn compute_pin_base_size(
 ) -> (f32, f32) {
     match item.summary.kind {
         ClipKind::Image => compute_pin_image_base_size(image_dims.0, image_dims.1),
-        ClipKind::Text | ClipKind::RichText if item.summary.subtype == SmartSubtype::Color => {
-            (PIN_COLOR_BASE_W, PIN_COLOR_BASE_H)
-        }
         ClipKind::Files => {
             let rows = prepared.file_entries.len().clamp(1, 6) as f32;
             let file_h = (PIN_NOTE_CHROME_H + rows * 26.0 + PIN_NOTE_BOTTOM_BREATHING)
@@ -214,103 +206,14 @@ pub fn compute_pin_base_size(
 }
 
 /// Computes scaled visual `(width, height)` enforcing toolbar-safe minimum dimensions per sticker type.
-pub fn compute_visual_size(
-    kind: ClipKind,
-    subtype: SmartSubtype,
-    base_w: f32,
-    base_h: f32,
-    scale: f32,
-) -> (f32, f32) {
+pub fn compute_visual_size(kind: ClipKind, base_w: f32, base_h: f32, scale: f32) -> (f32, f32) {
     let clamped_scale = scale.clamp(PIN_SCALE_MIN, PIN_SCALE_MAX);
     let raw_w = (base_w * clamped_scale).round();
     let raw_h = (base_h * clamped_scale).round();
     match kind {
         ClipKind::Image => (raw_w.max(168.0), raw_h.max(132.0)),
-        ClipKind::Text | ClipKind::RichText if subtype == SmartSubtype::Color => {
-            (raw_w.max(PIN_COLOR_MIN_W), raw_h.max(PIN_COLOR_MIN_H))
-        }
         _ => (raw_w.max(PIN_NOTE_MIN_W), raw_h.max(PIN_NOTE_MIN_H)),
     }
-}
-
-/// Computes a derived soft-tint `#RRGGBB` hex string and `(bg_hsla, fg_hsla)` pair by blending
-/// `raw_hex` toward white (`90%` in light themes) or deep slate (`82%` in dark themes).
-pub fn derive_soft_tint_swatch(
-    raw_hex: &str,
-    is_dark: bool,
-    fallback_fg: Hsla,
-) -> (String, Hsla, Hsla) {
-    let parsed = raw_hex
-        .trim()
-        .strip_prefix('#')
-        .filter(|s| s.len() >= 6)
-        .and_then(|s| u32::from_str_radix(&s[..6], 16).ok());
-    let Some(rgb) = parsed else {
-        let hex_out = if is_dark {
-            "#1E293B".to_owned()
-        } else {
-            "#E7F0FF".to_owned()
-        };
-        let bg = rgba_u32(if is_dark { 0x1E293B } else { 0xE7F0FF }, 1.0);
-        return (hex_out, bg, fallback_fg);
-    };
-
-    let r = ((rgb >> 16) & 0xFF) as f32;
-    let g = ((rgb >> 8) & 0xFF) as f32;
-    let b = (rgb & 0xFF) as f32;
-
-    let (tr, tg, tb) = if is_dark {
-        let base_r = 20.0;
-        let base_g = 23.0;
-        let base_b = 29.0;
-        (
-            (r * 0.22 + base_r * 0.78).round().clamp(0.0, 255.0) as u8,
-            (g * 0.22 + base_g * 0.78).round().clamp(0.0, 255.0) as u8,
-            (b * 0.22 + base_b * 0.78).round().clamp(0.0, 255.0) as u8,
-        )
-    } else {
-        (
-            (r * 0.11 + 255.0 * 0.89).round().clamp(0.0, 255.0) as u8,
-            (g * 0.11 + 255.0 * 0.89).round().clamp(0.0, 255.0) as u8,
-            (b * 0.11 + 255.0 * 0.89).round().clamp(0.0, 255.0) as u8,
-        )
-    };
-    let soft_hex = format!("#{tr:02X}{tg:02X}{tb:02X}");
-    let soft_bg: Hsla = Rgba {
-        r: f32::from(tr) / 255.0,
-        g: f32::from(tg) / 255.0,
-        b: f32::from(tb) / 255.0,
-        a: 1.0,
-    }
-    .into();
-    let fg: Hsla = if is_dark {
-        Rgba {
-            r: (r * 0.65 + 255.0 * 0.35).clamp(0.0, 255.0) / 255.0,
-            g: (g * 0.65 + 255.0 * 0.35).clamp(0.0, 255.0) / 255.0,
-            b: (b * 0.65 + 255.0 * 0.35).clamp(0.0, 255.0) / 255.0,
-            a: 1.0,
-        }
-        .into()
-    } else {
-        Rgba {
-            r: (r * 0.88).clamp(0.0, 255.0) / 255.0,
-            g: (g * 0.88).clamp(0.0, 255.0) / 255.0,
-            b: (b * 0.88).clamp(0.0, 255.0) / 255.0,
-            a: 1.0,
-        }
-        .into()
-    };
-    (soft_hex, soft_bg, fg)
-}
-
-fn rgba_u32(hex: u32, alpha: f32) -> Hsla {
-    Rgba {
-        r: ((hex >> 16) & 0xFF) as f32 / 255.0,
-        g: ((hex >> 8) & 0xFF) as f32 / 255.0,
-        b: (hex & 0xFF) as f32 / 255.0,
-        a: alpha,
-    }
-    .into()
 }
 
 /// Steps the sticker zoom scale smoothly within `[PIN_SCALE_MIN, PIN_SCALE_MAX]`.
@@ -387,8 +290,7 @@ pub(super) type CloseStickerCallback = Rc<dyn Fn(u64, &mut App)>;
 /// Independent borderless always-on-top sticker window ("Pin to Screen").
 ///
 /// Supports image stickers with header badges and hover floating toolbars, syntax-highlighted
-/// code/text/file notes, and WCAG color swatch cards with derived soft-tint copy chips,
-/// bottom zoom stepper capsules, `Shift+wheel` zoom, `Ctrl/Cmd+wheel` opacity, and double-click close.
+/// code/text/file notes, zoom controls, `Shift+wheel` zoom, `Ctrl/Cmd+wheel` opacity, and double-click close.
 pub struct PinStickerView {
     pub(super) runtime: Rc<AppRuntime>,
     pub(super) payload: PinStickerPayload,
@@ -406,10 +308,7 @@ pub struct PinStickerView {
 
 fn initial_pin_note_text(payload: &PinStickerPayload) -> String {
     let summary = &payload.item.summary;
-    if summary.kind == ClipKind::Image
-        || summary.kind == ClipKind::Files
-        || summary.subtype == SmartSubtype::Color
-    {
+    if summary.kind == ClipKind::Image || summary.kind == ClipKind::Files {
         return String::new();
     }
     let is_code = matches!(summary.subtype, SmartSubtype::Code | SmartSubtype::Json);
@@ -471,16 +370,15 @@ impl PinStickerView {
     }
 
     /// Explicitly drops any GPU texture retained by this sticker window upon dismissal.
-    pub(super) fn release_gpu_resources(&mut self, window: Option<&mut Window>, cx: &mut App) {
+    pub(super) fn release_gpu_resources(&mut self, cx: &mut App) {
         if let Some(image) = self.payload.image.take() {
-            release_gpu_image(image, window, cx);
+            release_gpu_image(image, cx);
         }
     }
 
     pub(super) fn visual_size(&self) -> (f32, f32) {
         compute_visual_size(
             self.payload.item.summary.kind,
-            self.payload.item.summary.subtype,
             self.payload.base_w,
             self.payload.base_h,
             self.scale,
@@ -540,7 +438,7 @@ impl PinStickerView {
     pub(super) fn close_self(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let sid = self.payload.sticker_id;
         let on_close = Rc::clone(&self.on_close);
-        self.release_gpu_resources(Some(window), cx);
+        self.release_gpu_resources(cx);
         window.remove_window();
         cx.defer(move |cx| {
             on_close(sid, cx);
@@ -645,10 +543,9 @@ impl PinStickerView {
             return;
         }
 
-        // Plain wheel zooms image and color stickers directly; for text/code/file notes,
+        // Plain wheel zooms image stickers directly; for text/code/file notes,
         // Shift+wheel zooms so regular wheel scrolling moves smoothly through long note bodies.
-        let is_zoomable_directly = self.payload.item.summary.kind == ClipKind::Image
-            || self.payload.item.summary.subtype == SmartSubtype::Color;
+        let is_zoomable_directly = self.payload.item.summary.kind == ClipKind::Image;
         if is_zoomable_directly || ev.modifiers.shift {
             self.adjust_scale(step_dir, window, cx);
             cx.stop_propagation();
@@ -670,6 +567,16 @@ impl PinStickerView {
         }
         start_sticker_window_drag(window);
     }
+}
+
+fn rgba_u32(hex: u32, alpha: f32) -> Hsla {
+    Rgba {
+        r: ((hex >> 16) & 0xFF) as f32 / 255.0,
+        g: ((hex >> 8) & 0xFF) as f32 / 255.0,
+        b: (hex & 0xFF) as f32 / 255.0,
+        a: alpha,
+    }
+    .into()
 }
 
 /// Builds the clean, compact two-layer drop shadow surrounding pinned sticker cards without muddy outer halos.
@@ -821,7 +728,7 @@ mod tests {
     }
 
     #[test]
-    fn pin_scale_opacity_and_derived_soft_tint_work_cleanly() {
+    fn pin_scale_and_opacity_work_cleanly() {
         assert_eq!(step_pin_scale(1.0, 1.0), 1.1);
         assert_eq!(step_pin_scale(1.0, -1.0), 0.9);
         assert_eq!(step_pin_scale(PIN_SCALE_MAX, 5.0), PIN_SCALE_MAX);
@@ -830,10 +737,6 @@ mod tests {
         assert_eq!(step_pin_opacity(1.0, -1.0), 0.9);
         assert_eq!(cycle_pin_opacity(1.00), 0.80);
         assert_eq!(cycle_pin_opacity(0.40), 1.00);
-
-        let fallback = rgba_u32(0x2563EB, 1.0);
-        let (soft_hex, _, _) = derive_soft_tint_swatch("#2563EB", false, fallback);
-        assert!(soft_hex.starts_with('#') && soft_hex.len() == 7);
     }
 
     #[test]
@@ -861,7 +764,11 @@ mod tests {
         let prepared_color = PreparedPreview::from_item(&color_item);
         assert_eq!(
             compute_pin_base_size(&color_item, &prepared_color, (0, 0)),
-            (PIN_COLOR_BASE_W, PIN_COLOR_BASE_H)
+            compute_pin_base_size(
+                &make_text_item("#2563EB", SmartSubtype::Plain),
+                &prepared_color,
+                (0, 0)
+            )
         );
     }
 }

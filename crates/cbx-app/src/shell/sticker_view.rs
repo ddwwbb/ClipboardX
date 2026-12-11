@@ -1,40 +1,38 @@
 //! Rendering surfaces and interactive toolbars for pinned desktop stickers (`PinStickerView`),
-//! covering borderless image stickers, syntax-highlighted code/text/file notes, and WCAG color
-//! swatch cards with derived soft-tint copy chips and bottom zoom steppers.
+//! covering borderless image stickers and syntax-highlighted code, text, and file notes.
 
 use std::rc::Rc;
 use std::sync::Arc;
 
 use cbx_model::{ClipKind, SmartSubtype};
 use cbx_ui_primitives::{
-    SelectableTextSpec, ThemePalette, contrasting_fg_for_hex, mono_font_family, parse_hex_str_hsla,
-    render_selectable_text_box, selected_textarea_snippet, ui_font_family,
+    SelectableTextSpec, ThemePalette, mono_font_family, render_selectable_text_box,
+    selected_textarea_snippet, ui_font_family,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Focusable, FontWeight, Hsla, ImageSource, MouseButton,
-    ObjectFit, Render, SharedString, StyledText, Window, WindowControlArea, div, hsla, img, px,
+    ObjectFit, Render, SharedString, StyledText, Window, WindowControlArea, div, img, px,
 };
 
 use crate::focus_driver::focus_raw_handle;
-use crate::history::preview::{compute_color_formats, tokens_to_highlights};
+use crate::history::preview::tokens_to_highlights;
 use crate::i18n::current_locale;
 use crate::platform_bridge::{primary_modifier_is_command, ui_weight_bold};
 use crate::shell::pin_sticker::{
     PIN_CARD_RADIUS, PIN_NOTE_CARD_PAD_BOTTOM, PIN_NOTE_CARD_PAD_TOP, PIN_NOTE_CARD_PAD_X,
     PIN_NOTE_FOOTER_H, PIN_NOTE_GAP, PIN_NOTE_HEADER_H, PIN_NOTE_WELL_PAD_BOTTOM,
     PIN_NOTE_WELL_PAD_TOP, PIN_NOTE_WELL_PAD_X, PIN_SCALE_MAX, PIN_SCALE_MIN, PIN_SLOT_RADIUS,
-    PinStickerView, compute_note_typography, derive_soft_tint_swatch, pin_close_button,
-    pin_step_button, pin_sticker_shadows, pin_window_style_spec,
+    PinStickerView, compute_note_typography, pin_close_button, pin_step_button,
+    pin_sticker_shadows, pin_window_style_spec,
 };
 use crate::t;
 
 impl PinStickerView {
-    /// Builds the compact borderless zoom/opacity stepper bar shared by note and color stickers.
+    /// Builds the compact borderless zoom/opacity stepper bar for note stickers.
     fn render_footer_toolbar(
         &self,
         id_prefix: &'static str,
-        include_copy: bool,
         palette: &ThemePalette,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
@@ -92,7 +90,7 @@ impl PinStickerView {
             (palette.text_muted, palette.bg_surface)
         };
 
-        let mut right_group = div()
+        let right_group = div()
             .flex()
             .items_center()
             .gap(px(4.0))
@@ -112,17 +110,6 @@ impl PinStickerView {
                 palette,
                 cx.listener(|this, _, win, cx| this.reset_view(win, cx)),
             ));
-
-        if include_copy {
-            right_group = right_group.child(pin_inline_pill(
-                SharedString::from(format!("{id_prefix}-copy")),
-                t!("pin.copy").into_owned(),
-                (palette.accent_blue, palette.accent_blue_soft),
-                false,
-                palette,
-                cx.listener(|this, _, _, cx| this.copy_primary_content(cx)),
-            ));
-        }
 
         div()
             .id(SharedString::from(format!("{id_prefix}-toolbar")))
@@ -421,188 +408,6 @@ impl PinStickerView {
             .into_any_element()
     }
 
-    fn render_color_sticker(
-        &self,
-        w: f32,
-        h: f32,
-        palette: &ThemePalette,
-        cx: &mut Context<'_, Self>,
-    ) -> AnyElement {
-        let hex_raw = if self.payload.prepared.color_hex.is_empty() {
-            self.payload.item.summary.preview_text.trim().to_owned()
-        } else {
-            self.payload.prepared.color_hex.clone()
-        };
-        let fmt = self
-            .payload
-            .prepared
-            .color_formats
-            .clone()
-            .unwrap_or_else(|| compute_color_formats(&hex_raw));
-        let swatch_bg = parse_hex_str_hsla(&fmt.hex).unwrap_or(palette.accent_blue);
-        let swatch_fg = contrasting_fg_for_hex(&fmt.hex);
-        let best_ratio = fmt.vs_white.max(fmt.vs_black);
-        let grade = if best_ratio >= 7.0 {
-            "AAA"
-        } else if best_ratio >= 4.5 {
-            "AA+"
-        } else if best_ratio >= 3.0 {
-            "AA"
-        } else {
-            "LOW"
-        };
-        let toast = self.copied_feedback.as_ref().map(|(m, _)| m.clone());
-        let wcag_pill_text = toast.unwrap_or_else(|| format!("WCAG {grade} {best_ratio:.2}:1"));
-
-        let hex_copy = fmt.hex.clone();
-        let rgb_copy = fmt.rgb.clone();
-        let rgb_display = format_compact_rgb_chip(&fmt.rgb);
-        let (soft_hex, soft_bg, soft_fg) =
-            derive_soft_tint_swatch(&fmt.hex, palette.is_dark, palette.accent_blue);
-        let soft_copy = soft_hex.clone();
-
-        let swatch_block = div()
-            .flex_1()
-            .min_h(px(82.0))
-            .w_full()
-            .rounded(px(PIN_SLOT_RADIUS))
-            .bg(swatch_bg)
-            .px(px(11.0))
-            .py(px(9.0))
-            .flex()
-            .flex_col()
-            .justify_between()
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .px(px(6.0))
-                            .py(px(2.0))
-                            .rounded(px(5.0))
-                            .bg(hsla(swatch_fg.h, swatch_fg.s, swatch_fg.l, 0.18))
-                            .text_size(px(8.5))
-                            .line_height(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(swatch_fg)
-                            .child(wcag_pill_text),
-                    )
-                    .child(
-                        div()
-                            .id("pin-color-close")
-                            .occlude()
-                            .cursor_pointer()
-                            .size(px(18.0))
-                            .rounded(px(5.0))
-                            .bg(hsla(swatch_fg.h, swatch_fg.s, swatch_fg.l, 0.16))
-                            .hover(|s| s.bg(hsla(swatch_fg.h, swatch_fg.s, swatch_fg.l, 0.28)))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(11.0))
-                            .text_color(swatch_fg)
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _, win, cx| this.close_self(win, cx)))
-                            .child("×"),
-                    ),
-            )
-            .child(
-                div()
-                    .id("pin-c-hex")
-                    .occlude()
-                    .cursor_pointer()
-                    .font_family(mono_font_family())
-                    .text_size(px((17.0 * self.scale.clamp(0.85, 1.35)).round()))
-                    .line_height(px((21.0 * self.scale.clamp(0.85, 1.35)).round()))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(swatch_fg)
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.copy_plain_snippet(hex_copy.clone(), cx)
-                    }))
-                    .child(fmt.hex),
-            );
-
-        let chips_row = div()
-            .id("pin-color-chips-row")
-            .occlude()
-            .w_full()
-            .h(px(20.0))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .gap(px(5.0))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .id("pin-c-rgb")
-                    .cursor_pointer()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .px(px(7.0))
-                    .rounded(px(6.0))
-                    .bg(palette.bg_surface)
-                    .hover(|s| s.bg(palette.bg_control_secondary))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .font_family(mono_font_family())
-                    .text_size(px(8.5))
-                    .line_height(px(12.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(palette.text_primary)
-                    .truncate()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.copy_plain_snippet(rgb_copy.clone(), cx)
-                    }))
-                    .child(rgb_display),
-            )
-            .child(
-                div()
-                    .id("pin-c-soft-tint")
-                    .cursor_pointer()
-                    .flex_shrink_0()
-                    .h_full()
-                    .px(px(7.0))
-                    .rounded(px(6.0))
-                    .bg(soft_bg)
-                    .hover(|s| s.opacity(0.88))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .font_family(mono_font_family())
-                    .text_size(px(8.5))
-                    .line_height(px(12.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(soft_fg)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.copy_plain_snippet(soft_copy.clone(), cx)
-                    }))
-                    .child(soft_hex),
-            );
-
-        div()
-            .id("pin-color-body")
-            .w(px(w))
-            .h(px(h))
-            .rounded(px(PIN_CARD_RADIUS))
-            .overflow_hidden()
-            .bg(palette.bg_window)
-            .p(px(8.0))
-            .flex()
-            .flex_col()
-            .gap(px(PIN_NOTE_GAP))
-            .child(swatch_block)
-            .child(chips_row)
-            .child(self.render_footer_toolbar("pin-color", false, palette, cx))
-            .into_any_element()
-    }
-
     fn render_note_sticker(
         &self,
         w: f32,
@@ -855,7 +660,7 @@ impl PinStickerView {
             .gap(px(PIN_NOTE_GAP))
             .child(header)
             .child(well)
-            .child(self.render_footer_toolbar("pin-note", false, palette, cx))
+            .child(self.render_footer_toolbar("pin-note", palette, cx))
             .into_any_element()
     }
 }
@@ -866,13 +671,8 @@ impl Render for PinStickerView {
         let style = pin_window_style_spec();
         let (w, h) = self.visual_size();
         let kind = self.payload.item.summary.kind;
-        let subtype = self.payload.item.summary.subtype;
         let card: AnyElement = if kind == ClipKind::Image {
             self.render_image_sticker(w, h, &palette, cx)
-        } else if matches!(kind, ClipKind::Text | ClipKind::RichText)
-            && subtype == SmartSubtype::Color
-        {
-            self.render_color_sticker(w, h, &palette, cx)
         } else {
             self.render_note_sticker(w, h, &palette, cx)
         };
@@ -916,18 +716,6 @@ impl Render for PinStickerView {
             .font_family(ui_font_family())
             .child(shell)
     }
-}
-
-fn format_compact_rgb_chip(raw_rgb: &str) -> String {
-    let trimmed = raw_rgb.trim();
-    if trimmed.len() > 4
-        && trimmed[..4].eq_ignore_ascii_case("rgb(")
-        && let Some(inner) = trimmed[4..].strip_suffix(')')
-    {
-        let compact: String = inner.chars().filter(|c| !c.is_whitespace()).collect();
-        return format!("RGB {compact}");
-    }
-    format!("RGB {trimmed}")
 }
 
 fn format_language_badge_name(raw_lang: &str) -> String {

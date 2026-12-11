@@ -209,10 +209,7 @@ impl MultiSelection {
         }
         let live: HashSet<ClipItemId> = rows
             .iter()
-            .filter_map(|row| match row {
-                RowEntry::Clip(summary) => Some(summary.id),
-                RowEntry::Vault(_) => None,
-            })
+            .map(|RowEntry::Clip(summary)| summary.id)
             .collect();
         self.ids.retain(|id| live.contains(id));
         self.order.retain(|id| live.contains(id));
@@ -631,12 +628,10 @@ mod tests {
      {
         let mut fav = match row_clip(10) {
             RowEntry::Clip(c) => (*c).clone(),
-            RowEntry::Vault(_) => unreachable!(),
         };
         fav.is_pinned = true;
         let mut top_pin = match row_clip(20) {
             RowEntry::Clip(c) => (*c).clone(),
-            RowEntry::Vault(_) => unreachable!(),
         };
         top_pin.pin_order = Some(0);
         let rows = vec![

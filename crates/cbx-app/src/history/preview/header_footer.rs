@@ -90,7 +90,7 @@ pub(super) fn render_clean_top_meta(
         ),
         ClipKind::Files => (crate::t!("filter.files").to_string(), BadgeTone::Slate),
         ClipKind::Text | ClipKind::RichText => match summary.subtype {
-            SmartSubtype::Color => ("COLOR · WCAG".to_owned(), BadgeTone::Amber),
+            SmartSubtype::Color => ("HEX".to_owned(), BadgeTone::Amber),
             SmartSubtype::Url => {
                 let is_https = item
                     .full_text

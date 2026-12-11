@@ -1,7 +1,7 @@
 //! Single production storage opening boundary for `cbx-app`.
 //!
 //! This module is the **only** file in `cbx-app` permitted to instantiate [`OsSecretStore`],
-//! [`BlobStore`], [`HistoryStore`], or [`VaultStore`]. All database handles are transferred
+//! [`BlobStore`], or [`HistoryStore`]. All database handles are transferred
 //! immediately into a single-writer background [`CoreEngineActor`], keeping UI views completely
 //! isolated from SQLite connections and lock contention.
 
@@ -17,7 +17,7 @@ use cbx_engine::{
 use cbx_model::{
     AppConfig, ClipboardXError, PlatformCapabilities, SecretStorePolicy, StorageError,
 };
-use cbx_storage::{BlobStore, CryptoKeys, HistoryStore, OsSecretStore, VaultStore};
+use cbx_storage::{BlobStore, CryptoKeys, HistoryStore, OsSecretStore};
 use zeroize::Zeroizing;
 
 use crate::logging::redact_home_paths;
@@ -89,15 +89,13 @@ impl Drop for StorageInitWatchdog {
 }
 
 /// Opens keyless CAS blobs, standard plaintext `history.db` (performing one-time automatic shadow
-/// decryption only when a legacy `v0.7.x` encrypted header is detected), and mandatory-encrypted
-/// `vault.db`, then spawns the dedicated single-writer [`CoreEngineActor`] thread.
+/// decryption only when a legacy `v0.7.x` encrypted header is detected), then spawns the dedicated single-writer [`CoreEngineActor`] thread.
 pub(super) fn spawn_isolated_engine_actor(
     paths: &AppPaths,
     config: AppConfig,
     caps: &PlatformCapabilities,
     isolated_local_secret: bool,
     wakeup: Option<EngineWakeup>,
-    before_opening_data: impl FnOnce() -> Result<(), ClipboardXError>,
 ) -> Result<(CoreEngineActor, SyncCredentialsStore), ClipboardXError> {
     let redacted_dir = redact_home_paths(&paths.data_dir.display().to_string());
     let _watchdog = StorageInitWatchdog::spawn(
@@ -120,8 +118,6 @@ pub(super) fn spawn_isolated_engine_actor(
         OsSecretStore::with_policy(caps.secret_store_policy, paths.data_dir.as_path())
     });
 
-    before_opening_data()?;
-
     let blobs = Arc::new(BlobStore::new(paths.blobs_dir.clone())?);
     let legacy_secret_ref = Arc::clone(&secret_store);
     let (history_store, migrated_legacy) =
@@ -135,15 +131,7 @@ pub(super) fn spawn_isolated_engine_actor(
     let service = ClipboardService::new(history_store);
 
     let sync_credentials = SyncCredentialsStore(Arc::clone(&secret_store));
-    let vault_store = VaultStore::new(paths.vault_db_path.clone());
-    let vault = VaultService::new(vault_store, secret_store);
-    if !isolated_local_secret
-        && caps.secret_store_state().is_supported()
-        && vault.exists()
-        && let Err(err) = vault.try_unlock_trusted(config.vault_unlock_policy)
-    {
-        tracing::warn!(error = %err, "trusted vault unlock skipped during bootstrap");
-    }
+    let vault = VaultService::without_store(secret_store);
 
     let engine =
         CoreEngine::with_options(service, vault, config, DEFAULT_HOT_INDEX_SOFT_CAP, wakeup)?;

@@ -48,7 +48,10 @@ impl HoverPreviewPopupView {
         palette: &ThemePalette,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
-        match &self.spec.content.clone() {
+        let Some(content) = self.spec.content.clone() else {
+            return div().into_any_element();
+        };
+        match &content {
             HoverPreviewContent::Clip {
                 item,
                 prepared,
@@ -130,9 +133,6 @@ impl HoverPreviewPopupView {
                     cx,
                 )
             }
-            HoverPreviewContent::Vault(entry) => {
-                self.render_vault_hover_card(entry, copied_key, palette, cx)
-            }
         }
     }
 
@@ -159,7 +159,6 @@ impl HoverPreviewPopupView {
             ClipKind::Image => (t!("filter.image").into_owned(), palette.accent_purple),
             ClipKind::Files => (t!("filter.files").into_owned(), palette.text_secondary),
             ClipKind::Text | ClipKind::RichText => match summary.subtype {
-                SmartSubtype::Color => (t!("filter.color").into_owned(), palette.accent_blue),
                 SmartSubtype::Url => ("URL".to_owned(), palette.accent_blue),
                 SmartSubtype::Jwt => ("JWT".to_owned(), palette.accent_amber),
                 SmartSubtype::Json => ("JSON".to_owned(), palette.accent_green),
@@ -173,7 +172,7 @@ impl HoverPreviewPopupView {
                 ),
                 SmartSubtype::Timestamp => ("TIMESTAMP".to_owned(), palette.accent_amber),
                 SmartSubtype::Base64 => ("BASE64".to_owned(), palette.accent_purple),
-                SmartSubtype::Plain => {
+                SmartSubtype::Plain | SmartSubtype::Color => {
                     if summary.kind == ClipKind::RichText {
                         ("RTF".to_owned(), palette.accent_blue)
                     } else {
@@ -201,7 +200,6 @@ impl HoverPreviewPopupView {
                 }
             }
             ClipKind::Text | ClipKind::RichText => match summary.subtype {
-                SmartSubtype::Color => String::new(),
                 SmartSubtype::Json | SmartSubtype::Code => {
                     if is_zh {
                         format!("{} 行 · {} ch", prep.code_total_lines, prep.char_count)
@@ -601,7 +599,7 @@ impl HoverPreviewPopupView {
                         cx,
                     ))
                 }
-                SmartSubtype::Plain => {
+                SmartSubtype::Plain | SmartSubtype::Color => {
                     let selected = selected_textarea_snippet(&self.selectable_text, cx);
                     let (label, payload) = if let Some(sel) = selected {
                         (t!("preview.copy_selected").into_owned(), sel)
@@ -622,20 +620,6 @@ impl HoverPreviewPopupView {
                         cx,
                     ))
                 }
-                SmartSubtype::Color => Some(
-                    div()
-                        .flex_shrink_0()
-                        .px(px(7.0))
-                        .py(px(2.0))
-                        .rounded(px(5.0))
-                        .bg(palette.accent_amber_soft)
-                        .text_size(px(9.0))
-                        .line_height(px(13.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(palette.accent_amber_ink)
-                        .child("COLOR · WCAG")
-                        .into_any_element(),
-                ),
                 SmartSubtype::Timestamp => None,
             },
         }

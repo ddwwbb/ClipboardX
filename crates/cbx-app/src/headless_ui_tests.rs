@@ -14,15 +14,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use cbx_engine::apply_text_transform;
 use cbx_model::{
     AppPasteFormatMode, AppPasteShortcutMode, CapturedClipboardEvent, CapturedNativeFormat,
-    ClipboardPayload, DEFAULT_COLOR_PICKER_GRID_RADIUS, FilterTab, ListItemStyle,
-    MouseTriggerButton, OsKind, PasteActionMode, RgbColor, ScreenPixelGrid, SettingsTab,
-    SmartSubtype, TextTransformKind, TrayAction, VaultCategory, VaultEntryDraft,
+    ClipboardPayload, FilterTab, ListItemStyle, MouseTriggerButton, OsKind, PasteActionMode,
+    SettingsTab, TextTransformKind, TrayAction,
 };
 use cbx_shell_fsm::QueueAdvanceOutcome;
 use gpui_kit::{
     AppContext, Modifiers, MouseButton, Styled, TestAppContext, VisualTestContext, point, px, size,
 };
-use zeroize::Zeroizing;
 
 use crate::runtime::AppRuntime;
 use crate::shell::tray_menu::{TRAY_MENU_HEIGHT, TRAY_MENU_WIDTH, TrayMenuCommand, TrayMenuView};
@@ -301,13 +299,8 @@ fn workspace_headless_renders_history_filters_search_and_settings(cx: &mut TestA
     );
     assert_eq!(vcx.read(|cx| history.read(cx).test_visible_row_count()), 1);
 
-    // Filter by Color tab -> only hex color item remains.
-    vcx.update(|window, cx| {
-        history.update(cx, |h, cx| h.test_switch_filter_tab(FilterTab::Color, cx));
-        let _ = window.draw(cx);
-    });
-    vcx.run_until_parked();
-    assert_eq!(vcx.read(|cx| history.read(cx).test_visible_row_count()), 1);
+    assert!(vcx.debug_bounds("tab-filter.color").is_none());
+    assert!(vcx.debug_bounds("tab-filter.accounts").is_none());
 
     // Switch back to All and run search query -> matches Chinese text entry.
     vcx.update(|window, cx| {
@@ -332,7 +325,7 @@ fn workspace_headless_renders_history_filters_search_and_settings(cx: &mut TestA
     assert_eq!(vcx.read(|cx| history.read(cx).test_visible_row_count()), 3);
     runtime.update_config(|cfg| cfg.list_item_style = ListItemStyle::DefaultTwoLine);
 
-    // Open Settings and cycle through all 9 tabs across the 3 navigation groups, then exit cleanly.
+    // Open Settings and cycle through all visible tabs across the 3 navigation groups, then exit cleanly.
     for &tab in SettingsTab::ALL {
         vcx.update(|window, cx| {
             workspace.update(cx, |ws, cx| ws.open_settings(Some(tab), window, cx));
@@ -342,6 +335,7 @@ fn workspace_headless_renders_history_filters_search_and_settings(cx: &mut TestA
         assert!(vcx.read(|cx| workspace.read(cx).is_on_settings()));
         if tab == SettingsTab::AboutUpdates {
             assert!(vcx.debug_bounds("about-copy-diagnostics-btn").is_some());
+            assert!(vcx.debug_bounds("about-check-update-btn").is_none());
             assert!(vcx.debug_bounds("about-open-logs-btn").is_some());
         }
     }
@@ -358,100 +352,37 @@ fn workspace_headless_renders_history_filters_search_and_settings(cx: &mut TestA
 }
 
 #[gpui_kit::test]
-fn workspace_headless_vault_lock_screen_enforces_lock_and_unlocks(cx: &mut TestAppContext) {
+fn workspace_headless_does_not_open_or_create_a_vault(cx: &mut TestAppContext) {
     let _serial_guard = acquire_headless_ui_test_lock();
-    let dir = IsolatedTestDir::new("vault");
-    let Some(runtime) = build_test_runtime(&dir) else {
-        return;
-    };
-    let pass = Zeroizing::new("StrongVaultPass!2026".to_owned());
-
-    let init_res = runtime
-        .engine
-        .init_vault_with_passphrase(pass.as_bytes(), false);
-    assert!(
-        init_res.is_ok(),
-        "vault initialization failed: {init_res:?}"
+    let dir = IsolatedTestDir::new("without_vault");
+    let legacy_vault = dir.path().join("vault.db");
+    assert!(fs::write(&legacy_vault, b"untouched legacy fixture").is_ok());
+    let runtime =
+        build_test_runtime(&dir).expect("runtime starts without opening the legacy vault");
+    let snapshot = runtime.render_snapshot();
+    assert!(!snapshot.vault_exists);
+    assert!(!snapshot.vault_unlocked);
+    assert!(snapshot.vault_rows.is_empty());
+    assert_eq!(
+        fs::read(&legacy_vault).as_deref().ok(),
+        Some(b"untouched legacy fixture".as_slice())
     );
-
-    let draft = VaultEntryDraft {
-        title: "GitHub Production".to_owned(),
-        username: "octocat".to_owned(),
-        password: Zeroizing::new("s3cr3t-p@ss".to_owned()).to_string(),
-        login_url: "https://github.com/login".to_owned(),
-        category: VaultCategory::Work,
-        totp_secret: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ".to_owned(),
-        note: "release signing account".to_owned(),
-        auto_submit: false,
-    };
-    let insert_res = runtime.engine.create_vault_entry(draft);
-    assert!(insert_res.is_ok(), "vault insert failed: {insert_res:?}");
-    let _ = runtime.engine.lock_vault();
-    let _ = runtime.engine.cas_thumb_bytes();
-    assert!(!runtime.render_snapshot().vault_unlocked);
-
-    cx.update(gpui_kit::init);
-    let ws_slot: Rc<RefCell<Option<gpui_kit::Entity<AppWorkspaceView>>>> =
-        Rc::new(RefCell::new(None));
-    let ws_capture = Rc::clone(&ws_slot);
-    let rt = Rc::clone(&runtime);
-    let handle = cx.open_window(size(px(820.0), px(540.0)), move |window, cx| {
-        let view = cx.new(|cx| AppWorkspaceView::new_standalone(rt, window, cx));
-        *ws_capture.borrow_mut() = Some(view.clone());
-        gpui_kit::base::Root::new(view, window, cx).bg(gpui_kit::transparent_black())
-    });
-    let ws_entity = ws_slot.borrow_mut().take();
+    assert!(!dir.path().join("vault.db-wal").exists());
+    for tabs in [FilterTab::ALL_FULL, FilterTab::ALL_SLIM] {
+        assert!(!tabs.contains(&FilterTab::Accounts));
+        assert!(!tabs.contains(&FilterTab::Color));
+    }
     assert!(
-        ws_entity.is_some(),
-        "vault workspace window should initialize"
+        !SettingsTab::ALL
+            .iter()
+            .any(|tab| tab.i18n_key() == "settings.nav.account_vault")
     );
-    let Some(workspace) = ws_entity else {
-        return;
-    };
-
-    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
-    let history = vcx.read(|cx| workspace.read(cx).test_history());
-
-    // Switch to Accounts tab while locked: must show zero unlocked entries and no selected vault item.
-    vcx.update(|window, cx| {
-        history.update(cx, |h, cx| {
-            h.test_switch_filter_tab(FilterTab::Accounts, cx)
-        });
-        let _ = window.draw(cx);
-    });
-    vcx.run_until_parked();
-    assert!(!runtime.render_snapshot().vault_unlocked);
-    assert_eq!(vcx.read(|cx| history.read(cx).test_visible_row_count()), 0);
-    assert!(!vcx.read(|cx| history.read(cx).test_selected_vault_is_some()));
-
-    // Unlock with valid passphrase and refresh UI: password-free credential row appears safely.
-    assert!(
-        runtime
-            .engine
-            .unlock_vault_with_passphrase(pass.as_bytes(), false)
-            .is_ok()
-    );
-    vcx.update(|window, cx| {
-        history.update(cx, |h, cx| h.refresh_items(cx));
-        let _ = window.draw(cx);
-    });
-    vcx.run_until_parked();
-    assert!(runtime.render_snapshot().vault_unlocked);
-    assert_eq!(vcx.read(|cx| history.read(cx).test_visible_row_count()), 1);
-
-    // Re-lock and refresh UI: immediately clears visible vault rows and selection.
-    let _ = runtime.engine.lock_vault();
-    let _ = runtime.engine.cas_thumb_bytes();
-    vcx.update(|window, cx| {
-        history.update(cx, |h, cx| h.refresh_items(cx));
-        let _ = window.draw(cx);
-    });
-    vcx.run_until_parked();
-    assert_eq!(vcx.read(|cx| history.read(cx).test_visible_row_count()), 0);
-    assert!(!vcx.read(|cx| history.read(cx).test_selected_vault_is_some()));
-
-    runtime.shutdown_gracefully();
     runtime.engine.shutdown();
+    let fresh_dir = IsolatedTestDir::new("fresh_without_vault");
+    let fresh_runtime = build_test_runtime(&fresh_dir).expect("runtime starts on a fresh profile");
+    assert!(!fresh_dir.path().join("vault.db").exists());
+    fresh_runtime.engine.shutdown();
+    cx.update(gpui_kit::init);
 }
 
 #[gpui_kit::test]
@@ -886,14 +817,6 @@ fn workspace_headless_sequential_queue_transforms_app_rules_and_hotkeys(cx: &mut
     ));
     assert_eq!(runtime.paste_queue_snapshot().badge_fraction(), (2, 3));
 
-    // Switch workspace into standby mini-capsule stage and verify live `2/3` progress badge renders.
-    vcx.update(|window, cx| {
-        workspace.update(cx, |ws, cx| ws.test_enter_capsule_stage_immediate(cx));
-        let _ = window.draw(cx);
-    });
-    vcx.run_until_parked();
-    assert!(vcx.debug_bounds("mini-capsule-queue-badge").is_some());
-
     runtime.clear_sequential_paste_queue();
     assert!(!runtime.paste_queue_snapshot().is_active());
 
@@ -903,10 +826,9 @@ fn workspace_headless_sequential_queue_transforms_app_rules_and_hotkeys(cx: &mut
     assert!(!runtime.toggle_sequential_queue_recording());
     assert!(!runtime.paste_queue_snapshot().is_active());
 
-    // Restore full panel and open Settings -> General & Paste to test Per-App Paste Rules UI.
+    // Open Settings -> General & Paste to test Per-App Paste Rules UI.
     vcx.update(|window, cx| {
         workspace.update(cx, |ws, cx| {
-            ws.restore_full_panel(false, false, window, cx);
             ws.open_settings(Some(SettingsTab::GeneralPaste), window, cx);
         });
         let _ = window.draw(cx);
@@ -1028,9 +950,9 @@ pub(crate) fn redraw_headless(vcx: &mut VisualTestContext) {
 }
 
 #[gpui_kit::test]
-fn workspace_headless_word_explode_color_picker_tags_and_eviction_pool(cx: &mut TestAppContext) {
+fn workspace_headless_tags_and_eviction_pool_without_screen_picker(cx: &mut TestAppContext) {
     let _serial_guard = acquire_headless_ui_test_lock();
-    let dir = IsolatedTestDir::new("word_explode_color_tags_eviction");
+    let dir = IsolatedTestDir::new("tags_eviction_without_screen_picker");
     let Some(runtime) = build_test_runtime(&dir) else {
         return;
     };
@@ -1065,6 +987,11 @@ fn workspace_headless_word_explode_color_picker_tags_and_eviction_pool(cx: &mut 
         .collect();
     assert_eq!(initial_clips.len(), 3);
     let (id_top, id_mid) = (initial_clips[0], initial_clips[1]);
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    ingest_text(&runtime, "#10B981", "Editor", now_ms);
 
     cx.update(gpui_kit::init);
     let ws_slot: Rc<RefCell<Option<gpui_kit::Entity<AppWorkspaceView>>>> =
@@ -1087,40 +1014,9 @@ fn workspace_headless_word_explode_color_picker_tags_and_eviction_pool(cx: &mut 
     // 1. Word-explode UI chip has been retired in favor of direct mouse text selection inside the preview editor.
     assert!(vcx.debug_bounds("top-word-explode-chip").is_none());
 
-    // 2. Native Screen Magnifier Color Picker: capability gate, 9x9 grid injection, 1px arrow nudge & `#RRGGBB` ingestion.
-    assert_eq!(
-        vcx.debug_bounds("topbar-color-picker-btn").is_some(),
-        runtime.platform.supports_screen_color_picker()
-    );
-    let mut pixels = vec![RgbColor::new(0x1E, 0x29, 0x3B); 81];
-    pixels[50] = RgbColor::new(0x10, 0xB9, 0x81);
-    if let Some(grid) = ScreenPixelGrid::new(-1280, -360, DEFAULT_COLOR_PICKER_GRID_RADIUS, pixels)
-    {
-        vcx.update(|window, cx| {
-            history.update(cx, |h, cx| h.test_inject_color_picker_grid(grid, cx));
-            let _ = window.draw(cx);
-        });
-        vcx.run_until_parked();
-        assert!(vcx.debug_bounds("screen-color-picker-modal").is_some());
-        assert!(vcx.debug_bounds("color-grid-cell-4_4").is_some());
+    assert!(vcx.debug_bounds("topbar-color-picker-btn").is_none());
 
-        vcx.simulate_keystrokes("right down");
-        vcx.run_until_parked();
-        assert_eq!(
-            vcx.read(|cx| history.read(cx).test_color_picker_center()),
-            Some((-1279, -359, RgbColor::new(0x10, 0xB9, 0x81)))
-        );
-
-        click_debug_selector(&mut vcx, "color-picker-commit-btn", Modifiers::none());
-        redraw_headless(&mut vcx);
-
-        assert!(vcx.debug_bounds("screen-color-picker-modal").is_none());
-        let snap_after_pick = runtime.render_snapshot();
-        assert_eq!(snap_after_pick.clips[0].preview_text, "#10B981");
-        assert_eq!(snap_after_pick.clips[0].subtype, SmartSubtype::Color);
-    }
-
-    // 3. Multi-Tag `#tag` Editor, Quick Chip Strip & Boolean `tag:a tag:b|c` Filtering.
+    // Multi-Tag `#tag` Editor, Quick Chip Strip & Boolean `tag:a tag:b|c` Filtering.
     vcx.update(|window, cx| {
         history.update(cx, |h, cx| {
             h.test_open_tag_modal_for_clip(id_top, window, cx)
@@ -1256,6 +1152,15 @@ fn counterexample_slim_topbar_image_zoom_credits_and_settings_width_invariants(
     let mut vcx = VisualTestContext::from_window(handle.into(), cx);
     redraw_headless(&mut vcx);
 
+    assert!(vcx.debug_bounds("preview-image-ocr-card").is_some());
+    runtime.update_config(|cfg| cfg.ocr_enabled = false);
+    redraw_headless(&mut vcx);
+    assert!(vcx.debug_bounds("preview-image-ocr-card").is_none());
+    assert!(vcx.debug_bounds("preview-img-fit-box").is_some());
+    runtime.update_config(|cfg| cfg.ocr_enabled = true);
+    redraw_headless(&mut vcx);
+    assert!(vcx.debug_bounds("preview-image-ocr-card").is_some());
+
     // 1. Image zoom segmented chips (`Fit` + `1:1`) for a `1080x1920` portrait screenshot must render
     //    both chips clearly and center the `1:1` canvas directly on the image midpoint instead of a
     //    blank top-left corner.
@@ -1296,7 +1201,7 @@ fn counterexample_slim_topbar_image_zoom_credits_and_settings_width_invariants(
     redraw_headless(&mut vcx);
     assert!(vcx.debug_bounds("preview-img-fit-box").is_some());
 
-    // 2. Slim mode TopBar strips secondary tool buttons (`queue`, `color_picker`, `lan_drop`) to keep search input wide.
+    // 2. Slim mode TopBar strips secondary tool buttons (`queue`, `lan_drop`) to keep search input wide.
     let history = vcx.read(|cx| workspace.read(cx).test_history());
     assert!(vcx.debug_bounds("topbar-queue-record-btn").is_some());
     assert!(vcx.debug_bounds("topbar-batch-manage-btn").is_some());
@@ -1310,11 +1215,10 @@ fn counterexample_slim_topbar_image_zoom_credits_and_settings_width_invariants(
     assert!(vcx.debug_bounds("topbar-lan-drop-btn").is_none());
     assert!(vcx.debug_bounds("topbar-batch-manage-btn").is_none());
 
-    // 3. Opening Settings while `is_compact_mode == true` and `AutoHide` is active keeps `is_on_settings() == true`,
+    // 3. Opening Settings while `is_compact_mode == true` keeps `is_on_settings() == true`,
     //    and clicking `[Credits]` (`about-notices-btn`) opens the instant offline credits island without blocking.
     runtime.update_config(|c| {
         c.is_compact_mode = true;
-        c.blur_behavior = cbx_model::WindowBlurBehavior::AutoHide;
     });
     vcx.update(|window, cx| {
         workspace.update(cx, |ws, cx| {

@@ -350,8 +350,8 @@ fn verify_full_dual_device_scenario(
     cfg_win_a.remembered_window_origin = Some((180, 420));
     let mut cfg_mac_b = AppConfig::default_for_os(OsKind::MacOs);
     cfg_mac_b.remembered_window_origin = Some((1240, 88));
-    assert_eq!(cfg_win_a.toggle_hotkey, "Alt+V");
-    assert_eq!(cfg_mac_b.toggle_hotkey, "Cmd+Shift+V");
+    assert_eq!(cfg_win_a.toggle_hotkey, "Ctrl+`");
+    assert_eq!(cfg_mac_b.toggle_hotkey, "Control+`");
 
     let e2ee_pass = b"zero-trust-multi-device-passphrase-2026";
 
@@ -462,7 +462,7 @@ fn verify_full_dual_device_scenario(
         b"screenshot",
         b"WINDOWS_PRIVATE_BIFF12_STREAM",
         b"WIN_NATIVE_RAW_BYTES_DO_NOT_SYNC",
-        b"Alt+V",
+        b"Ctrl+`",
         b"\x89PNG\r\n\x1A\n",
     ];
     for (rel_path, raw_bytes) in &remote_files {
@@ -547,7 +547,7 @@ fn verify_full_dual_device_scenario(
     );
     assert!(!rich_sum_b.meta_json.contains("window_origin"));
     assert!(!rich_sum_b.meta_json.contains("toggle_hotkey"));
-    assert_eq!(cfg_mac_b.toggle_hotkey, "Cmd+Shift+V");
+    assert_eq!(cfg_mac_b.toggle_hotkey, "Control+`");
     assert_eq!(cfg_mac_b.remembered_window_origin, Some((1240, 88)));
 
     let rich_batch_b = store_b.load_write_batch(rich_sum_b.id, false, Some(OsKind::Windows))?;

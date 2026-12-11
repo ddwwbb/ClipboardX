@@ -284,6 +284,38 @@ impl ThemePalette {
         }
     }
 
+    /// Compact shadow for panels summoned beside the pointer. The top edge stays light
+    /// and the downward offset gives the panel depth against the underlying window.
+    pub fn cursor_popup_shadows(&self) -> Vec<BoxShadow> {
+        let (ambient, contact) = if self.is_dark {
+            (
+                rgba_black(self.shadow_primary_alpha * 0.60),
+                rgba_black(self.shadow_tight_alpha * 0.85),
+            )
+        } else {
+            (
+                hex_to_hsla(RgbHex(0x0F1729), 0.14),
+                hex_to_hsla(RgbHex(0x0F1729), 0.06),
+            )
+        };
+        vec![
+            BoxShadow {
+                color: ambient,
+                offset: point(px(0.0), px(3.0)),
+                blur_radius: px(8.0),
+                spread_radius: px(-2.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: contact,
+                offset: point(px(0.0), px(1.0)),
+                blur_radius: px(2.5),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+        ]
+    }
+
     /// Compact soft ambient drop shadow for context menus and confirmation/editor modals (`r=14`).
     pub fn modal_menu_shadows(&self) -> Vec<BoxShadow> {
         let base_alpha = if self.is_dark { 0.30 } else { 0.095 };
@@ -400,15 +432,6 @@ impl MotionSpec {
     pub const DRAWER_COLLAPSE_MS: f32 = 180.0;
     /// Slim expand (`336 -> 700`) shell width duration.
     pub const DRAWER_EXPAND_MS: f32 = 180.0;
-    /// Capsule hover spring anticipation and hover open threshold.
-    pub const CAPSULE_HOVER_SPRING_MS: f32 = 180.0;
-    pub const CAPSULE_HOVER_OPEN_MS: u64 = 55;
-    pub const CAPSULE_HOVER_ICON_SCALE: f32 = 1.12;
-    pub const CAPSULE_DRAG_ICON_SCALE: f32 = 0.94;
-    /// Panel to mini-capsule collapse duration.
-    pub const CAPSULE_COLLAPSE_MS: f32 = 180.0;
-    /// Mini-capsule to main panel expansion duration.
-    pub const FULL_EXPAND_MS: f32 = 180.0;
     /// Global dark/light theme cross-fade duration.
     pub const THEME_CROSSFADE_MS: f32 = 280.0;
     /// Settings view enter and exit transition durations and offsets.
@@ -420,8 +443,6 @@ impl MotionSpec {
     pub const IMAGE_HOVER_DELAY_MS: u64 = 160;
     pub const IMAGE_HOVER_ENTER_MS: f32 = 150.0;
     pub const IMAGE_HOVER_SLIDE_X: f32 = 6.0;
-    /// Capsule new-clip capture pulse duration (`240ms`).
-    pub const CAPSULE_CAPTURE_PULSE_MS: u64 = 240;
     /// Tray context menu pop-in duration (`160ms`, `+6px -> 0`).
     pub const TRAY_MENU_ENTER_MS: f32 = 160.0;
     pub const TRAY_MENU_SLIDE_Y: f32 = 6.0;
@@ -455,19 +476,6 @@ pub fn ease_out_expo_cubic(x: f32) -> f32 {
     }
     let one_m = 1.0 - u;
     (1.0 - one_m * one_m * one_m).clamp(0.0, 1.0)
-}
-
-/// Underdamped spring curve for capsule hover anticipation (`peak ~1.108`).
-pub fn spring_overshoot(x: f32) -> f32 {
-    let t = x.clamp(0.0, 1.0);
-    if t <= 0.0 {
-        return 0.0;
-    }
-    if t >= 1.0 {
-        return 1.0;
-    }
-    let decay = (-6.2 * t).exp();
-    1.0 - decay * (9.2 * t).cos()
 }
 
 /// Linearly interpolates two GPUI HSLA colors in linear RGBA space.
@@ -608,24 +616,11 @@ mod tests {
     }
 
     #[test]
-    fn spring_overshoot_peaks_above_one_and_settles_at_one() {
-        assert_eq!(spring_overshoot(0.0), 0.0);
-        assert_eq!(spring_overshoot(1.0), 1.0);
-        let peak = (1..100)
-            .map(|i| spring_overshoot(i as f32 / 100.0))
-            .fold(0.0_f32, f32::max);
-        assert!(peak > 1.05 && peak < 1.16, "unexpected spring peak {peak}");
-    }
-
-    #[test]
     fn motion_spec_timings_and_glass_cache_match_expected_ranges() {
         assert_eq!(MotionSpec::DRAWER_COLLAPSE_MS, 180.0);
         assert_eq!(MotionSpec::DRAWER_EXPAND_MS, 180.0);
-        assert_eq!(MotionSpec::FULL_EXPAND_MS, 180.0);
-        assert_eq!(MotionSpec::CAPSULE_COLLAPSE_MS, 180.0);
         assert_eq!(MotionSpec::THEME_CROSSFADE_MS, 280.0);
         assert_eq!(MotionSpec::IMAGE_HOVER_DELAY_MS, 160);
-        assert_eq!(MotionSpec::CAPSULE_CAPTURE_PULSE_MS, 240);
 
         let palette = ThemePalette::from_theme_id(ThemeId::ZedOneDark);
         let glass = GlassTokensCache::from_palette(&palette, 80);
@@ -665,6 +660,7 @@ mod tests {
             for shadow in palette
                 .window_shadows()
                 .into_iter()
+                .chain(palette.cursor_popup_shadows())
                 .chain(palette.modal_menu_shadows())
                 .chain(palette.popover_shadows())
             {

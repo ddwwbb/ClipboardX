@@ -1,20 +1,16 @@
 //! Unified floating workspace view hosting the history panel, inline settings center,
-//! floating liquid-glass mini-capsule chrome, borderless 8-edge resize handles, and blind-drag handling.
+//! borderless 8-edge resize handles, and blind-drag handling.
 
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use cbx_model::{AppConfig, CapsuleExpandTrigger, LayoutSpec, WindowResizeEdge};
-use cbx_shell_fsm::{
-    CapsulePlacement, DragVelocityTracker, ScreenRect, clamp_height_to_work_area,
-    compute_capsule_snap_after_drag_with_velocity, snap_to_physical_px,
-    update_placement_after_panel_drag,
-};
+use cbx_model::{AppConfig, LayoutSpec, WindowPopupPosition, WindowResizeEdge};
+use cbx_shell_fsm::{clamp_height_to_work_area, snap_to_physical_px};
 use cbx_ui_primitives::{
-    MotionSpec, SpringState, ThemePalette, ThemeSignature, is_blind_dragging, lerp_f32,
-    reset_blind_drag_click_guard, sync_component_theme, ui_font_family,
+    MotionSpec, ThemePalette, ThemeSignature, lerp_f32, reset_blind_drag_click_guard,
+    sync_component_theme, ui_font_family,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -28,29 +24,18 @@ use crate::platform_bridge::{
 };
 use crate::runtime::AppRuntime;
 use crate::settings::SettingsView;
-use crate::shell::capsule::{
-    CAPSULE_IDLE_WIDTH, CAPSULE_PULSE_MS, capsule_liquid_glass_style_blended,
-    compute_capsule_morph_blend, compute_morph_content_offset, render_idle_mini_capsule,
-};
-use crate::shell::effect_executor::{BlindDragTracker, sync_native_shadow_region_scaled};
+use crate::shell::effect_executor::BlindDragTracker;
 use crate::shell::layout_transition::{PageTransition, ShellMorphAnim, ThemeTransition};
-use crate::shell::{
-    ActivePage, CAPSULE_DOCK_MARGIN_LOGICAL, CAPSULE_IDLE_RADIUS, CAPSULE_SNAP_THRESHOLD_LOGICAL,
-    FloatingStage, PendingStageTransition, ShellAction, USER_RESIZE_ARMED,
-};
+use crate::shell::{ActivePage, PendingStageTransition, ShellAction, USER_RESIZE_ARMED};
 
-/// Unified single floating window workspace hosting the dual-form frosted capsule,
-/// slim single-column panel (`336x440`), and dual-pane / Settings panel (`700x440`).
+/// Unified single floating window workspace hosting the slim single-column panel (`336x440`)
+/// and dual-pane / Settings panel (`768x440`).
 pub struct AppWorkspaceView {
     pub(super) runtime: Rc<AppRuntime>,
     pub(super) on_action: Rc<dyn Fn(ShellAction)>,
     pub(super) page: ActivePage,
-    pub(super) stage: FloatingStage,
-    pub(super) capsule_expand_trigger: CapsuleExpandTrigger,
+    pub(super) effective_popup_position: WindowPopupPosition,
     pub(super) window_pinned: bool,
-    pub(super) hover_expanded_panel: bool,
-    pub(super) capsule_placement: CapsulePlacement,
-    pub(super) free_capsule_panel_offset: Option<(i32, i32)>,
     pub(super) history_snapshot_dirty: bool,
     pub(super) was_slim_before_settings: bool,
     pub(super) pre_settings_origin: Option<(i32, i32)>,
@@ -59,17 +44,11 @@ pub struct AppWorkspaceView {
     pub(super) expanded_settled_origin: Option<(i32, i32)>,
     pub(super) is_focused: bool,
     pub(super) is_pointer_over: bool,
-    pub(super) hover_entered_at: Option<Instant>,
-    pub(super) hover_left_at: Option<Instant>,
-    pub(super) suppress_hover_until_leave: bool,
     pub(super) history: Entity<HistoryPanel>,
     pub(super) settings: Option<Entity<SettingsView>>,
     pub(super) drag: BlindDragTracker,
-    pub(super) drag_velocity: DragVelocityTracker,
 
     pub(super) window_geom_task: Option<Task<()>>,
-    pub(super) hover_open_task: Option<Task<()>>,
-    pub(super) capsule_collapse_task: Option<Task<()>>,
     pub(super) geom_gen: u64,
     pub(super) render_count: u64,
     pub(super) pending_stage_transition: PendingStageTransition,
@@ -84,9 +63,6 @@ pub struct AppWorkspaceView {
     pub(super) frame_scheduled: bool,
 
     pub(super) shell_morph: Option<ShellMorphAnim>,
-    pub(super) capsule_scale_target: f32,
-    pub(super) capsule_scale_spring: Option<(SpringState, Instant)>,
-    pub(super) capsule_pulse_start: Option<Instant>,
 
     pub(super) active_theme_sig: ThemeSignature,
     pub(super) active_ui_scale_percent: u16,
@@ -123,12 +99,8 @@ impl AppWorkspaceView {
             runtime,
             on_action,
             page: ActivePage::History,
-            stage: FloatingStage::FullPanel,
-            capsule_expand_trigger: cfg.capsule_expand_trigger,
+            effective_popup_position: cfg.popup_position,
             window_pinned: false,
-            hover_expanded_panel: false,
-            capsule_placement: CapsulePlacement::default(),
-            free_capsule_panel_offset: None,
             history_snapshot_dirty: false,
             was_slim_before_settings: false,
             pre_settings_origin: None,
@@ -137,16 +109,10 @@ impl AppWorkspaceView {
             expanded_settled_origin: None,
             is_focused: true,
             is_pointer_over: false,
-            hover_entered_at: None,
-            hover_left_at: None,
-            suppress_hover_until_leave: false,
             history,
             settings: None,
             drag: BlindDragTracker::new(),
-            drag_velocity: DragVelocityTracker::new(),
             window_geom_task: None,
-            hover_open_task: None,
-            capsule_collapse_task: None,
             geom_gen: 0,
             render_count: 0,
             pending_stage_transition: PendingStageTransition::None,
@@ -164,9 +130,6 @@ impl AppWorkspaceView {
             last_synced_min_visual_size: (0.0, 0.0),
             frame_scheduled: false,
             shell_morph: None,
-            capsule_scale_target: 1.0,
-            capsule_scale_spring: None,
-            capsule_pulse_start: None,
             active_theme_sig,
             active_ui_scale_percent: cfg.normalized_ui_scale_percent(),
             rendered_palette,
@@ -193,75 +156,6 @@ impl AppWorkspaceView {
     #[cfg(test)]
     pub(crate) fn test_settings(&self) -> Option<Entity<SettingsView>> {
         self.settings.clone()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_enter_capsule_stage_immediate(&mut self, cx: &mut Context<'_, Self>) {
-        let _ = self.dismiss_transient_popovers(cx);
-        self.stage = FloatingStage::MiniCapsuleIdle;
-        self.is_pointer_over = false;
-        self.suppress_hover_until_leave = false;
-        self.capsule_scale_target = 1.0;
-        self.capsule_scale_spring = None;
-        cx.notify();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_simulate_hover_expanded_with_passive_focus(
-        &mut self,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let _ = self.cancel_pending_geometry();
-        self.page = ActivePage::History;
-        self.stage = FloatingStage::FullPanel;
-        self.hover_expanded_panel = true;
-        self.is_focused = true;
-        self.is_pointer_over = true;
-        self.hover_left_at = None;
-        cx.notify();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_is_closing_to_capsule_idle(&self) -> bool {
-        self.shell_morph.is_some_and(|m| m.is_closing_to_idle())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_is_mini_capsule_idle(&self) -> bool {
-        self.stage == FloatingStage::MiniCapsuleIdle
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_prepare_silent_capsule_restore(
-        &mut self,
-        cursor_pos: Option<(i32, i32)>,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let _ = self.prepare_silent_capsule_restore(cursor_pos, window, cx);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_capsule_scale_target(&self) -> f32 {
-        self.capsule_scale_target
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_morph_openness(&self) -> Option<f32> {
-        self.shell_morph
-            .and_then(|m| m.sample_capsule_openness(Instant::now()))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_simulate_shrinking_to_capsule_handoff(
-        &mut self,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.stage = FloatingStage::MiniCapsuleIdle;
-        self.shell_morph = None;
-        self.pending_stage_transition = PendingStageTransition::ShrinkingToCapsule;
-        self.locked_shell_rect = Some((0.0, 0.0, 38.0, 58.0));
-        cx.notify();
     }
 
     pub fn is_on_settings(&self) -> bool {
@@ -316,31 +210,10 @@ impl AppWorkspaceView {
             .update(cx, |h, cx| h.dismiss_transient_popovers(cx))
     }
 
-    /// Returns `true` while the panel is either collapsing into the mini-capsule or finalizing
-    /// its post-morph shrink handoff into `MiniCapsuleIdle`.
-    pub fn is_closing_to_capsule_idle(&self) -> bool {
-        self.pending_stage_transition == PendingStageTransition::ShrinkingToCapsule
-            || self.shell_morph.is_some_and(|m| m.is_closing_to_idle())
-    }
-
-    /// Returns `true` when the workspace is open as a full panel or actively expanding from the
-    /// mini-capsule, and `false` while parked in the mini-capsule or collapsing toward it.
-    pub fn is_panel_open_or_expanding(&self) -> bool {
-        if self.pending_stage_transition == PendingStageTransition::ExpandingToPanel {
-            return true;
-        }
-        if self.is_closing_to_capsule_idle() {
-            return false;
-        }
-        self.stage == FloatingStage::FullPanel
-    }
-
-    /// Cancels any in-flight async geometry, morph, or hover tasks and returns a fresh generation token.
+    /// Cancels any in-flight async geometry or morph tasks and returns a fresh generation token.
     pub(super) fn cancel_pending_geometry(&mut self) -> u64 {
         self.geom_gen = self.geom_gen.wrapping_add(1);
         self.window_geom_task = None;
-        self.hover_open_task = None;
-        self.capsule_collapse_task = None;
         self.pending_stage_transition = PendingStageTransition::None;
         self.locked_shell_rect = None;
         self.locked_shell_hide_content = false;
@@ -355,27 +228,21 @@ impl AppWorkspaceView {
     }
 
     /// Computes the stage-aware minimum logical visual dimensions `(min_w, min_h)` enforced during
-    /// interactive OS window border resizing so dual-pane mode never narrows below `560px` and
-    /// bounces back on release, while capsule and morph transitions freely shrink down to `38x38`.
-    pub const fn stage_min_visual_size(
-        is_capsule_or_morphing: bool,
-        is_dual_or_settings: bool,
-    ) -> (f32, f32) {
-        if is_capsule_or_morphing {
-            (CAPSULE_IDLE_WIDTH, CAPSULE_IDLE_WIDTH)
-        } else if is_dual_or_settings {
-            (AppConfig::DUAL_WIDTH_MIN, AppConfig::WINDOW_HEIGHT_MIN)
-        } else {
+    /// interactive OS window border resizing so dual-pane mode never narrows below `688px` and
+    /// bounces back on release, while drawer morph transitions freely shrink to slim width.
+    pub const fn stage_min_visual_size(is_morphing: bool, is_dual_or_settings: bool) -> (f32, f32) {
+        if is_morphing || !is_dual_or_settings {
             (AppConfig::SLIM_WIDTH_MIN, AppConfig::WINDOW_HEIGHT_MIN)
+        } else {
+            (AppConfig::DUAL_WIDTH_MIN, AppConfig::WINDOW_HEIGHT_MIN)
         }
     }
 
     pub(super) fn sync_stage_min_visual_size(&mut self, cx: &App) {
-        let is_capsule_or_morphing =
-            self.stage == FloatingStage::MiniCapsuleIdle || self.is_morphing_or_locked();
+        let is_morphing = self.is_morphing_or_locked();
         let is_dual_or_settings =
             self.page == ActivePage::Settings || !self.history.read(cx).is_slim();
-        let desired = Self::stage_min_visual_size(is_capsule_or_morphing, is_dual_or_settings);
+        let desired = Self::stage_min_visual_size(is_morphing, is_dual_or_settings);
         if (desired.0 - self.last_synced_min_visual_size.0).abs() > 0.5
             || (desired.1 - self.last_synced_min_visual_size.1).abs() > 0.5
         {
@@ -389,11 +256,6 @@ impl AppWorkspaceView {
 
     pub fn set_window_pinned(&mut self, pinned: bool, cx: &mut Context<'_, Self>) -> bool {
         self.window_pinned = pinned;
-        if pinned {
-            self.hover_expanded_panel = false;
-        } else if !self.is_pointer_over {
-            self.hover_left_at = Some(Instant::now());
-        }
         self.history
             .update(cx, |h, cx| h.set_window_pinned(pinned, cx));
         cx.notify();
@@ -439,18 +301,6 @@ impl AppWorkspaceView {
         created
     }
 
-    /// Returns `true` when resting quietly in mini-capsule standby with no active animations.
-    pub fn is_quiet_capsule_idle(&self) -> bool {
-        self.stage == FloatingStage::MiniCapsuleIdle
-            && !self.is_pointer_over
-            && !self.pending_stage_transition.is_active()
-            && self.locked_shell_rect.is_none()
-            && self.shell_morph.is_none()
-            && self.capsule_scale_spring.is_none()
-            && self.capsule_pulse_start.is_none()
-            && self.page_transition.is_none()
-    }
-
     pub fn release_full_preview_image(&mut self, cx: &mut Context<'_, Self>) -> Option<Arc<Image>> {
         self.history
             .update(cx, |h, _cx| h.release_full_preview_image())
@@ -484,28 +334,25 @@ impl AppWorkspaceView {
         &mut self,
         history_changed: bool,
         config_changed: bool,
-        update_changed: bool,
+        ocr_download_changed: bool,
         toast_changed: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         if config_changed {
             let cfg = self.runtime.snapshot_config();
-            self.capsule_expand_trigger = cfg.capsule_expand_trigger;
             self.sync_theme_transition(window, cx);
             let next_scale_pct = cfg.normalized_ui_scale_percent();
             if next_scale_pct != self.active_ui_scale_percent {
                 self.active_ui_scale_percent = next_scale_pct;
-                if self.stage == FloatingStage::FullPanel {
-                    let target_w =
-                        if self.page == ActivePage::Settings || !self.history.read(cx).is_slim() {
-                            self.dual_width()
-                        } else {
-                            self.slim_width()
-                        };
-                    let target_h = self.base_height_for_monitor(window.scale_factor());
-                    self.schedule_clamped_resize(target_w, target_h, None, false, window, cx);
-                }
+                let target_w =
+                    if self.page == ActivePage::Settings || !self.history.read(cx).is_slim() {
+                        self.dual_width()
+                    } else {
+                        self.slim_width()
+                    };
+                let target_h = self.base_height_for_monitor(window.scale_factor());
+                self.schedule_clamped_resize(target_w, target_h, None, false, window, cx);
             }
             self.history.update(cx, |view, cx| {
                 view.refresh_locale_placeholders(window, cx);
@@ -525,21 +372,12 @@ impl AppWorkspaceView {
         }
 
         if history_changed {
-            if self.stage == FloatingStage::MiniCapsuleIdle {
-                self.history_snapshot_dirty = true;
-                self.capsule_pulse_start = Some(Instant::now());
-                self.schedule_animation_frame(window, cx);
-            } else if self.page == ActivePage::Settings {
+            if self.page == ActivePage::Settings {
                 self.history_snapshot_dirty = true;
                 if let Some(settings) = &self.settings {
                     settings.update(cx, |view, cx| {
                         view.refresh_active_tab_metrics();
                         cx.notify();
-                    });
-                }
-                if !self.runtime.render_snapshot().vault_unlocked {
-                    self.history.update(cx, |view, cx| {
-                        view.clear_vault_editor_if_locked(window, cx);
                     });
                 }
             } else {
@@ -548,7 +386,7 @@ impl AppWorkspaceView {
                     view.refresh_items(cx);
                 });
             }
-        } else if update_changed {
+        } else if ocr_download_changed {
             self.history.update(cx, |_, cx| cx.notify());
             if let Some(settings) = &self.settings {
                 settings.update(cx, |_, cx| cx.notify());
@@ -573,7 +411,7 @@ impl AppWorkspaceView {
             }
             return;
         }
-        if self.stage == FloatingStage::MiniCapsuleIdle || self.is_morphing_or_locked() {
+        if self.is_morphing_or_locked() {
             self.pending_height_persist = None;
             self.pending_width_persist = None;
             return;
@@ -677,147 +515,20 @@ impl AppWorkspaceView {
         if !self.drag.on_mouse_move(ev, window, cx) {
             return;
         }
-        if let Some(pos) = self.runtime.platform.display.cursor_screen_pos() {
-            self.drag_velocity.record(pos, Instant::now());
-        }
-        if self.shell_morph.is_some() || self.hover_open_task.is_some() {
+        if self.shell_morph.is_some() {
             let _ = self.cancel_pending_geometry();
             self.history
                 .update(cx, |h, cx| h.set_drawer_transition(None, cx));
         }
-        if self.stage == FloatingStage::MiniCapsuleIdle {
-            self.capsule_collapse_task = None;
-            self.sync_capsule_scale_target(window, cx);
-        }
     }
 
-    fn arm_delayed_capsule_collapse(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
-        let delay_ms = self.runtime.snapshot_config().capsule_collapse_delay_ms;
-        let geom_token = self.geom_gen;
-        let win_handle = window.window_handle();
-        self.capsule_collapse_task = Some(cx.spawn(async move |weak, cx| {
-            if delay_ms > 0 {
-                cx.background_executor()
-                    .timer(Duration::from_millis(delay_ms))
-                    .await;
-            }
-            let _ = win_handle.update(cx, |_, window, cx| {
-                let _ = weak.update(cx, |ws, cx| {
-                    if ws.geom_gen != geom_token || ws.is_pointer_over || is_blind_dragging() {
-                        return;
-                    }
-                    if ws.stage == FloatingStage::FullPanel {
-                        let already_closing =
-                            ws.shell_morph.is_some_and(|m| m.is_closing_to_idle());
-                        let lock = ws.hover_expand_lock_state(window, cx);
-                        if cbx_shell_fsm::should_promote_hover_expanded_to_focused(lock) {
-                            ws.hover_expanded_panel = false;
-                            ws.is_focused = true;
-                        } else if cbx_shell_fsm::should_collapse_hover_expanded_panel(
-                            cbx_shell_fsm::HoverExpandedCollapseInput {
-                                lock,
-                                already_closing,
-                                pointer_over_any_surface: ws.is_pointer_over,
-                                elapsed_since_leave: Some(Duration::from_millis(delay_ms)),
-                                collapse_delay: Duration::from_millis(delay_ms),
-                            },
-                        ) {
-                            ws.enter_mini_capsule_idle(window, cx);
-                        }
-                    }
-                });
-            });
-        }));
-    }
-
-    pub fn finish_blind_drag(&mut self, window: &Window, cx: &mut Context<'_, Self>) -> bool {
-        let now = Instant::now();
-        let release_velocity = self.drag_velocity.velocity_px_per_sec(now);
-        self.drag_velocity.reset();
+    pub fn finish_blind_drag(&mut self, _window: &Window, _cx: &mut Context<'_, Self>) -> bool {
         let was_dragging = self.drag.on_mouse_up();
-        if was_dragging {
-            self.hover_entered_at = None;
-            self.hover_left_at = None;
-            self.capsule_collapse_task = None;
-            let scale = window.scale_factor().max(0.5);
-            let auto_snap = self.runtime.snapshot_config().auto_edge_snap;
-            let snap_phys = if auto_snap {
-                (CAPSULE_SNAP_THRESHOLD_LOGICAL * scale).round() as i32
-            } else {
-                0
-            };
-            let platform = &self.runtime.platform;
-            if self.stage == FloatingStage::MiniCapsuleIdle {
-                let phys_margin = (CAPSULE_DOCK_MARGIN_LOGICAL * scale).round() as i32;
-                if let (Some(cur_rect), Some(work)) = (
-                    platform.window_frame.main_window_visual_rect(),
-                    platform.display.main_window_monitor_work_area(),
-                ) {
-                    let outcome = compute_capsule_snap_after_drag_with_velocity(
-                        ScreenRect::from_tuple(cur_rect),
-                        ScreenRect::from_tuple(work),
-                        phys_margin,
-                        snap_phys,
-                        scale,
-                        release_velocity,
-                    );
-                    let moved_to_snap = cur_rect.0 != outcome.vis_x || cur_rect.1 != outcome.vis_y;
-                    let size_changed = (cur_rect.2 - cur_rect.0) != outcome.phys_w
-                        || (cur_rect.3 - cur_rect.1) != outcome.phys_h;
-                    let geom_token = self.geom_gen;
-                    let target_x = outcome.vis_x;
-                    let target_y = outcome.vis_y;
-                    let target_w = outcome.phys_w;
-                    let target_h = outcome.phys_h;
-                    let move_gen = Rc::clone(self.drag.move_gen());
-                    let next_move = move_gen.get().wrapping_add(1);
-                    move_gen.set(next_move);
-                    cx.spawn(async move |this, cx| {
-                        let still_valid = this
-                            .read_with(cx, |ws, _| ws.geom_gen == geom_token)
-                            .unwrap_or(false);
-                        if !still_valid || move_gen.get() != next_move {
-                            return;
-                        }
-                        if size_changed {
-                            sync_native_shadow_region_scaled(scale, CAPSULE_IDLE_RADIUS);
-                            let _ = global_platform_bundle()
-                                .window_frame
-                                .apply_main_window_visual_bounds(
-                                    target_x, target_y, target_w, target_h, None,
-                                );
-                        } else {
-                            let _ = global_platform_bundle()
-                                .window_frame
-                                .move_main_window_visual_to(target_x, target_y);
-                        }
-                    })
-                    .detach();
-                    self.free_capsule_panel_offset = None;
-                    self.capsule_placement = outcome.placement;
-                    if moved_to_snap || size_changed {
-                        self.trigger_capsule_settle_bounce(-2.2, window, cx);
-                    } else {
-                        self.sync_capsule_scale_target(window, cx);
-                    }
-                    cx.notify();
-                }
-            } else if let Some((pl, pt, pr, pb)) = platform.window_frame.main_window_visual_rect() {
-                self.runtime.persist_window_origin((pl, pt));
-                let (next_placement, next_offset) = update_placement_after_panel_drag(
-                    ScreenRect::from_tuple((pl, pt, pr, pb)),
-                    platform
-                        .display
-                        .main_window_monitor_work_area()
-                        .map(ScreenRect::from_tuple),
-                    self.capsule_placement,
-                    self.free_capsule_panel_offset,
-                    scale,
-                    snap_phys,
-                );
-                self.capsule_placement = next_placement;
-                self.free_capsule_panel_offset = next_offset;
-            }
+        if was_dragging
+            && let Some((pl, pt, _, _)) =
+                self.runtime.platform.window_frame.main_window_visual_rect()
+        {
+            self.runtime.persist_window_origin((pl, pt));
         }
         was_dragging
     }
@@ -839,12 +550,8 @@ impl Render for AppWorkspaceView {
         self.sync_stage_min_visual_size(cx);
 
         let palette = self.rendered_palette.clone();
-        let is_capsule_mode = self.stage == FloatingStage::MiniCapsuleIdle;
 
-        if !is_capsule_mode
-            && !self.is_morphing_or_locked()
-            && USER_RESIZE_ARMED.load(Ordering::Acquire)
-        {
+        if !self.is_morphing_or_locked() && USER_RESIZE_ARMED.load(Ordering::Acquire) {
             let observed_h =
                 (f32::from(window.viewport_size().height) - window_shadow_margin() * 2.0).round();
             if observed_h >= AppConfig::WINDOW_HEIGHT_MIN {
@@ -881,11 +588,9 @@ impl Render for AppWorkspaceView {
         let viewport_visual_h =
             (f32::from(window.viewport_size().height) - window_shadow_margin() * 2.0).max(1.0);
 
-        // Viewport-aware handoff guard: when a growing morph (`Capsule -> Panel` or `Slim -> Dual`)
+        // Viewport-aware handoff guard: when a growing morph (`Slim -> Dual` / `Slim -> Settings`)
         // is waiting for the OS window resize to land, keep rendering cleanly at `.size_full()` until
-        // the viewport actually matches `(inner_w, inner_h)` — eliminating offscreen blank frames on
-        // macOS/Linux. The first frame that observes the resized viewport immediately releases the
-        // hold so the spring starts from exact `p = 0.0` without polling stalls.
+        // the viewport actually matches `(inner_w, inner_h)`.
         let mut waiting_for_grow_viewport = false;
         if let Some(morph) = self.shell_morph.as_mut()
             && morph.hold_at_start
@@ -907,56 +612,14 @@ impl Render for AppWorkspaceView {
             .then(|| self.shell_morph.map(|m| (m, m.sample(now))))
             .flatten();
 
-        // Viewport-aware shrink guard: while `locked_shell_rect` holds the settled shrunk rect on
-        // platforms without a DWM freeze curtain, keep rendering at `(lx, ly, lw, lh)` while the OS
-        // window is still large, and automatically switch to `.size_full()` the instant the window
-        // viewport shrinks to `(lw, lh)` — eliminating giant-capsule and stretched-slim flashes.
         let locked_rect = self.locked_shell_rect.filter(|&(_, _, lw, lh)| {
             !is_viewport_ready_for_target(viewport_visual_w, viewport_visual_h, lw, lh)
         });
-        let render_as_idle_capsule = is_capsule_mode
-            || (waiting_for_grow_viewport
-                && self.shell_morph.is_some_and(|m| m.is_capsule_morph()));
 
-        let capsule_scale = if render_as_idle_capsule {
-            if let Some((mut spring, last_at)) = self.capsule_scale_spring {
-                let dt = now.saturating_duration_since(last_at).as_secs_f32();
-                spring.step(dt).clamp(0.88, 1.18)
-            } else {
-                self.capsule_scale_target.clamp(0.88, 1.18)
-            }
-        } else {
-            1.0
-        };
-
-        let capsule_openness = morph_sample.and_then(|(m, (_, _, _, _, _, p, _))| {
-            let (from_open, to_open) = m.capsule_openness?;
-            Some(lerp_f32(from_open, to_open, p).clamp(0.0, 1.0))
-        });
-        let (morph_content_opacity, capsule_glass_blend) = compute_capsule_morph_blend(
-            render_as_idle_capsule,
-            capsule_openness,
-            self.locked_shell_hide_content,
-        );
-        let morph_fade_only = morph_sample
-            .filter(|(m, _)| m.fade_content && m.capsule_openness.is_none())
-            .map(|(_, (_, _, _, _, _, p, _))| (0.24 + p * 0.76).clamp(0.0, 1.0));
-        let effective_panel_opacity = morph_fade_only.unwrap_or(morph_content_opacity);
-
-        let capsule_pulse_strength = if render_as_idle_capsule {
-            self.capsule_pulse_start.map_or(0.0, |start| {
-                let t = (now.saturating_duration_since(start).as_secs_f32() * 1000.0
-                    / CAPSULE_PULSE_MS)
-                    .clamp(0.0, 1.0);
-                if t < 0.25 {
-                    t / 0.25
-                } else {
-                    1.0 - (t - 0.25) / 0.75
-                }
-            })
-        } else {
-            0.0
-        };
+        let effective_panel_opacity = morph_sample
+            .filter(|(m, _)| m.fade_content)
+            .map(|(_, (_, _, _, _, _, p, _))| (0.24 + p * 0.76).clamp(0.0, 1.0))
+            .unwrap_or(1.0);
 
         let scale = window.scale_factor().max(0.5);
         let pad = window_shadow_margin();
@@ -972,164 +635,84 @@ impl Render for AppWorkspaceView {
         let snapped_morph_rect =
             morph_sample.map(|(_, (mx, my, mw, mh, _, _, _))| snapped_shell_rect(mx, my, mw, mh));
 
-        let body: AnyElement = if render_as_idle_capsule {
-            let act = Rc::clone(&self.on_action);
-            let queue_snap = self.runtime.paste_queue_snapshot();
-            render_idle_mini_capsule(
-                self.capsule_placement.is_horizontal(),
-                capsule_scale,
-                1.0,
-                capsule_pulse_strength,
-                queue_snap,
-                &palette,
-                Rc::new(move || act(ShellAction::CapsuleExpandFull)),
-            )
-        } else {
-            let base_content = match self.page {
-                ActivePage::History => self.history.clone().into_any_element(),
-                ActivePage::Settings => self.settings.clone().map_or_else(
-                    || self.history.clone().into_any_element(),
-                    |s| s.into_any_element(),
-                ),
-            };
-            let content_with_morph = if let Some((m, (mx, my, _, _, _, _, _))) = morph_sample {
-                if m.fluid_drawer.is_some() {
-                    div()
-                        .size_full()
-                        .opacity(effective_panel_opacity)
-                        .child(base_content)
-                        .into_any_element()
-                } else {
-                    let (snapped_mx, snapped_my) = snapped_morph_rect
-                        .map_or((mx, my), |(left, top, _, _)| (left - pad, top - pad));
-                    let (content_left, content_top) = if let Some(openness) = capsule_openness {
-                        let (cl, ct) = compute_morph_content_offset(
-                            snapped_mx,
-                            snapped_my,
-                            m.inner_w,
-                            m.inner_h,
-                            m.capsule_anchor,
-                            openness,
-                        );
-                        (
-                            snap_to_physical_px(cl, scale),
-                            snap_to_physical_px(ct, scale),
-                        )
-                    } else {
-                        (0.0, 0.0)
-                    };
-                    div()
-                        .relative()
-                        .size_full()
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .absolute()
-                                .left(px(content_left))
-                                .top(px(content_top))
-                                .w(px(m.inner_w))
-                                .h(px(m.inner_h))
-                                .opacity(effective_panel_opacity)
-                                .child(base_content),
-                        )
-                        .into_any_element()
-                }
-            } else if self.locked_shell_hide_content {
+        let base_content = match self.page {
+            ActivePage::History => self.history.clone().into_any_element(),
+            ActivePage::Settings => self.settings.clone().map_or_else(
+                || self.history.clone().into_any_element(),
+                |s| s.into_any_element(),
+            ),
+        };
+        let content_with_morph = if let Some((m, _)) = morph_sample {
+            if m.fluid_drawer.is_some() {
                 div()
                     .size_full()
-                    .opacity(0.0)
+                    .opacity(effective_panel_opacity)
                     .child(base_content)
                     .into_any_element()
             } else {
-                base_content
-            };
-            let staged_panel = if let Some(tr) = self.page_transition {
-                let p = tr.sample_progress(now);
-                let offset_x = if tr.to_settings {
-                    lerp_f32(MotionSpec::SETTINGS_ENTER_SLIDE_X, 0.0, p)
-                } else {
-                    lerp_f32(MotionSpec::SETTINGS_EXIT_SLIDE_X, 0.0, p)
-                };
-                div()
-                    .relative()
-                    .left(px(offset_x))
-                    .size_full()
-                    .opacity(p)
-                    .child(content_with_morph)
-                    .into_any_element()
-            } else {
-                content_with_morph
-            };
-            if capsule_glass_blend > 0.01 {
-                let act = Rc::clone(&self.on_action);
-                let queue_snap = self.runtime.paste_queue_snapshot();
-                let (cap_w, cap_h) = self.capsule_placement.capsule_logical_size();
-                let morph_icon_scale = morph_sample.map_or(1.0, |(m, _)| {
-                    lerp_f32(1.0, m.capsule_start_icon_scale, capsule_glass_blend)
-                });
-                let capsule_overlay = render_idle_mini_capsule(
-                    self.capsule_placement.is_horizontal(),
-                    morph_icon_scale,
-                    capsule_glass_blend,
-                    0.0,
-                    queue_snap,
-                    &palette,
-                    Rc::new(move || act(ShellAction::CapsuleExpandFull)),
-                );
                 div()
                     .relative()
                     .size_full()
-                    .child(staged_panel)
+                    .overflow_hidden()
                     .child(
                         div()
                             .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .opacity(capsule_glass_blend)
-                            .child(div().w(px(cap_w)).h(px(cap_h)).child(capsule_overlay)),
+                            .left(px(0.0))
+                            .top(px(0.0))
+                            .w(px(m.inner_w))
+                            .h(px(m.inner_h))
+                            .opacity(effective_panel_opacity)
+                            .child(base_content),
                     )
                     .into_any_element()
-            } else {
-                staged_panel
             }
+        } else if self.locked_shell_hide_content {
+            div()
+                .size_full()
+                .opacity(0.0)
+                .child(base_content)
+                .into_any_element()
+        } else {
+            base_content
+        };
+        let body = if let Some(tr) = self.page_transition {
+            let p = tr.sample_progress(now);
+            let offset_x = if tr.to_settings {
+                lerp_f32(MotionSpec::SETTINGS_ENTER_SLIDE_X, 0.0, p)
+            } else {
+                lerp_f32(MotionSpec::SETTINGS_EXIT_SLIDE_X, 0.0, p)
+            };
+            div()
+                .relative()
+                .left(px(offset_x))
+                .size_full()
+                .opacity(p)
+                .child(content_with_morph)
+                .into_any_element()
+        } else {
+            content_with_morph
         };
 
-        let shell_radius = if render_as_idle_capsule || self.locked_shell_hide_content {
-            999.0
-        } else if let Some((_, (_, _, _, _, r, _, _))) = morph_sample {
+        let shell_radius = if let Some((_, (_, _, _, _, r, _, _))) = morph_sample {
             r
         } else {
             LayoutSpec::WINDOW_RADIUS
         };
 
-        let morph_hover_glow = morph_sample.is_some_and(|(m, _)| m.capsule_hover_glow);
-        let blended_glass = capsule_liquid_glass_style_blended(
-            &palette,
-            (render_as_idle_capsule && self.is_pointer_over) || morph_hover_glow,
-            render_as_idle_capsule && is_blind_dragging(),
-            capsule_pulse_strength,
-            capsule_glass_blend,
-        );
-        let shell_bg = blended_glass.bg;
-        let shell_shadows = blended_glass.shadows;
+        let panel_shadows = match self.effective_popup_position {
+            WindowPopupPosition::FollowCursor => palette.cursor_popup_shadows(),
+            _ => palette.window_shadows(),
+        };
 
         let mut shell_el = div()
             .id("clipboardx-window-shell")
             .font_family(ui_font_family())
             .rounded(px(shell_radius))
-            .bg(shell_bg)
-            .shadow(shell_shadows)
+            .bg(palette.bg_window)
+            .shadow(panel_shadows)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, window, _| {
-                    this.hover_open_task = None;
-                    this.capsule_collapse_task = None;
-                    this.drag_velocity.reset();
-                    if let Some(pos) = this.runtime.platform.display.cursor_screen_pos() {
-                        this.drag_velocity.record(pos, Instant::now());
-                    }
                     this.drag.on_mouse_down(ev.position, window.scale_factor());
                     (this.on_action)(ShellAction::WakeStandby);
                 }),
@@ -1148,94 +731,12 @@ impl Render for AppWorkspaceView {
                     .overflow_hidden()
                     .child(body),
             )
-            .when(
-                !render_as_idle_capsule && !self.is_morphing_or_locked(),
-                |el| el.children(window_resize_handles()),
-            );
+            .when(!self.is_morphing_or_locked(), |el| {
+                el.children(window_resize_handles())
+            });
 
-        shell_el = shell_el.on_hover(cx.listener(|this, hovered: &bool, window, cx| {
-            let now = Instant::now();
-            if *hovered {
-                this.capsule_collapse_task = None;
-                if this.stage == FloatingStage::MiniCapsuleIdle {
-                    this.runtime.remember_foreground_window();
-                    (this.on_action)(ShellAction::WakeStandby);
-                    this.is_pointer_over = true;
-                    if !this.suppress_hover_until_leave
-                        && !this.pending_stage_transition.is_active()
-                        && !is_blind_dragging()
-                    {
-                        this.hover_entered_at = Some(now);
-                        this.hover_left_at = None;
-                        this.sync_capsule_scale_target(window, cx);
-                        if this.capsule_expand_trigger == CapsuleExpandTrigger::Hover {
-                            let geom_token = this.geom_gen;
-                            let win_handle = window.window_handle();
-                            this.hover_open_task = Some(cx.spawn(async move |weak, cx| {
-                                cx.background_executor()
-                                    .timer(Duration::from_millis(MotionSpec::CAPSULE_HOVER_OPEN_MS))
-                                    .await;
-                                let _ = win_handle.update(cx, |_, window, cx| {
-                                    let _ = weak.update(cx, |ws, cx| {
-                                        if ws.geom_gen == geom_token
-                                            && ws.stage == FloatingStage::MiniCapsuleIdle
-                                            && ws.is_pointer_over
-                                            && !ws.suppress_hover_until_leave
-                                            && !ws.pending_stage_transition.is_active()
-                                            && !is_blind_dragging()
-                                            && ws.capsule_expand_trigger
-                                                == CapsuleExpandTrigger::Hover
-                                        {
-                                            ws.restore_full_panel(true, true, window, cx);
-                                        }
-                                    });
-                                });
-                            }));
-                        }
-                        cx.notify();
-                    }
-                } else {
-                    let was_closing = this.shell_morph.is_some_and(|m| m.is_closing_to_idle());
-                    if !this.is_pointer_over {
-                        this.is_pointer_over = true;
-                        this.hover_entered_at = Some(now);
-                        this.hover_left_at = None;
-                    }
-                    if was_closing
-                        && !this.suppress_hover_until_leave
-                        && !is_blind_dragging()
-                        && this.capsule_expand_trigger == CapsuleExpandTrigger::Hover
-                    {
-                        this.restore_full_panel(true, true, window, cx);
-                    } else {
-                        cx.notify();
-                    }
-                }
-            } else if this.stage == FloatingStage::MiniCapsuleIdle {
-                this.hover_open_task = None;
-                this.is_pointer_over = false;
-                this.suppress_hover_until_leave = false;
-                this.hover_left_at = Some(now);
-                this.hover_entered_at = None;
-                this.sync_capsule_scale_target(window, cx);
-                cx.notify();
-            } else if this
-                .runtime
-                .platform
-                .window_focus
-                .is_cursor_over_main_window()
-                .is_none()
-                && this.is_pointer_over
-            {
-                this.is_pointer_over = false;
-                this.suppress_hover_until_leave = false;
-                this.hover_left_at = Some(now);
-                this.hover_entered_at = None;
-                if this.hover_expanded_panel {
-                    this.arm_delayed_capsule_collapse(window, cx);
-                }
-                cx.notify();
-            }
+        shell_el = shell_el.on_hover(cx.listener(|this, hovered: &bool, _, _| {
+            this.is_pointer_over = *hovered;
         }));
 
         if let Some((left, top, width, height)) = snapped_locked_rect {
@@ -1359,13 +860,9 @@ mod tests {
 
     #[test]
     fn viewport_handoff_guard_blocks_offscreen_grow_and_giant_shrink_frames() {
-        // Growing from 38x58 capsule to 700x440 panel: must hold until resize lands.
-        assert!(!is_viewport_ready_for_target(38.0, 58.0, 700.0, 440.0));
-        assert!(is_viewport_ready_for_target(700.0, 440.0, 700.0, 440.0));
-
-        // Shrinking from 700x440 panel to 38x58 capsule: must stay locked until OS window shrinks.
-        assert!(!is_viewport_ready_for_target(700.0, 440.0, 38.0, 58.0));
-        assert!(is_viewport_ready_for_target(38.0, 58.0, 38.0, 58.0));
+        // Growing from 336x440 slim to 768x440 dual: must hold until resize lands.
+        assert!(!is_viewport_ready_for_target(336.0, 440.0, 768.0, 440.0));
+        assert!(is_viewport_ready_for_target(768.0, 440.0, 768.0, 440.0));
 
         // Shrinking from 768x440 dual to 336x440 slim: must stay locked until width shrinks.
         assert!(!is_viewport_ready_for_target(768.0, 440.0, 336.0, 440.0));

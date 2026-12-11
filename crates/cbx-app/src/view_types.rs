@@ -1,13 +1,12 @@
 //! Shared cross-view request and hover-preview target contracts decoupling
-//! `history`, `vault`, `settings`, and `shell`.
+//! `history`, `settings`, and `shell`.
 
-use cbx_model::{ClipItemId, VaultEntryId};
+use cbx_model::ClipItemId;
 
 /// Target item kind for the slim-mode external hover preview popup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HoverPreviewTarget {
     Clip(ClipItemId),
-    Vault(VaultEntryId),
 }
 
 /// Request payload emitted when hovering or keyboard-navigating rows in slim mode.
@@ -27,8 +26,6 @@ pub enum PanelRequest {
     HideWindow,
     AfterPaste,
     OpenSettings,
-    OpenSettingsAbout,
-    OpenSettingsReleaseNotes,
     ToggleCompact,
     ToggleWindowPin,
     PinToScreen(ClipItemId),
@@ -39,5 +36,4 @@ pub enum PanelRequest {
         row_top_logical_y: f32,
     },
     CloseExternalContextMenu,
-    StartScreenColorPick,
 }

@@ -83,7 +83,7 @@ impl HoverCardGeometry {
 /// Complete render specification passed to `HoverPreviewPopupView`.
 #[derive(Clone)]
 pub struct HoverPreviewSpec {
-    pub content: HoverPreviewContent,
+    pub content: Option<HoverPreviewContent>,
     pub geometry: HoverCardGeometry,
     pub opened_on_left: bool,
     pub anchor_row_center_y: i32,
@@ -139,7 +139,7 @@ pub fn hover_zoom_percent(zoom_steps: i32) -> u32 {
 }
 
 /// Computes adaptive card dimensions scaled smoothly by `zoom_steps` across every clipboard
-/// and vault hover preview card subtype.
+/// hover preview card subtype.
 pub fn compute_spec_geometry_with_zoom(
     content: &HoverPreviewContent,
     zoom_steps: i32,
@@ -204,16 +204,16 @@ pub fn compute_spec_geometry_with_zoom(
             ClipKind::Files => true,
             ClipKind::Image => false,
             ClipKind::Text | ClipKind::RichText => match item.summary.subtype {
-                SmartSubtype::Color | SmartSubtype::Timestamp => false,
+                SmartSubtype::Timestamp => false,
                 SmartSubtype::Base64 => image.is_none(),
                 SmartSubtype::Plain
+                | SmartSubtype::Color
                 | SmartSubtype::Code
                 | SmartSubtype::Json
                 | SmartSubtype::Url
                 | SmartSubtype::Jwt => true,
             },
         },
-        HoverPreviewContent::Vault(_) => false,
     };
 
     let extra_h = if expandable_lines && steps > 0 {
@@ -247,7 +247,7 @@ pub fn compute_hover_image_geometry(orig_w: u32, orig_h: u32) -> HoverCardGeomet
     HoverCardGeometry::compact_image(fitted_w, HOVER_IMG_DEFAULT_HEIGHT)
 }
 
-/// Computes default adaptive card dimensions for any clipboard item or unlocked vault row metadata.
+/// Computes default adaptive card dimensions for any clipboard item.
 pub fn compute_spec_geometry(content: &HoverPreviewContent) -> HoverCardGeometry {
     match content {
         HoverPreviewContent::Clip {
@@ -268,7 +268,6 @@ pub fn compute_spec_geometry(content: &HoverPreviewContent) -> HoverCardGeometry
                 HoverCardGeometry::structured(320.0, h)
             }
             ClipKind::Text | ClipKind::RichText => match item.summary.subtype {
-                SmartSubtype::Color => HoverCardGeometry::structured(320.0, 178.0),
                 SmartSubtype::Url => {
                     let param_rows = prepared
                         .url_parts
@@ -301,7 +300,7 @@ pub fn compute_spec_geometry(content: &HoverPreviewContent) -> HoverCardGeometry
                     let h = (76.0 + lines * 16.5).round().clamp(128.0, 316.0);
                     HoverCardGeometry::structured(340.0, h)
                 }
-                SmartSubtype::Plain => {
+                SmartSubtype::Plain | SmartSubtype::Color => {
                     let sample = if prepared.plain_truncated.is_empty() {
                         item.summary.preview_text.as_str()
                     } else {
@@ -322,10 +321,6 @@ pub fn compute_spec_geometry(content: &HoverPreviewContent) -> HoverCardGeometry
                 }
             },
         },
-        HoverPreviewContent::Vault(entry) => {
-            let has_note = !entry.note.trim().is_empty();
-            HoverCardGeometry::structured(296.0, if has_note { 178.0 } else { 148.0 })
-        }
     }
 }
 
@@ -335,13 +330,13 @@ pub(super) fn extract_hover_selectable_text(
     mask_sensitive: bool,
 ) -> String {
     let raw = match &spec.content {
-        HoverPreviewContent::Clip { item, prepared, .. } => {
+        Some(HoverPreviewContent::Clip { item, prepared, .. }) => {
             if mask_sensitive && let Some(sensitive) = prepared.semantic.sensitive.as_ref() {
                 return sensitive.masked_preview.clone();
             }
             match item.summary.kind {
                 ClipKind::Text | ClipKind::RichText => match item.summary.subtype {
-                    SmartSubtype::Plain => prepared.plain_truncated.as_str(),
+                    SmartSubtype::Plain | SmartSubtype::Color => prepared.plain_truncated.as_str(),
                     SmartSubtype::Code | SmartSubtype::Json => prepared.code_visible.as_str(),
                     SmartSubtype::Base64 => prepared.base64_decoded_truncated.as_str(),
                     _ => "",
@@ -349,7 +344,7 @@ pub(super) fn extract_hover_selectable_text(
                 ClipKind::Image | ClipKind::Files => item.summary.ocr_text.trim(),
             }
         }
-        HoverPreviewContent::Vault(_) => "",
+        None => "",
     };
     clamp_textarea_preview_text(raw)
 }
@@ -358,7 +353,7 @@ pub(super) fn extract_hover_selectable_text(
 mod tests {
     use std::rc::Rc;
 
-    use cbx_model::{ClipItem, ClipItemId, ClipSummary, VaultEntryId, VaultRowMeta};
+    use cbx_model::{ClipItem, ClipItemId, ClipSummary};
 
     use super::*;
     use crate::history::preview::PreparedPreview;
@@ -419,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn computes_bounded_adaptive_geometry_for_clip_and_vault_kinds() {
+    fn computes_bounded_adaptive_geometry_for_clip_kinds() {
         let short_txt = dummy_clip_item(ClipKind::Text, SmartSubtype::Plain, "hello");
         let prep_short = PreparedPreview::from_item(&short_txt);
         let g_short = compute_spec_geometry(&HoverPreviewContent::Clip {
@@ -449,27 +444,10 @@ mod tests {
         });
         assert_eq!(g_code.card_w, 340.0);
         assert!(g_code.card_h <= HOVER_POPUP_CANVAS_HEIGHT);
-
-        let vault_meta = VaultRowMeta {
-            id: VaultEntryId(3),
-            title: "GitHub".to_owned(),
-            username: "octocat".to_owned(),
-            login_url: String::new(),
-            category: cbx_model::VaultCategory::Common,
-            has_totp: false,
-            note: "work".to_owned(),
-            auto_submit: true,
-            pinyin_index: "github".to_owned(),
-            updated_at_ms: 0,
-        };
-        let g_vault = compute_spec_geometry(&HoverPreviewContent::Vault(Rc::new(vault_meta)));
-        assert_eq!(g_vault.card_w, 296.0);
-        assert_eq!(g_vault.card_h, 178.0);
     }
 
     #[test]
-    fn counterexample_color_and_vault_hover_cards_scale_via_scroll_wheel_alongside_images_and_text()
-    {
+    fn counterexample_color_hover_cards_scale_via_scroll_wheel_alongside_images_and_text() {
         let mut img_item = dummy_clip_item(ClipKind::Image, SmartSubtype::Plain, "");
         img_item.summary.ocr_text = "recognized screenshot text".to_owned();
         let img_prep = PreparedPreview::from_item(&img_item);
@@ -489,8 +467,7 @@ mod tests {
         assert!(enlarged_img.card_h >= 200.0);
         assert!(!enlarged_img.compact_image);
 
-        // Previously `SmartSubtype::Color` and `Vault` hover cards rejected resizing entirely;
-        // wheel zooming now scales them proportionally in both directions.
+        // Legacy color entries now resize like ordinary text previews.
         let mut color_item = dummy_clip_item(ClipKind::Text, SmartSubtype::Color, "#FFFFFF");
         color_item.summary.meta_json = r##"{"color_hex":"#FFFFFF"}"##.to_owned();
         let color_prep = PreparedPreview::from_item(&color_item);
@@ -548,18 +525,6 @@ mod tests {
                 image: None,
                 image_orig_dims: (0, 0),
             },
-            HoverPreviewContent::Vault(Rc::new(VaultRowMeta {
-                id: VaultEntryId(9),
-                title: "Google".to_owned(),
-                username: "user@gmail.com".to_owned(),
-                login_url: String::new(),
-                category: cbx_model::VaultCategory::Common,
-                has_totp: false,
-                note: "primary".to_owned(),
-                auto_submit: true,
-                pinyin_index: "google".to_owned(),
-                updated_at_ms: 0,
-            })),
         ];
 
         for content in &samples {

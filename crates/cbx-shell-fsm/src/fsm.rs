@@ -5,10 +5,9 @@
 
 use std::time::Duration;
 
-use cbx_model::{FilterTab, PlatformCapabilities, WindowBlurBehavior};
+use cbx_model::{FilterTab, PlatformCapabilities};
 
 use crate::focus_stack::{EscResolution, FocusStack, FocusTarget};
-use crate::hover_corridor::{FullscreenCapsuleAction, evaluate_fullscreen_capsule_action};
 use crate::policy::{
     IdleReclaimTier, is_panel_initially_focused_for, next_idle_reclaim_tier,
     resolve_panel_focus_for, should_dismiss_on_blur,
@@ -24,19 +23,10 @@ pub const BLUR_DEBOUNCE_MS: u64 = 120;
 /// outside mouse click is allowed to dismiss the awaiting panel.
 pub const FOREGROUND_LOCK_CLICK_GRACE_MS: u64 = 600;
 
-/// Guard window (milliseconds) suppressing unintended focus re-expansion right after paste standby.
-pub const PASTE_SUPPRESS_FOCUS_EXPAND_MS: u64 = 420;
-
-/// Guard window (milliseconds) suppressing unintended focus re-expansion after toggling standby.
-pub const TOGGLE_HIDE_SUPPRESS_FOCUS_EXPAND_MS: u64 = 360;
-
-/// Guard window (milliseconds) suppressing unintended focus re-expansion after fullscreen exit.
-pub const FULLSCREEN_RESTORE_SUPPRESS_FOCUS_EXPAND_MS: u64 = 600;
-
 /// Lifecycle stage of the floating ClipboardX shell window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanelLifecycle {
-    /// Window is completely hidden or not yet created (`AutoHide` standby).
+    /// Window is completely hidden or not yet created.
     Hidden,
     /// Panel has been presented and is settling initial OS/toolkit focus activation.
     Opening {
@@ -45,21 +35,19 @@ pub enum PanelLifecycle {
     },
     /// Panel is visibly open and actively focused.
     VisibleFocused,
-    /// Window is parked as the compact edge-docked or free mini-capsule.
-    DockedCapsuleIdle { hidden_for_fullscreen: bool },
-    /// Transitional collapse/hide stage converging into `Hidden` or `DockedCapsuleIdle`.
+    /// Transitional hide stage converging into `Hidden`.
     Hiding,
 }
 
 impl PanelLifecycle {
-    /// Returns `true` when the full workspace panel (history, vault, or settings) is visibly open.
+    /// Returns `true` when the full workspace panel (history or settings) is visibly open.
     pub const fn is_panel_visible(self) -> bool {
         matches!(self, Self::Opening { .. } | Self::VisibleFocused)
     }
 
-    /// Returns `true` when the shell is resting in quiet standby (`Hidden` or `DockedCapsuleIdle`).
+    /// Returns `true` when the shell is resting in quiet hidden standby.
     pub const fn is_quiet_standby(self) -> bool {
-        matches!(self, Self::Hidden | Self::DockedCapsuleIdle { .. })
+        matches!(self, Self::Hidden)
     }
 }
 
@@ -113,10 +101,6 @@ pub enum ShellEvent {
     SetPinnedOnTop(bool),
     EnterModalDialog,
     ExitModalDialog,
-    SetBlurBehavior {
-        blur_behavior: WindowBlurBehavior,
-        hide_capsule_in_fullscreen: bool,
-    },
     FocusPollTick {
         now_ms: u64,
         os_fg: bool,
@@ -126,16 +110,7 @@ pub enum ShellEvent {
         mouse_just_pressed: bool,
         has_visual_rect: bool,
     },
-    CapsuleExpandRequested {
-        active_tab: FilterTab,
-        vault_unlocked: bool,
-        now_ms: u64,
-    },
     PasteCompleted {
-        now_ms: u64,
-    },
-    FullscreenPollTick {
-        fullscreen_active: bool,
         now_ms: u64,
     },
     PushFocus(FocusTarget),
@@ -161,12 +136,8 @@ pub enum ShellEffect {
     },
     /// Transitions an already-visible panel to a different surface mode.
     SwitchSurface(PanelSurfaceMode),
-    /// Collapses the floating panel into the docked mini-capsule standby stage.
-    EnterCapsuleStandby,
     /// Hides or destroys the floating panel window completely.
     HidePanelWindow,
-    /// Restores the docked mini-capsule window after a fullscreen application exits.
-    RestoreCapsuleWindow,
     /// Synchronizes the window's native always-on-top z-order attribute.
     SyncWindowTopmost(bool),
     /// Hides or cancels the external hover preview popup.
@@ -196,11 +167,8 @@ pub struct ShellFsm {
     prev_non_settings_surface: PanelSurfaceMode,
     pinned_on_top: bool,
     modal_dialog_depth: u32,
-    blur_behavior: WindowBlurBehavior,
-    hide_capsule_in_fullscreen: bool,
     blur_started_at_ms: Option<u64>,
     suppress_blur_until_ms: Option<u64>,
-    suppress_focus_expand_until_ms: Option<u64>,
     idle_tier: IdleReclaimTier,
     focus_stack: FocusStack,
 }
@@ -212,13 +180,8 @@ impl Default for ShellFsm {
 }
 
 impl ShellFsm {
-    /// Constructs a new [`ShellFsm`] configured with explicit capabilities and initial preferences.
-    pub fn new(
-        caps: PlatformCapabilities,
-        blur_behavior: WindowBlurBehavior,
-        hide_capsule_in_fullscreen: bool,
-        default_slim: bool,
-    ) -> Self {
+    /// Constructs a new [`ShellFsm`] configured with explicit capabilities and initial layout mode.
+    pub fn new(caps: PlatformCapabilities, default_slim: bool) -> Self {
         let initial_surface = if default_slim {
             PanelSurfaceMode::SlimList
         } else {
@@ -231,19 +194,16 @@ impl ShellFsm {
             prev_non_settings_surface: initial_surface,
             pinned_on_top: false,
             modal_dialog_depth: 0,
-            blur_behavior,
-            hide_capsule_in_fullscreen,
             blur_started_at_ms: None,
             suppress_blur_until_ms: None,
-            suppress_focus_expand_until_ms: None,
             idle_tier: IdleReclaimTier::Active,
             focus_stack: FocusStack::new(FocusTarget::ClipList),
         }
     }
 
-    /// Constructs a new [`ShellFsm`] for `caps` with default capsule blur and dual-pane settings.
+    /// Constructs a new [`ShellFsm`] for `caps` with default dual-pane settings.
     pub fn with_capabilities(caps: PlatformCapabilities) -> Self {
-        Self::new(caps, WindowBlurBehavior::DockRightCapsule, true, false)
+        Self::new(caps, false)
     }
 
     pub const fn capabilities(&self) -> &PlatformCapabilities {
@@ -270,24 +230,12 @@ impl ShellFsm {
         self.modal_dialog_depth
     }
 
-    pub const fn blur_behavior(&self) -> WindowBlurBehavior {
-        self.blur_behavior
-    }
-
-    pub const fn hide_capsule_in_fullscreen(&self) -> bool {
-        self.hide_capsule_in_fullscreen
-    }
-
     pub const fn blur_started_at_ms(&self) -> Option<u64> {
         self.blur_started_at_ms
     }
 
     pub const fn suppress_blur_until_ms(&self) -> Option<u64> {
         self.suppress_blur_until_ms
-    }
-
-    pub const fn suppress_focus_expand_until_ms(&self) -> Option<u64> {
-        self.suppress_focus_expand_until_ms
     }
 
     pub const fn idle_tier(&self) -> IdleReclaimTier {
@@ -311,7 +259,7 @@ impl ShellFsm {
     }
 
     pub const fn should_keep_window_topmost(&self) -> bool {
-        self.pinned_on_top || !matches!(self.blur_behavior, WindowBlurBehavior::AutoHide)
+        self.pinned_on_top
     }
 
     /// Advances the shell state machine by one [`ShellEvent`] and returns the ordered side-effects.
@@ -327,11 +275,7 @@ impl ShellFsm {
             } => {
                 self.reconcile_clock(now_ms);
                 if self.lifecycle.is_panel_visible() {
-                    self.enter_standby(
-                        now_ms,
-                        Some(TOGGLE_HIDE_SUPPRESS_FOCUS_EXPAND_MS),
-                        &mut effects,
-                    );
+                    self.enter_standby(&mut effects);
                 } else {
                     let use_slim = compact_override.unwrap_or(default_slim);
                     let target_surface = if use_slim {
@@ -367,11 +311,7 @@ impl ShellFsm {
                     self.focus_stack.replace_root(FocusTarget::ClipList);
                 }
                 if self.lifecycle != PanelLifecycle::Hidden {
-                    self.enter_standby(
-                        now_ms,
-                        Some(TOGGLE_HIDE_SUPPRESS_FOCUS_EXPAND_MS),
-                        &mut effects,
-                    );
+                    self.enter_standby(&mut effects);
                     effects.push(ShellEffect::RestorePreviousForeground);
                 }
             }
@@ -401,7 +341,6 @@ impl ShellFsm {
                 self.idle_tier = IdleReclaimTier::Active;
                 self.blur_started_at_ms = None;
                 self.suppress_blur_until_ms = Some(now_ms.saturating_add(OPEN_BLUR_SUPPRESS_MS));
-                self.suppress_focus_expand_until_ms = None;
 
                 if was_visible {
                     self.focus_stack.push(FocusTarget::SettingsPanel);
@@ -472,39 +411,6 @@ impl ShellFsm {
                 self.modal_dialog_depth = self.modal_dialog_depth.saturating_sub(1);
                 self.blur_started_at_ms = None;
             }
-            ShellEvent::SetBlurBehavior {
-                blur_behavior,
-                hide_capsule_in_fullscreen,
-            } => {
-                self.blur_behavior = blur_behavior;
-                self.hide_capsule_in_fullscreen = hide_capsule_in_fullscreen;
-
-                if let PanelLifecycle::DockedCapsuleIdle {
-                    hidden_for_fullscreen,
-                } = self.lifecycle
-                {
-                    match blur_behavior {
-                        WindowBlurBehavior::AutoHide => {
-                            self.lifecycle = PanelLifecycle::Hidden;
-                            if !hidden_for_fullscreen {
-                                effects.push(ShellEffect::HidePanelWindow);
-                            }
-                        }
-                        WindowBlurBehavior::DockRightCapsule => {
-                            if !hide_capsule_in_fullscreen && hidden_for_fullscreen {
-                                self.lifecycle = PanelLifecycle::DockedCapsuleIdle {
-                                    hidden_for_fullscreen: false,
-                                };
-                                effects.push(ShellEffect::RestoreCapsuleWindow);
-                            }
-                        }
-                    }
-                } else if self.lifecycle.is_panel_visible() {
-                    effects.push(ShellEffect::SyncWindowTopmost(
-                        self.should_keep_window_topmost(),
-                    ));
-                }
-            }
             ShellEvent::FocusPollTick {
                 now_ms,
                 os_fg,
@@ -525,65 +431,14 @@ impl ShellFsm {
                     &mut effects,
                 );
             }
-            ShellEvent::CapsuleExpandRequested {
-                active_tab,
-                vault_unlocked,
-                now_ms,
-            } => {
-                self.reconcile_clock(now_ms);
-                let target_surface = self.sanitized_non_settings_surface();
-                self.open_with_surface(
-                    target_surface,
-                    active_tab,
-                    vault_unlocked,
-                    now_ms,
-                    &mut effects,
-                );
-            }
             ShellEvent::PasteCompleted { now_ms } => {
                 self.reconcile_clock(now_ms);
                 effects.push(ShellEffect::CloseHoverPreview);
                 if !self.pinned_on_top {
-                    self.enter_standby(now_ms, Some(PASTE_SUPPRESS_FOCUS_EXPAND_MS), &mut effects);
+                    self.enter_standby(&mut effects);
                 }
                 effects.push(ShellEffect::RestorePreviousForeground);
                 effects.push(ShellEffect::DispatchPendingAutoPaste);
-            }
-            ShellEvent::FullscreenPollTick {
-                fullscreen_active,
-                now_ms,
-            } => {
-                self.reconcile_clock(now_ms);
-                if let PanelLifecycle::DockedCapsuleIdle {
-                    hidden_for_fullscreen,
-                } = self.lifecycle
-                {
-                    let action = evaluate_fullscreen_capsule_action(
-                        self.hide_capsule_in_fullscreen,
-                        self.blur_behavior,
-                        !hidden_for_fullscreen,
-                        hidden_for_fullscreen,
-                        fullscreen_active,
-                    );
-                    match action {
-                        FullscreenCapsuleAction::None => {}
-                        FullscreenCapsuleAction::HideCapsule => {
-                            self.lifecycle = PanelLifecycle::DockedCapsuleIdle {
-                                hidden_for_fullscreen: true,
-                            };
-                            effects.push(ShellEffect::HidePanelWindow);
-                        }
-                        FullscreenCapsuleAction::RestoreCapsule => {
-                            self.lifecycle = PanelLifecycle::DockedCapsuleIdle {
-                                hidden_for_fullscreen: false,
-                            };
-                            self.suppress_focus_expand_until_ms = Some(
-                                now_ms.saturating_add(FULLSCREEN_RESTORE_SUPPRESS_FOCUS_EXPAND_MS),
-                            );
-                            effects.push(ShellEffect::RestoreCapsuleWindow);
-                        }
-                    }
-                }
             }
             ShellEvent::PushFocus(target) => {
                 self.focus_stack.push(target);
@@ -626,11 +481,7 @@ impl ShellFsm {
                         if self.lifecycle.is_panel_visible()
                             || self.lifecycle == PanelLifecycle::Hiding
                         {
-                            self.enter_standby(
-                                now_ms,
-                                Some(TOGGLE_HIDE_SUPPRESS_FOCUS_EXPAND_MS),
-                                &mut effects,
-                            );
+                            self.enter_standby(&mut effects);
                             effects.push(ShellEffect::RestorePreviousForeground);
                         }
                     }
@@ -672,7 +523,6 @@ impl ShellFsm {
         self.idle_tier = IdleReclaimTier::Active;
         self.blur_started_at_ms = None;
         self.suppress_blur_until_ms = Some(now_ms.saturating_add(OPEN_BLUR_SUPPRESS_MS));
-        self.suppress_focus_expand_until_ms = None;
 
         let focus = if surface == PanelSurfaceMode::InlineSettings {
             if self.surface != PanelSurfaceMode::InlineSettings {
@@ -707,34 +557,16 @@ impl ShellFsm {
         effects.push(ShellEffect::ApplyFocus(focus));
     }
 
-    fn enter_standby(
-        &mut self,
-        now_ms: u64,
-        suppress_expand_ms: Option<u64>,
-        effects: &mut Vec<ShellEffect>,
-    ) {
+    fn enter_standby(&mut self, effects: &mut Vec<ShellEffect>) {
         self.blur_started_at_ms = None;
         self.idle_tier = IdleReclaimTier::Active;
-        if let Some(guard_ms) = suppress_expand_ms {
-            self.suppress_focus_expand_until_ms = Some(now_ms.saturating_add(guard_ms));
-        }
 
         if !effects.contains(&ShellEffect::CloseHoverPreview) {
             effects.push(ShellEffect::CloseHoverPreview);
         }
 
-        match self.blur_behavior {
-            WindowBlurBehavior::AutoHide => {
-                self.lifecycle = PanelLifecycle::Hidden;
-                effects.push(ShellEffect::HidePanelWindow);
-            }
-            WindowBlurBehavior::DockRightCapsule => {
-                self.lifecycle = PanelLifecycle::DockedCapsuleIdle {
-                    hidden_for_fullscreen: false,
-                };
-                effects.push(ShellEffect::EnterCapsuleStandby);
-            }
-        }
+        self.lifecycle = PanelLifecycle::Hidden;
+        effects.push(ShellEffect::HidePanelWindow);
     }
 
     #[expect(
@@ -757,10 +589,7 @@ impl ShellFsm {
         match self.lifecycle {
             PanelLifecycle::Hidden => return,
             PanelLifecycle::Hiding => {
-                self.enter_standby(now_ms, None, effects);
-                return;
-            }
-            PanelLifecycle::DockedCapsuleIdle { .. } => {
+                self.enter_standby(effects);
                 return;
             }
             PanelLifecycle::Opening {
@@ -820,12 +649,12 @@ impl ShellFsm {
                 ..
             } => {
                 if clicked_outside {
-                    self.enter_standby(now_ms, None, effects);
+                    self.enter_standby(effects);
                     return;
                 }
                 let blur_since = *self.blur_started_at_ms.get_or_insert(now_ms);
                 if now_ms.saturating_sub(blur_since) >= BLUR_DEBOUNCE_MS {
-                    self.enter_standby(now_ms, None, effects);
+                    self.enter_standby(effects);
                 }
             }
             PanelLifecycle::Opening {
@@ -835,12 +664,10 @@ impl ShellFsm {
                 let grace_elapsed =
                     now_ms.saturating_sub(opened_at_ms) >= FOREGROUND_LOCK_CLICK_GRACE_MS;
                 if grace_elapsed && clicked_outside {
-                    self.enter_standby(now_ms, None, effects);
+                    self.enter_standby(effects);
                 }
             }
-            PanelLifecycle::Hidden
-            | PanelLifecycle::DockedCapsuleIdle { .. }
-            | PanelLifecycle::Hiding => {}
+            PanelLifecycle::Hidden | PanelLifecycle::Hiding => {}
         }
     }
 
@@ -867,12 +694,6 @@ impl ShellFsm {
                 self.suppress_blur_until_ms = Some(max_until);
             }
         }
-        if let Some(until) = self.suppress_focus_expand_until_ms {
-            let max_until = now_ms.saturating_add(FULLSCREEN_RESTORE_SUPPRESS_FOCUS_EXPAND_MS);
-            if until > max_until {
-                self.suppress_focus_expand_until_ms = Some(max_until);
-            }
-        }
     }
 }
 
@@ -881,13 +702,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn toggle_show_and_blur_debounce_transition_between_visible_and_standby() {
-        let mut fsm = ShellFsm::new(
-            PlatformCapabilities::windows_desktop(),
-            WindowBlurBehavior::DockRightCapsule,
-            true,
-            false,
-        );
+    fn toggle_show_and_blur_debounce_transition_between_visible_and_hidden() {
+        let mut fsm = ShellFsm::new(PlatformCapabilities::windows_desktop(), false);
         assert_eq!(fsm.lifecycle(), PanelLifecycle::Hidden);
 
         let effects = fsm.step(ShellEvent::TogglePanel {
@@ -935,13 +751,8 @@ mod tests {
             mouse_just_pressed: false,
             has_visual_rect: true,
         });
-        assert_eq!(
-            fsm.lifecycle(),
-            PanelLifecycle::DockedCapsuleIdle {
-                hidden_for_fullscreen: false
-            }
-        );
-        assert!(blur_effects.contains(&ShellEffect::EnterCapsuleStandby));
+        assert_eq!(fsm.lifecycle(), PanelLifecycle::Hidden);
+        assert!(blur_effects.contains(&ShellEffect::HidePanelWindow));
     }
 
     #[test]
@@ -955,7 +766,7 @@ mod tests {
         });
         assert_eq!(fsm.current_focus(), FocusTarget::VaultUnlockInput);
 
-        // At +500ms (< 600ms), outside click does not collapse an awaiting panel.
+        // At +500ms (< 600ms), outside click does not hide an awaiting panel.
         let _ = fsm.step(ShellEvent::FocusPollTick {
             now_ms: 2_500,
             os_fg: false,
@@ -979,7 +790,7 @@ mod tests {
         });
         assert!(fsm.is_panel_visible());
 
-        // At +700ms with outside click, cleanly collapses to capsule standby.
+        // At +700ms with outside click, cleanly hides to standby.
         let _ = fsm.step(ShellEvent::FocusPollTick {
             now_ms: 2_710,
             os_fg: false,
@@ -989,22 +800,12 @@ mod tests {
             mouse_just_pressed: true,
             has_visual_rect: true,
         });
-        assert_eq!(
-            fsm.lifecycle(),
-            PanelLifecycle::DockedCapsuleIdle {
-                hidden_for_fullscreen: false
-            }
-        );
+        assert_eq!(fsm.lifecycle(), PanelLifecycle::Hidden);
     }
 
     #[test]
     fn settings_pin_and_modal_exempt_blur_while_outside_click_dismisses_popovers() {
-        let mut fsm = ShellFsm::new(
-            PlatformCapabilities::macos_cocoa(true),
-            WindowBlurBehavior::AutoHide,
-            true,
-            false,
-        );
+        let mut fsm = ShellFsm::new(PlatformCapabilities::macos_cocoa(true), false);
         let _ = fsm.step(ShellEvent::ShowPanel {
             surface: PanelSurfaceMode::DualWorkspace,
             active_tab: FilterTab::All,
@@ -1044,7 +845,7 @@ mod tests {
         });
         assert!(fsm.is_panel_visible());
 
-        // Close settings -> subsequent outside click blur hides panel under AutoHide.
+        // Close settings -> subsequent outside click blur hides panel.
         let _ = fsm.step(ShellEvent::CloseSettings {
             active_tab: FilterTab::All,
             vault_unlocked: true,
@@ -1074,18 +875,12 @@ mod tests {
         });
 
         let paste_fx = fsm.step(ShellEvent::PasteCompleted { now_ms: 1_000 });
-        assert_eq!(
-            fsm.lifecycle(),
-            PanelLifecycle::DockedCapsuleIdle {
-                hidden_for_fullscreen: false
-            }
-        );
-        assert_eq!(fsm.suppress_focus_expand_until_ms(), Some(1_420));
+        assert_eq!(fsm.lifecycle(), PanelLifecycle::Hidden);
         assert_eq!(
             paste_fx,
             vec![
                 ShellEffect::CloseHoverPreview,
-                ShellEffect::EnterCapsuleStandby,
+                ShellEffect::HidePanelWindow,
                 ShellEffect::RestorePreviousForeground,
                 ShellEffect::DispatchPendingAutoPaste,
             ]
@@ -1127,8 +922,9 @@ mod tests {
             .is_empty()
         );
 
-        // Re-expanding resets idle tier back to Active.
-        let _ = fsm.step(ShellEvent::CapsuleExpandRequested {
+        // Re-opening resets idle tier back to Active.
+        let _ = fsm.step(ShellEvent::ShowPanel {
+            surface: PanelSurfaceMode::SlimList,
             active_tab: FilterTab::All,
             vault_unlocked: false,
             now_ms: 100_000,

@@ -1,16 +1,16 @@
 //! Shared desktop application runtime assembling the single-writer [`CoreEngineActor`],
 //! wait-free [`RenderSnapshot`] read handle, OS capability bundle, global hotkeys, system tray,
-//! OCR plugins, background self-updater, and dual-layer GPU image LRU caches.
+//! OCR plugins and dual-layer GPU image LRU caches.
 
 mod background_workers;
 pub mod config_persister;
 pub(crate) mod external_editor;
 mod hotkeys;
+mod ocr_download;
 mod paste_executor;
 mod paste_queue_runtime;
 mod services;
 mod storage_worker;
-mod updater_worker;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -26,7 +26,7 @@ use cbx_engine::{
 };
 use cbx_model::{
     AppConfig, ClipboardXError, ForegroundWindowToken, HotkeyEventKind, Locale, NativeTrayLabels,
-    PlatformCapabilities, TrayAction, UpdateReleaseInfo,
+    PlatformCapabilities, TrayAction,
 };
 use cbx_ocr::OcrPluginManager;
 use cbx_platform::{
@@ -36,7 +36,6 @@ use cbx_platform::{
 };
 use cbx_platform_shared::{ShutdownFlushHook, ShutdownHookGuard};
 use cbx_shell_fsm::SequentialPasteQueue;
-use cbx_updater::StagedUpdate;
 use gpui_kit::Image;
 
 use crate::image_registry::{
@@ -46,8 +45,7 @@ use crate::image_registry::{
 
 use self::background_workers::{
     ClipboardWatcherDeps, OcrQueue, OcrRequest, OcrWorkerDeps, prune_paste_staging_dir,
-    spawn_background_maintenance, spawn_background_ocr_worker, spawn_periodic_update_check,
-    start_background_clipboard_watcher,
+    spawn_background_maintenance, spawn_background_ocr_worker, start_background_clipboard_watcher,
 };
 use self::config_persister::{
     ConfigPersister, PENDING_TOAST_TTL, push_toast_to_slot, take_fresh_toast_from_slot,
@@ -78,48 +76,11 @@ pub fn take_relaunch_on_exit() -> bool {
 pub enum UiEvent {
     HistoryUpdated,
     ConfigUpdated,
-    UpdateStateChanged,
+    OcrDownloadStateChanged,
     ToastUpdated,
     ActivateExistingInstance,
     TogglePanelFromCli,
     ShutdownAndRelaunch,
-}
-
-/// Runtime state machine for zero-telemetry background and manual software updates.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum UpdateStatus {
-    #[default]
-    Idle,
-    Checking,
-    UpToDate,
-    Available(UpdateReleaseInfo),
-    Downloading(UpdateReleaseInfo),
-    ReadyToRestart {
-        info: UpdateReleaseInfo,
-        staged: StagedUpdate,
-    },
-    AppliedPendingRelaunch(String),
-    Error(String),
-}
-
-impl UpdateStatus {
-    /// Returns the active release metadata across `Available`, `Downloading`, and `ReadyToRestart`.
-    pub fn release_info(&self) -> Option<&UpdateReleaseInfo> {
-        match self {
-            Self::Available(info) | Self::Downloading(info) | Self::ReadyToRestart { info, .. } => {
-                Some(info)
-            }
-            _ => None,
-        }
-    }
-
-    /// Returns whether an actionable update should surface subtle indicators in the UI.
-    pub fn has_actionable_update(&self) -> bool {
-        matches!(
-            self,
-            Self::Available(_) | Self::Downloading(_) | Self::ReadyToRestart { .. }
-        )
-    }
 }
 
 /// Download and SHA-256 verification state machine for the optional RapidOCR ONNX plugin.
@@ -199,7 +160,6 @@ pub struct AppRuntime {
     vault_db_path: PathBuf,
     blobs_dir: PathBuf,
     thumbs_dir: PathBuf,
-    updates_dir: PathBuf,
     config_persister: ConfigPersister,
     pub config: Arc<Mutex<AppConfig>>,
     pub engine: CoreEngineActor,
@@ -209,8 +169,6 @@ pub struct AppRuntime {
     ocr_tx: Sender<OcrRequest>,
     ocr_queue: Arc<Mutex<OcrQueue>>,
     ocr_download_status: Arc<Mutex<OcrDownloadStatus>>,
-    update_status: Arc<Mutex<UpdateStatus>>,
-    update_banner_dismissed: AtomicBool,
     modal_dialog_depth: Arc<AtomicUsize>,
     pub platform: Arc<PlatformBundle>,
     pub cached_capabilities: PlatformCapabilities,
@@ -242,26 +200,16 @@ pub struct AppRuntime {
 impl AppRuntime {
     /// Initializes directories, master keys, single-writer encrypted engine actor,
     /// OS tray, global hotkeys, and background clipboard capture.
-    pub fn bootstrap(
-        before_opening_data: impl FnOnce() -> Result<(), ClipboardXError>,
-    ) -> Result<Rc<Self>, ClipboardXError> {
-        let paths = AppPaths::resolve_default()?;
-        Self::bootstrap_with_paths(paths, before_opening_data)
-    }
-
     /// Initializes the full production runtime against pre-resolved [`AppPaths`].
-    pub fn bootstrap_with_paths(
-        paths: AppPaths,
-        before_opening_data: impl FnOnce() -> Result<(), ClipboardXError>,
-    ) -> Result<Rc<Self>, ClipboardXError> {
-        Self::bootstrap_with_options(paths, false, true, true, before_opening_data)
+    pub fn bootstrap_with_paths(paths: AppPaths) -> Result<Rc<Self>, ClipboardXError> {
+        Self::bootstrap_with_options(paths, false, true, true)
     }
 
     /// Initializes an isolated encrypted runtime for native `--smoke-test` startup verification
     /// without touching the user's real data directory, OS keyring, autostart entries, or
-    /// background clipboard/update watchers.
+    /// background clipboard watchers.
     pub fn bootstrap_smoke(paths: AppPaths) -> Result<Rc<Self>, ClipboardXError> {
-        Self::bootstrap_with_options(paths, true, false, false, || Ok(()))
+        Self::bootstrap_with_options(paths, true, false, false)
     }
 
     /// Initializes a deterministic, fully encrypted isolated runtime for headless GPUI UI tests.
@@ -275,7 +223,7 @@ impl AppRuntime {
     pub fn new_for_headless_ui_test_with_paths(
         paths: AppPaths,
     ) -> Result<Rc<Self>, ClipboardXError> {
-        Self::bootstrap_with_options(paths, true, false, false, || Ok(()))
+        Self::bootstrap_with_options(paths, true, false, false)
     }
 
     fn bootstrap_with_options(
@@ -283,7 +231,6 @@ impl AppRuntime {
         isolated_local_secret: bool,
         start_background_workers: bool,
         sync_os_autostart: bool,
-        before_opening_data: impl FnOnce() -> Result<(), ClipboardXError>,
     ) -> Result<Rc<Self>, ClipboardXError> {
         ensure_runtime_dirs(&paths)?;
 
@@ -320,7 +267,6 @@ impl AppRuntime {
             &caps,
             isolated_local_secret,
             Some(engine_wakeup),
-            before_opening_data,
         )?;
         let snapshot = engine.snapshot_handle();
 
@@ -393,18 +339,8 @@ impl AppRuntime {
         };
 
         let ocr_download_status = Arc::new(Mutex::new(OcrDownloadStatus::Idle));
-        let update_status = Arc::new(Mutex::new(UpdateStatus::Idle));
-        let updates_dir = paths.updates_dir.clone();
 
         if start_background_workers {
-            spawn_periodic_update_check(
-                Arc::clone(&platform),
-                Arc::clone(&shared_config),
-                Arc::clone(&update_status),
-                ui_tx.clone(),
-                Arc::clone(&ui_wakeup),
-            );
-
             spawn_background_maintenance(
                 Arc::clone(&platform),
                 engine.clone(),
@@ -424,7 +360,6 @@ impl AppRuntime {
             vault_db_path: paths.vault_db_path,
             blobs_dir: paths.blobs_dir,
             thumbs_dir,
-            updates_dir,
             config_persister,
             config: shared_config,
             engine,
@@ -434,8 +369,6 @@ impl AppRuntime {
             ocr_tx,
             ocr_queue,
             ocr_download_status,
-            update_status,
-            update_banner_dismissed: AtomicBool::new(false),
             modal_dialog_depth: Arc::new(AtomicUsize::new(0)),
             platform,
             cached_capabilities: caps,
@@ -476,8 +409,7 @@ impl AppRuntime {
         self.snapshot.clone()
     }
 
-    /// Loads the latest immutable [`RenderSnapshot`] (`ClipRowMeta`, `Group`, password-free
-    /// `VaultRowMeta`) with zero SQLite locking.
+    /// Loads the latest immutable [`RenderSnapshot`] with zero SQLite locking.
     pub fn render_snapshot(&self) -> Arc<RenderSnapshot> {
         self.snapshot.load_full()
     }
@@ -937,7 +869,6 @@ fn ensure_runtime_dirs(paths: &AppPaths) -> Result<(), ClipboardXError> {
         &paths.blobs_dir,
         &paths.plugins_dir,
         &paths.logs_dir,
-        &paths.updates_dir,
     ] {
         std::fs::create_dir_all(dir).map_err(|err| {
             ClipboardXError::Storage(cbx_model::StorageError::BlobIo(err.to_string()))
@@ -1028,31 +959,6 @@ mod tests {
             assert_eq!(depth.load(Ordering::Acquire), 1);
         }
         assert_eq!(depth.load(Ordering::Acquire), 0);
-    }
-
-    #[test]
-    fn update_status_helpers_reflect_actionable_release_states() {
-        assert_eq!(UpdateStatus::Idle.release_info(), None);
-        assert!(!UpdateStatus::Idle.has_actionable_update());
-        assert!(!UpdateStatus::Checking.has_actionable_update());
-        assert!(!UpdateStatus::UpToDate.has_actionable_update());
-        assert!(!UpdateStatus::Error("net".into()).has_actionable_update());
-
-        let sample = UpdateReleaseInfo {
-            version: "0.8.0".into(),
-            published_at: "2026-12-08".into(),
-            release_url: "https://example.com/releases/v0.8.0".into(),
-            notes: "notes".into(),
-            download_url: "https://example.com/a.zip".into(),
-            sha256_hex: "00".repeat(32),
-            signature_hex: "11".repeat(64),
-        };
-        let avail = UpdateStatus::Available(sample);
-        assert!(avail.has_actionable_update());
-        assert_eq!(
-            avail.release_info().map(|i| i.version.as_str()),
-            Some("0.8.0")
-        );
     }
 
     #[test]

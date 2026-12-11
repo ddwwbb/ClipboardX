@@ -1,37 +1,32 @@
-//! Focus arbitration, caret-follow screen probing, blur-to-standby lifecycle, and
+//! Focus arbitration, caret-follow screen probing, blur-to-hide lifecycle, and
 //! progressive two-tier standby memory reclamation (`10s` light / `60s` deep).
 
 use std::time::{Duration, Instant};
 
-use cbx_model::{
-    PassivePanelKeyEvent, ScreenRect, ShortcutAction, WindowBlurBehavior, WindowPopupPosition,
-};
+use cbx_model::{PassivePanelKeyEvent, ScreenRect, ShortcutAction, WindowPopupPosition};
 use cbx_platform::{PlatformBundle, cleanup_stale_temp_drag_pngs};
 use cbx_shell_fsm::{
     ACTIVE_INPUT_PROMOTION_BLUR_SUPPRESS_MS, BLUR_DEBOUNCE_MS, FOREGROUND_LOCK_CLICK_GRACE_MS,
-    IdleReclaimTier, MouseHoldOutcome, PASSIVE_OVERLAY_ANCHOR_SWITCH_GRACE_MS,
+    MouseHoldOutcome, PASSIVE_OVERLAY_ANCHOR_SWITCH_GRACE_MS,
     PASSIVE_OVERLAY_OUTSIDE_CLICK_GRACE_MS, PanelFocusMode, PassiveOverlayDismissInput,
     TransientPopoverPollInput, UnfocusedDismissDecision, UnfocusedPanelDismissInput,
     compute_standby_poll_interval, evaluate_unfocused_panel_dismiss, resolve_visible_panel_topmost,
     should_close_tray_menu, should_dismiss_passive_overlay,
-    should_dismiss_transient_popovers_on_poll, should_promote_hover_expanded_to_focused,
+    should_dismiss_transient_popovers_on_poll,
     should_release_passive_overlay_key_on_external_activity,
 };
-use cbx_ui_primitives::{
-    is_blind_dragging, is_hotkey_held, reset_window_input_arbiter,
-    take_active_input_promotion_request,
-};
+use cbx_ui_primitives::{is_blind_dragging, is_hotkey_held, take_active_input_promotion_request};
 use gpui_kit::App;
 
 use crate::image_registry::release_gpu_image;
 use crate::platform_bridge::{
-    effective_blur_behavior, needs_window_active_poll, resolve_panel_focus,
-    should_poll_hover_preview_activation, static_capabilities, uses_strict_os_foreground_focus,
+    needs_window_active_poll, resolve_panel_focus, should_poll_hover_preview_activation,
+    static_capabilities, uses_strict_os_foreground_focus,
 };
+use crate::shell::ShellController;
 use crate::shell::effect_executor::{
     MainWindowShowAction, schedule_hover_popup_restore_main_focus, schedule_main_window_placement,
 };
-use crate::shell::{FloatingStage, ShellController};
 
 /// Resolves live caret screen rectangle and its containing monitor work area when `FollowCaret`
 /// popup positioning is configured.
@@ -52,10 +47,9 @@ pub(super) fn capture_caret_context(
 }
 
 impl ShellController {
-    pub(super) fn is_quiet_standby(&self, cx: &App) -> bool {
+    pub(super) fn is_quiet_standby(&self, _cx: &App) -> bool {
         if self.tray_menu_window.is_some()
             || self.context_popup_window.is_some()
-            || self.color_loupe_window.is_some()
             || self.hover_preview_visible
             || self.hover_preview_pending.is_some()
             || is_blind_dragging()
@@ -78,10 +72,7 @@ impl ShellController {
         if self.main_window_opening {
             return false;
         }
-        match &self.active_window {
-            None => true,
-            Some((_, view)) => view.read(cx).is_quiet_capsule_idle(),
-        }
+        self.active_window.is_none()
     }
 
     pub(super) fn recommended_poll_interval(&self, cx: &App) -> Duration {
@@ -108,78 +99,18 @@ impl ShellController {
         }
     }
 
-    pub(super) fn enter_standby_for_config(&mut self, cx: &mut App) {
-        reset_window_input_arbiter();
-        self.close_hover_preview(cx);
-        self.close_external_context_menu(cx);
-        if self
-            .runtime
-            .platform
-            .window_focus
-            .is_own_process_foreground()
-        {
-            self.runtime.restore_foreground_now();
-        }
-        self.runtime
-            .platform
-            .input
-            .set_passive_overlay_key_capture(false);
-        self.panel_focus_mode = PanelFocusMode::PassiveOverlay;
-        self.passive_anchor_target = None;
-        self.runtime
-            .platform
-            .window_frame
-            .set_main_window_no_activate_click(true);
-        self.last_window_focused = false;
-        self.awaiting_initial_focus = false;
-        self.panel_opened_at = None;
-        self.blur_started_at = None;
-        if let Ok(mut sm) = self.runtime.trigger_sm.lock() {
-            sm.mark_hidden();
-        }
-        if self.main_window_opening && self.active_window.is_none() {
-            self.pending_open_standby = true;
-            return;
-        }
-        let cfg = self.runtime.snapshot_config();
-        match effective_blur_behavior(&cfg) {
-            WindowBlurBehavior::DockRightCapsule => {
-                self.main_window_hidden = false;
-                let mut full_images = self.runtime.drain_full_image_cache();
-                full_images.extend(self.runtime.take_evicted_gpu_images());
-                if let Some((handle, view)) = &self.active_window {
-                    let view = view.clone();
-                    let _ = handle.update(cx, |_, window, cx| {
-                        view.update(cx, |ws, cx| {
-                            ws.dismiss_transient_popovers(cx);
-                        });
-                        if let Some(extra) =
-                            view.update(cx, |ws, cx| ws.release_full_preview_image(cx))
-                        {
-                            full_images.push(extra);
-                        }
-                        for image in full_images.drain(..) {
-                            release_gpu_image(image, Some(window), cx);
-                        }
-                        view.update(cx, |ws, cx| ws.enter_mini_capsule_idle(window, cx));
-                    });
-                }
-                for image in full_images {
-                    release_gpu_image(image, None, cx);
-                }
-                self.quiet_idle_since = None;
-                self.idle_reclaim_tier = IdleReclaimTier::Active;
-            }
-            WindowBlurBehavior::AutoHide => {
-                self.hide_panel(cx);
-            }
-        }
-    }
-
     /// Explicitly dismisses the visible full panel (via `Esc`, global toggle hotkey, tray toggle,
     /// or CLI `--toggle`), clearing any temporary window pin first so the brand icon resets cleanly
-    /// and then parking into the docked mini-capsule or hiding to the tray per user config.
-    pub(super) fn dismiss_panel_explicitly(&mut self, suppress_ms: u64, cx: &mut App) {
+    /// and hiding the window into low-memory tray standby.
+    pub(super) fn dismiss_panel_explicitly(&mut self, cx: &mut App) {
+        self.dismiss_panel(cx);
+    }
+
+    pub(super) fn dismiss_panel_from_hotkey(&mut self, cx: &mut App) {
+        self.dismiss_panel(cx);
+    }
+
+    fn dismiss_panel(&mut self, cx: &mut App) {
         if let Some((handle, view)) = self.active_window.as_ref().cloned() {
             let _ = handle.update(cx, |_, _, cx| {
                 view.update(cx, |ws, cx| {
@@ -189,30 +120,24 @@ impl ShellController {
                 });
             });
         }
-        if effective_blur_behavior(&self.runtime.snapshot_config())
-            == WindowBlurBehavior::DockRightCapsule
-        {
-            self.last_window_focused = false;
-            self.blur_started_at = None;
-            self.suppress_focus_expand_until =
-                Some(Instant::now() + Duration::from_millis(suppress_ms));
-            self.enter_standby_for_config(cx);
-        } else {
-            self.hide_panel(cx);
-        }
+        self.hide_panel(cx);
     }
 
-    /// Light standby reclamation (`10s` quiet capsule/tray): clears lazy `SettingsView`,
+    /// Light standby reclamation (`10s` quiet hidden standby): clears lazy `SettingsView`,
     /// parsed `HistoryPanel` preview cache, full-resolution preview images, and editor buffers
     /// while retaining warm thumbnails and the pooled hover popup window for instant re-open.
     pub(super) fn perform_light_idle_reclaim(&mut self, cx: &mut App) {
-        let can_reclaim = self.main_window_hidden
-            || match &self.active_window {
-                None => true,
-                Some((_, view)) => view.read(cx).is_quiet_capsule_idle(),
-            };
+        let can_reclaim = self.main_window_hidden || self.active_window.is_none();
         if !can_reclaim {
             return;
+        }
+        if !self.hover_preview_visible
+            && !self.hover_preview_opening
+            && let Some((handle, view)) = &self.hover_preview_window
+        {
+            let _ = handle.update(cx, |_, window, cx| {
+                view.update(cx, |preview, cx| preview.reclaim_hidden_content(window, cx));
+            });
         }
         let mut full_images = self.runtime.drain_full_image_cache();
         full_images.extend(self.runtime.take_evicted_gpu_images());
@@ -225,30 +150,27 @@ impl ShellController {
                     full_images.push(extra);
                 }
                 for image in full_images.drain(..) {
-                    release_gpu_image(image, Some(window), cx);
+                    release_gpu_image(image, cx);
                 }
-                self.runtime.flush_evicted_gpu_images(Some(window), cx);
+                self.runtime.flush_evicted_gpu_images(cx);
             });
         } else {
             for image in full_images.drain(..) {
-                release_gpu_image(image, None, cx);
+                release_gpu_image(image, cx);
             }
-            self.runtime.flush_evicted_gpu_images(None, cx);
+            self.runtime.flush_evicted_gpu_images(cx);
         }
         for image in full_images {
-            release_gpu_image(image, None, cx);
+            release_gpu_image(image, cx);
         }
+        self.runtime.platform.system.trim_process_working_set();
     }
 
-    /// Deep standby reclamation (`60s` quiet capsule/tray): destroys the hidden hover preview
+    /// Deep standby reclamation (`60s` quiet hidden standby): destroys the hidden hover preview
     /// OS window, drops all cached GPU thumbnail textures, shrinks engine caches, cleans stale
     /// drag temp files, and trims the OS process working set.
     pub(super) fn perform_deep_idle_reclaim(&mut self, cx: &mut App) {
-        let can_reclaim = self.main_window_hidden
-            || match &self.active_window {
-                None => true,
-                Some((_, view)) => view.read(cx).is_quiet_capsule_idle(),
-            };
+        let can_reclaim = self.main_window_hidden || self.active_window.is_none();
         if !can_reclaim {
             return;
         }
@@ -264,12 +186,12 @@ impl ShellController {
                     images.push(extra);
                 }
                 for image in images.drain(..) {
-                    release_gpu_image(image, Some(window), cx);
+                    release_gpu_image(image, cx);
                 }
             });
         }
         for image in images {
-            release_gpu_image(image, None, cx);
+            release_gpu_image(image, cx);
         }
 
         self.runtime.reclaim_storage_memory();
@@ -288,7 +210,7 @@ impl ShellController {
                 .as_ref()
                 .is_some_and(|(_, view)| view.read(cx).is_window_pinned());
         if !is_pinned {
-            self.dismiss_panel_explicitly(420, cx);
+            self.hide_panel(cx);
         } else {
             self.runtime
                 .platform
@@ -338,7 +260,6 @@ impl ShellController {
                 view.update(cx, |ws, cx| {
                     is_pinned = ws.is_window_pinned();
                     on_settings = ws.is_on_settings();
-                    ws.hover_expanded_panel = false;
                     ws.is_focused = true;
                     cx.notify();
                 });
@@ -411,9 +332,6 @@ impl ShellController {
                     }
                 }
                 PassivePanelKeyEvent::TypeToSearch(ch) => {
-                    // Defer `promote_to_active_input` until `promote_and_type_into_search`
-                    // confirms `ch` is not a residual summon-hotkey main-key auto-repeat
-                    // (`SwallowRepeat`), which sets the promotion request via `focus_for_trigger`.
                     if let Some((handle, view)) = self.active_window.as_ref().cloned() {
                         let _ = handle.update(cx, |_, window, cx| {
                             view.update(cx, |ws, cx| {
@@ -551,46 +469,9 @@ impl ShellController {
 
     pub(super) fn poll_focus_and_docking(&mut self, cx: &mut App) {
         if self.tray_menu_window.is_some()
-            || self.color_loupe_window.is_some()
-            || self.color_loupe_opening
+            || self.context_popup_window.is_some()
+            || self.context_popup_opening
         {
-            return;
-        }
-        if self.context_popup_window.is_some() || self.context_popup_opening {
-            let hover_expanded = !self.main_window_hidden
-                && self
-                    .active_window
-                    .as_ref()
-                    .is_some_and(|(_, view)| view.read(cx).hover_expanded_panel);
-            if !hover_expanded || self.context_popup_opening {
-                return;
-            }
-            if let Some((handle, view)) = self.active_window.as_ref().cloned() {
-                let now = Instant::now();
-                let over_preview = self.is_pointer_over_hover_preview(cx);
-                let over_context = self
-                    .runtime
-                    .platform
-                    .window_focus
-                    .is_cursor_over_tray_menu()
-                    .unwrap_or(false);
-                let cursor_over_any = self
-                    .runtime
-                    .platform
-                    .window_focus
-                    .is_cursor_over_main_window()
-                    .map(|over_main| over_main || over_preview || over_context);
-                let mut started_collapse = false;
-                let _ = handle.update(cx, |_, window, cx| {
-                    view.update(cx, |ws, cx| {
-                        let _ = ws.tick_capsule_hover(now, cursor_over_any, window, cx);
-                        started_collapse = ws.shell_morph.is_some_and(|m| m.is_closing_to_idle());
-                    });
-                });
-                if started_collapse {
-                    self.close_external_context_menu(cx);
-                }
-            }
             return;
         }
         if is_blind_dragging() {
@@ -626,54 +507,23 @@ impl ShellController {
         };
 
         let now = Instant::now();
-        let cfg = self.runtime.snapshot_config();
-
-        let (
-            ws_stage,
-            ws_pointer_over,
-            ws_hover_entered,
-            ws_hover_left,
-            ws_hover_expanded,
-            ws_closing_to_idle,
-            on_settings,
-            window_pinned,
-        ) = {
+        let (ws_pointer_over, on_settings, window_pinned) = {
             let ws = view.read(cx);
             (
-                ws.stage,
                 ws.is_pointer_over,
-                ws.hover_entered_at,
-                ws.hover_left_at,
-                ws.hover_expanded_panel,
-                ws.shell_morph.is_some_and(|m| m.is_closing_to_idle()),
                 ws.is_on_settings(),
                 ws.is_window_pinned(),
             )
         };
 
-        let in_capsule = ws_stage == FloatingStage::MiniCapsuleIdle;
         let over_preview = self.is_pointer_over_hover_preview(cx);
-        let raw_cursor_over_opt = self
+        let cursor_over_opt = self
             .runtime
             .platform
             .window_focus
             .is_cursor_over_main_window()
             .map(|over_main| over_main || over_preview);
-        // While shrinking back to the mini-capsule, the OS window still occupies the full panel
-        // footprint; avoid mistaking pointer presence over transparent empty corners for re-entry
-        // onto the shrinking card (`shell_el.on_hover` handles exact visible-card re-entry).
-        let cursor_over_opt = if ws_closing_to_idle && raw_cursor_over_opt == Some(true) {
-            None
-        } else {
-            raw_cursor_over_opt
-        };
         let hover_state_changed = cursor_over_opt.is_some_and(|over| over != ws_pointer_over);
-        let capsule_timer_pending = (in_capsule && ws_pointer_over && ws_hover_entered.is_some())
-            || (ws_stage == FloatingStage::FullPanel
-                && ws_hover_expanded
-                && !window_pinned
-                && !ws_pointer_over
-                && ws_hover_left.is_some());
 
         let mut left_window = false;
         let has_modal = self.runtime.has_active_modal_dialog();
@@ -693,18 +543,21 @@ impl ShellController {
             self.runtime.platform.window_frame.remember_main_window();
         }
         let now_focused = {
-            let need_window_update =
-                needs_window_active_poll(hover_state_changed, capsule_timer_pending, os_fg);
+            let need_window_update = needs_window_active_poll(hover_state_changed, os_fg);
             let mut main_active = false;
             if need_window_update {
                 let ok = handle
                     .update(cx, |_, window, cx| {
                         main_active = window.is_window_active();
                         blur_exempt = view.read(cx).is_blur_exempt(cx);
-                        if hover_state_changed || capsule_timer_pending {
-                            view.update(cx, |ws, cx| {
-                                left_window =
-                                    ws.tick_capsule_hover(now, cursor_over_opt, window, cx);
+                        if let Some(over) = cursor_over_opt
+                            && hover_state_changed
+                        {
+                            view.update(cx, |ws, _| {
+                                if ws.is_pointer_over && !over {
+                                    left_window = true;
+                                }
+                                ws.is_pointer_over = over;
                             });
                         }
                     })
@@ -739,16 +592,14 @@ impl ShellController {
         let any_mouse_down = self.runtime.platform.input.is_any_mouse_button_down();
         let mouse_just_pressed = any_mouse_down && !self.last_any_mouse_down;
         self.last_any_mouse_down = any_mouse_down;
-        if !in_capsule
-            && mouse_just_pressed
+        if mouse_just_pressed
             && cursor_over_opt == Some(true)
             && let Ok(mut sm) = self.runtime.trigger_sm.lock()
         {
             sm.mark_interacted();
         }
 
-        if !in_capsule
-            && os_fg
+        if os_fg
             && !over_preview
             && !any_mouse_down
             && self
@@ -785,9 +636,6 @@ impl ShellController {
         };
 
         if should_dismiss_transient_popovers_on_poll(TransientPopoverPollInput {
-            in_capsule,
-            closing_to_idle: ws_closing_to_idle,
-            hover_expanded: ws_hover_expanded,
             focus_mode: self.panel_focus_mode,
             passive_hook_supported,
             now_focused,
@@ -821,56 +669,24 @@ impl ShellController {
             }
         }
 
-        if !in_capsule && on_settings && self.panel_focus_mode == PanelFocusMode::PassiveOverlay {
+        if on_settings && self.panel_focus_mode == PanelFocusMode::PassiveOverlay {
             self.promote_to_active_input(cx);
         }
 
         if now_focused {
             self.blur_started_at = None;
             self.awaiting_initial_focus = false;
-            if ws_hover_expanded && !in_capsule {
-                let mut should_promote = false;
-                let _ = handle.update(cx, |_, window, cx| {
+            if !self.last_window_focused {
+                self.last_window_focused = true;
+                let _ = handle.update(cx, |_, _, cx| {
                     view.update(cx, |ws, cx| {
-                        if should_promote_hover_expanded_to_focused(
-                            ws.hover_expand_lock_state(window, cx),
-                        ) {
-                            should_promote = true;
-                            let allow_expand = self
-                                .suppress_focus_expand_until
-                                .is_none_or(|until| now >= until);
-                            ws.restore_full_panel(allow_expand, false, window, cx);
-                        }
+                        ws.is_focused = true;
+                        cx.notify();
                     });
                 });
-                if should_promote {
-                    self.promote_to_active_input(cx);
-                } else {
-                    self.runtime
-                        .platform
-                        .window_frame
-                        .set_main_window_no_activate_click(true);
-                    self.last_window_focused = true;
-                }
-            } else {
-                if !self.last_window_focused {
-                    self.last_window_focused = true;
-                    let allow_expand = !in_capsule
-                        && self
-                            .suppress_focus_expand_until
-                            .is_none_or(|until| now >= until);
-                    let _ = handle.update(cx, |_, window, cx| {
-                        view.update(cx, |ws, cx| {
-                            ws.restore_full_panel(allow_expand, false, window, cx);
-                        });
-                    });
-                }
             }
         } else {
-            if self.panel_focus_mode == PanelFocusMode::PassiveOverlay
-                && !in_capsule
-                && passive_hook_supported
-            {
+            if self.panel_focus_mode == PanelFocusMode::PassiveOverlay && passive_hook_supported {
                 self.runtime
                     .platform
                     .window_frame
@@ -880,9 +696,6 @@ impl ShellController {
                         >= Duration::from_millis(PASSIVE_OVERLAY_OUTSIDE_CLICK_GRACE_MS)
                 });
                 let dismiss_input = PassiveOverlayDismissInput {
-                    in_capsule,
-                    closing_to_idle: ws_closing_to_idle,
-                    hover_expanded: ws_hover_expanded,
                     blur_exempt,
                     on_settings,
                     in_open_blur_suppress_window,
@@ -898,11 +711,7 @@ impl ShellController {
                         .input
                         .set_passive_overlay_key_capture(false);
                     self.passive_anchor_target = None;
-                    if effective_blur_behavior(&cfg) == WindowBlurBehavior::DockRightCapsule {
-                        self.enter_standby_for_config(cx);
-                    } else {
-                        self.hide_panel(cx);
-                    }
+                    self.hide_panel(cx);
                 } else if should_release_passive_overlay_key_on_external_activity(dismiss_input) {
                     self.runtime
                         .platform
@@ -922,7 +731,7 @@ impl ShellController {
             self.runtime
                 .platform
                 .window_frame
-                .set_main_window_no_activate_click(!in_capsule && ws_hover_expanded);
+                .set_main_window_no_activate_click(false);
 
             let outside_click_grace_elapsed = self.panel_opened_at.is_none_or(|opened| {
                 now.duration_since(opened) >= Duration::from_millis(FOREGROUND_LOCK_CLICK_GRACE_MS)
@@ -932,9 +741,6 @@ impl ShellController {
             });
 
             match evaluate_unfocused_panel_dismiss(UnfocusedPanelDismissInput {
-                in_capsule,
-                closing_to_idle: ws_closing_to_idle,
-                hover_expanded: ws_hover_expanded,
                 blur_exempt,
                 on_settings,
                 in_open_blur_suppress_window,
@@ -957,13 +763,110 @@ impl ShellController {
                     self.panel_opened_at = None;
                     self.blur_started_at = None;
                     self.last_blur_dismiss_at = Some(now);
-                    if effective_blur_behavior(&cfg) == WindowBlurBehavior::DockRightCapsule {
-                        self.enter_standby_for_config(cx);
-                    } else {
-                        self.hide_panel(cx);
-                    }
+                    self.hide_panel(cx);
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui_kit::{AppContext, Styled, TestAppContext, px, size};
+
+    use super::*;
+    use crate::headless_ui_tests::{
+        IsolatedTestDir, acquire_headless_ui_test_lock, build_test_runtime,
+    };
+    use crate::shell::AppWorkspaceView;
+
+    #[gpui_kit::test]
+    fn cursor_summon_overrides_configured_caret_mode_and_hides_to_standby(cx: &mut TestAppContext) {
+        let _serial_guard = acquire_headless_ui_test_lock();
+        let dir = IsolatedTestDir::new("cursor_hotkey_hide_toggle");
+        let Some(runtime) = build_test_runtime(&dir) else {
+            return;
+        };
+        runtime.update_config(|cfg| {
+            cfg.popup_position = WindowPopupPosition::FollowCaret;
+        });
+
+        cx.update(gpui_kit::init);
+        let workspace = RefCell::new(None);
+        let handle = cx.open_window(size(px(720.0), px(520.0)), |window, cx| {
+            let view =
+                cx.new(|cx| AppWorkspaceView::new_standalone(Rc::clone(&runtime), window, cx));
+            *workspace.borrow_mut() = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx).bg(gpui_kit::transparent_black())
+        });
+        let Some(workspace) = workspace.into_inner() else {
+            panic!("workspace was not built");
+        };
+        let mut shell = ShellController::new(Rc::clone(&runtime));
+        shell.active_window = Some((handle.into(), workspace.clone()));
+        cx.update(|cx| {
+            for cursor in [(100, 200), (400, 300), (500, 500)] {
+                shell.summon_panel_at_cursor(cursor, cx);
+                assert_eq!(
+                    workspace.read(cx).effective_popup_position,
+                    WindowPopupPosition::FollowCursor
+                );
+                assert!(shell.is_full_panel_visible(cx));
+                assert!(!workspace.read(cx).is_morphing_or_locked());
+
+                shell.dismiss_panel_from_hotkey(cx);
+                assert!(shell.main_window_hidden);
+                assert!(shell.is_quiet_standby(cx));
+                assert!(!shell.is_full_panel_visible(cx));
+            }
+        });
+        runtime.shutdown_gracefully();
+        runtime.engine.shutdown();
+    }
+
+    #[gpui_kit::test]
+    fn remembered_panel_reopens_cleanly_after_hide(cx: &mut TestAppContext) {
+        let _serial_guard = acquire_headless_ui_test_lock();
+        let dir = IsolatedTestDir::new("remembered_panel_reopens_after_hide");
+        let Some(runtime) = build_test_runtime(&dir) else {
+            return;
+        };
+        runtime.update_config(|cfg| {
+            cfg.popup_position = WindowPopupPosition::RememberLast;
+            cfg.remembered_window_origin = Some((250, 300));
+        });
+
+        cx.update(gpui_kit::init);
+        let workspace = RefCell::new(None);
+        let handle = cx.open_window(size(px(720.0), px(520.0)), |window, cx| {
+            let view =
+                cx.new(|cx| AppWorkspaceView::new_standalone(Rc::clone(&runtime), window, cx));
+            *workspace.borrow_mut() = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx).bg(gpui_kit::transparent_black())
+        });
+        let Some(workspace) = workspace.into_inner() else {
+            panic!("workspace was not built");
+        };
+        let mut shell = ShellController::new(Rc::clone(&runtime));
+        shell.active_window = Some((handle.into(), workspace.clone()));
+        cx.update(|cx| {
+            shell.dismiss_panel_from_hotkey(cx);
+            assert!(shell.main_window_hidden);
+            assert!(!shell.is_full_panel_visible(cx));
+
+            shell.show_panel(cx);
+            assert!(!shell.main_window_hidden);
+            assert!(shell.is_full_panel_visible(cx));
+            assert!(!workspace.read(cx).is_morphing_or_locked());
+            assert_eq!(
+                workspace.read(cx).effective_popup_position,
+                WindowPopupPosition::RememberLast
+            );
+        });
+        runtime.shutdown_gracefully();
+        runtime.engine.shutdown();
     }
 }

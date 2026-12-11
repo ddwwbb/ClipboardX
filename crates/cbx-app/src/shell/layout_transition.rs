@@ -4,31 +4,25 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use cbx_model::LayoutSpec;
-use cbx_shell_fsm::{DOCK_MARGIN_LOGICAL, compute_slim_collapse_target};
+use cbx_model::{LayoutSpec, SettingsTab};
+use cbx_shell_fsm::{DOCK_MARGIN_LOGICAL, SearchFocusTrigger, compute_slim_collapse_target};
 use cbx_ui_primitives::{
     MotionSpec, SpringConfig, SpringState, ThemePalette, ThemeSignature, ease_out_expo_cubic,
-    lerp_f32, sync_component_theme,
+    lerp_f32, request_active_input_promotion, sync_component_theme,
 };
 use gpui_kit::{Context, Window};
 
 use crate::history::DrawerTransitionVisual;
-use crate::platform_bridge::global_platform_bundle;
-use crate::shell::capsule::CAPSULE_PULSE_MS;
-use crate::shell::effect_executor::{PanelPlaceSpec, place_panel_and_wait};
-use crate::shell::{ActivePage, AppWorkspaceView, FloatingStage, PendingStageTransition};
+use crate::platform_bridge::window_shadow_margin;
+use crate::shell::effect_executor::{
+    PanelPlaceSpec, place_panel_and_wait, sync_native_shadow_region,
+};
+use crate::shell::{ActivePage, AppWorkspaceView, PendingStageTransition, SettingsOpenTarget};
 
 /// Deferred native window action executed atomically when a closing `ShellMorphAnim` reaches `1.0`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum MorphCompletion {
     None,
-    /// Shrinks the native window to `(capsule_w, capsule_h)` at `target_vis_origin` and plays
-    /// the landing settle bounce.
-    ShrinkToCapsuleIdle {
-        target_vis_origin: Option<(i32, i32)>,
-        capsule_w: f32,
-        capsule_h: f32,
-    },
     /// Shrinks the native window to `(target_width, target_height)` at `target_origin` after a
     /// zero-reflow pure-GPU shell morph (`Dual -> Slim`, `Settings -> Slim`, or custom widened slim).
     ShrinkToPanel {
@@ -55,7 +49,7 @@ pub(super) struct FluidDrawerSpec {
 }
 
 /// Unified zero-reflow pure-GPU morph transition (`x`, `y`, `width`, `height`, `radius`, `opacity`)
-/// shared across capsule <-> panel, slim <-> dual, and slim <-> settings transitions.
+/// shared across slim <-> dual and slim <-> settings transitions.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ShellMorphAnim {
     pub(super) from_x: f32,
@@ -72,12 +66,7 @@ pub(super) struct ShellMorphAnim {
     pub(super) inner_h: f32,
     pub(super) fade_content: bool,
     pub(super) fluid_drawer: Option<FluidDrawerSpec>,
-    pub(super) capsule_openness: Option<(f32, f32)>,
-    pub(super) capsule_anchor: Option<(f32, f32)>,
-    pub(super) capsule_hover_glow: bool,
-    pub(super) capsule_start_icon_scale: f32,
     pub(super) hold_at_start: bool,
-    pub(super) glide_window: Option<((i32, i32), (i32, i32))>,
     pub(super) completion: MorphCompletion,
     pub(super) spring: Option<SpringState>,
     pub(super) last_step_at: Instant,
@@ -108,12 +97,7 @@ impl ShellMorphAnim {
             inner_h: inner_size.1,
             fade_content: false,
             fluid_drawer: None,
-            capsule_openness: None,
-            capsule_anchor: None,
-            capsule_hover_glow: false,
-            capsule_start_icon_scale: 1.0,
             hold_at_start: false,
-            glide_window: None,
             completion: MorphCompletion::None,
             spring: None,
             last_step_at: now,
@@ -132,37 +116,8 @@ impl ShellMorphAnim {
         self
     }
 
-    pub(super) fn with_capsule_openness(mut self, from_openness: f32, to_openness: f32) -> Self {
-        self.capsule_openness = Some((from_openness.clamp(0.0, 1.0), to_openness.clamp(0.0, 1.0)));
-        self
-    }
-
-    pub(super) fn with_capsule_anchor(mut self, anchor_center: (f32, f32)) -> Self {
-        self.capsule_anchor = Some(anchor_center);
-        self
-    }
-
-    pub(super) fn with_capsule_hover_glow(mut self, hovered: bool) -> Self {
-        self.capsule_hover_glow = hovered;
-        self
-    }
-
-    pub(super) fn with_capsule_start_icon_scale(mut self, scale: f32) -> Self {
-        self.capsule_start_icon_scale = if scale.is_finite() {
-            scale.clamp(0.88, 1.18)
-        } else {
-            1.0
-        };
-        self
-    }
-
     pub(super) fn with_hold(mut self, hold: bool) -> Self {
         self.hold_at_start = hold;
-        self
-    }
-
-    pub(super) fn with_glide(mut self, glide: Option<((i32, i32), (i32, i32))>) -> Self {
-        self.glide_window = glide;
         self
     }
 
@@ -184,29 +139,10 @@ impl ShellMorphAnim {
         }
     }
 
-    pub(super) fn is_capsule_morph(&self) -> bool {
-        self.capsule_openness.is_some()
-    }
-
     /// Returns `true` when this morph grows into a full-size target viewport `(inner_w, inner_h)`
     /// larger than its starting shell box, so rendering must hold until the OS window resize lands.
     pub(super) fn expects_full_viewport(&self) -> bool {
         self.inner_w > self.from_w + 8.0 || self.inner_h > self.from_h + 8.0
-    }
-
-    pub(super) fn sample_capsule_openness(&self, now: Instant) -> Option<f32> {
-        let (from_open, to_open) = self.capsule_openness?;
-        let (_, _, _, _, _, p, _) = self.sample(now);
-        Some(lerp_f32(from_open, to_open, p).clamp(0.0, 1.0))
-    }
-
-    /// Returns the instantaneous rate of change of `capsule_openness` (units/sec) so mid-flight
-    /// reversals inherit continuous physical velocity without snapping.
-    pub(super) fn capsule_openness_velocity(&self, now: Instant) -> f32 {
-        let Some((from_open, to_open)) = self.capsule_openness else {
-            return 0.0;
-        };
-        self.current_velocity(now) * (to_open - from_open)
     }
 
     fn lerp_frame(&self, p: f32, done: bool) -> (f32, f32, f32, f32, f32, f32, bool) {
@@ -227,10 +163,6 @@ impl ShellMorphAnim {
         }
         (now.saturating_duration_since(self.started_at).as_secs_f32() * 1000.0 / self.duration_ms)
             .clamp(0.0, 1.0)
-    }
-
-    pub(super) fn is_closing_to_idle(&self) -> bool {
-        matches!(self.completion, MorphCompletion::ShrinkToCapsuleIdle { .. })
     }
 
     /// Evaluates the current spring velocity (in normalized progress units/sec) for seamless
@@ -359,8 +291,6 @@ impl AppWorkspaceView {
         self.shell_morph.is_some()
             || self.theme_transition.is_some()
             || self.page_transition.is_some()
-            || self.capsule_scale_spring.is_some()
-            || self.capsule_pulse_start.is_some()
     }
 
     /// Schedules a VSync-aligned `window.on_next_frame` callback to step active animations.
@@ -400,27 +330,11 @@ impl AppWorkspaceView {
         }
 
         if let Some(mut morph) = self.shell_morph {
-            let (_, _, _, _, _, p, done) = morph.advance(now);
+            let (_, _, _, _, _, _, done) = morph.advance(now);
             if !done {
                 if let Some(drawer_vis) = morph.sample_drawer_visual(now) {
                     self.history
                         .update(cx, |h, cx| h.set_drawer_transition(Some(drawer_vis), cx));
-                }
-                if let Some(((sx, sy), (ex, ey))) = morph.glide_window {
-                    let gx = (sx as f32 + (ex - sx) as f32 * p).round() as i32;
-                    let gy = (sy as f32 + (ey - sy) as f32 * p).round() as i32;
-                    let geom_token = self.geom_gen;
-                    cx.spawn(async move |this, cx| {
-                        let still_valid = this
-                            .read_with(cx, |ws, _| ws.geom_gen == geom_token)
-                            .unwrap_or(false);
-                        if still_valid {
-                            let _ = global_platform_bundle()
-                                .window_frame
-                                .move_main_window_visual_to(gx, gy);
-                        }
-                    })
-                    .detach();
                 }
                 self.shell_morph = Some(morph);
             } else {
@@ -431,19 +345,6 @@ impl AppWorkspaceView {
                 }
                 match morph.completion {
                     MorphCompletion::None => {}
-                    MorphCompletion::ShrinkToCapsuleIdle {
-                        target_vis_origin,
-                        capsule_w,
-                        capsule_h,
-                    } => {
-                        self.finish_shrink_to_capsule_idle(
-                            morph,
-                            target_vis_origin,
-                            (capsule_w, capsule_h),
-                            window,
-                            cx,
-                        );
-                    }
                     MorphCompletion::ShrinkToPanel {
                         target_origin,
                         target_width,
@@ -459,16 +360,6 @@ impl AppWorkspaceView {
                     }
                 }
             }
-        }
-
-        if let Some((mut spring, last_at)) = self.capsule_scale_spring {
-            spring.step(now.saturating_duration_since(last_at).as_secs_f32());
-            self.capsule_scale_spring = (!spring.is_settled()).then_some((spring, now));
-        }
-        if let Some(s) = self.capsule_pulse_start
-            && now.saturating_duration_since(s).as_secs_f32() * 1000.0 >= CAPSULE_PULSE_MS
-        {
-            self.capsule_pulse_start = None;
         }
 
         if let Some(mut tr) = self.page_transition {
@@ -492,7 +383,7 @@ impl AppWorkspaceView {
     /// modes (`180ms`), supporting edge-docked atomic freeze-curtain handoffs, mid-animation
     /// seamless momentum reversals, high-DPI physical metrics, and custom width preservation.
     pub fn toggle_compact_animated(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.page != ActivePage::History || self.stage != FloatingStage::FullPanel {
+        if self.page != ActivePage::History {
             return;
         }
         self.commit_user_resize_if_armed(window, cx);
@@ -820,6 +711,164 @@ impl AppWorkspaceView {
         self.schedule_animation_frame(window, cx);
         cx.notify();
     }
+
+    /// Transitions from the history panel into the inline Settings center for `target`, expanding
+    /// slim width to dual width while strictly preserving the user's current window height.
+    pub(super) fn open_settings_target(
+        &mut self,
+        target: SettingsOpenTarget,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.page == ActivePage::Settings {
+            if let Some(settings_view) = &self.settings {
+                settings_view.update(cx, |s, cx| match target {
+                    SettingsOpenTarget::Default => {}
+                    SettingsOpenTarget::Tab(tab) => s.select_tab(tab, cx),
+                });
+            }
+            return;
+        }
+        self.commit_user_resize_if_armed(window, cx);
+        request_active_input_promotion();
+        self.runtime
+            .platform
+            .input
+            .set_passive_overlay_key_capture(false);
+        self.runtime
+            .platform
+            .window_frame
+            .set_main_window_no_activate_click(false);
+        let slim_now = self.history.read(cx).is_slim();
+        self.was_slim_before_settings = slim_now;
+        let geom_token = self.cancel_pending_geometry();
+        self.is_focused = true;
+
+        let cur_h = self.current_visual_height(window);
+        let cur_visual_w = f32::from(window.viewport_size().width) - window_shadow_margin() * 2.0;
+        let rendered_palette = self.rendered_palette.clone();
+        let settings_view = self.ensure_settings_view(window, cx);
+        settings_view.update(cx, |s, cx| {
+            match target {
+                SettingsOpenTarget::Default => s.refresh_active_tab_metrics(),
+                SettingsOpenTarget::Tab(tab) => s.select_tab(tab, cx),
+            }
+            s.set_animated_palette(rendered_palette, cx);
+            s.focus_self(window, cx);
+        });
+
+        if slim_now || cur_visual_w < self.dual_width() {
+            self.spawn_atomic_drawer_expand(
+                geom_token,
+                cur_h,
+                AtomicDrawerExpandTarget::Settings,
+                window,
+                cx,
+            );
+        } else {
+            self.pre_settings_origin = None;
+            self.settings_settled_origin = None;
+            sync_native_shadow_region(window, LayoutSpec::WINDOW_RADIUS);
+            self.page = ActivePage::Settings;
+            self.start_page_transition(true, window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Opens the inline Settings center on an optional `target_tab`, preserving current window height.
+    pub fn open_settings(
+        &mut self,
+        target_tab: Option<SettingsTab>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let target = match target_tab {
+            Some(tab) => SettingsOpenTarget::Tab(tab),
+            None => SettingsOpenTarget::Default,
+        };
+        self.open_settings_target(target, window, cx);
+    }
+
+    /// Exits the inline Settings center back to the history panel, restoring slim geometry
+    /// smoothly when Settings was entered from slim single-column mode.
+    pub fn exit_settings(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.page == ActivePage::History {
+            return;
+        }
+        self.commit_user_resize_if_armed(window, cx);
+        self.page = ActivePage::History;
+        self.is_focused = true;
+
+        let cur_h = self.current_visual_height(window);
+        let slim_restore = self.history.read(cx).is_slim();
+        let need_refresh = self.history_snapshot_dirty;
+        self.history_snapshot_dirty = false;
+        let palette = self.rendered_palette.clone();
+        self.history.update(cx, |h, cx| {
+            h.set_animated_palette(palette, cx);
+            if need_refresh {
+                h.refresh_items(cx);
+            }
+            h.focus_for_trigger(SearchFocusTrigger::PanelSummonOrRestore, window, cx);
+        });
+
+        if self.was_slim_before_settings || slim_restore {
+            let dual_w = self.dual_width();
+            let slim_w = self.slim_width();
+            let scale = window.scale_factor().max(0.5);
+            let (cur_origin, phys_dual_w, phys_cur_h, start_dual_w) =
+                Self::current_physical_visual_metrics(window, dual_w, cur_h, scale);
+            let phys_slim_w = (slim_w * scale).round() as i32;
+            let phys_margin = (DOCK_MARGIN_LOGICAL * scale).round() as i32;
+            let work_area = self
+                .runtime
+                .platform
+                .display
+                .main_window_monitor_work_area();
+            let (target_origin, to_x, to_y) = if let Some(origin) = cur_origin {
+                let (tx, ty, lx, ly) = compute_slim_collapse_target(
+                    origin,
+                    self.settings_settled_origin,
+                    self.pre_settings_origin,
+                    work_area,
+                    (phys_dual_w, phys_slim_w, phys_cur_h, phys_margin),
+                    scale,
+                );
+                (Some((tx, ty)), lx, ly)
+            } else {
+                (None, 0.0, 0.0)
+            };
+            self.was_slim_before_settings = false;
+            self.pre_settings_origin = None;
+            self.settings_settled_origin = None;
+            let r = LayoutSpec::WINDOW_RADIUS;
+            self.shell_morph = Some(
+                ShellMorphAnim::new(
+                    (0.0, 0.0, start_dual_w, cur_h, r),
+                    (to_x, to_y, slim_w, cur_h, r),
+                    (slim_w, cur_h),
+                    Instant::now(),
+                    MotionSpec::DRAWER_COLLAPSE_MS,
+                )
+                .with_fade(true)
+                .with_completion(MorphCompletion::ShrinkToPanel {
+                    target_origin,
+                    target_width: slim_w,
+                    target_height: cur_h,
+                })
+                .with_spring(SpringState::new(0.0, 1.0, SpringConfig::drawer())),
+            );
+            self.schedule_animation_frame(window, cx);
+            cx.notify();
+        } else {
+            self.was_slim_before_settings = false;
+            self.pre_settings_origin = None;
+            self.settings_settled_origin = None;
+            sync_native_shadow_region(window, LayoutSpec::WINDOW_RADIUS);
+            self.start_page_transition(false, window, cx);
+            cx.notify();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -827,45 +876,51 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::shell::CAPSULE_IDLE_RADIUS;
-    use crate::shell::capsule::{CAPSULE_IDLE_HEIGHT, CAPSULE_IDLE_WIDTH};
 
     #[test]
     fn shell_morph_interpolates_offsets_dimensions_and_radius_smoothly() {
         let start = Instant::now();
         let morph = ShellMorphAnim::new(
             (
-                145.0,
-                181.0,
-                CAPSULE_IDLE_WIDTH,
-                CAPSULE_IDLE_HEIGHT,
-                CAPSULE_IDLE_RADIUS,
-            ),
-            (
-                0.0,
+                432.0,
                 0.0,
                 LayoutSpec::WINDOW_SLIM_WIDTH,
                 LayoutSpec::WINDOW_HEIGHT,
                 LayoutSpec::WINDOW_RADIUS,
             ),
-            (LayoutSpec::WINDOW_SLIM_WIDTH, LayoutSpec::WINDOW_HEIGHT),
+            (
+                0.0,
+                0.0,
+                LayoutSpec::WINDOW_DUAL_WIDTH,
+                LayoutSpec::WINDOW_HEIGHT,
+                LayoutSpec::WINDOW_RADIUS,
+            ),
+            (LayoutSpec::WINDOW_DUAL_WIDTH, LayoutSpec::WINDOW_HEIGHT),
             start,
-            MotionSpec::FULL_EXPAND_MS,
+            MotionSpec::DRAWER_EXPAND_MS,
         )
         .with_fade(true);
 
         let (x0, y0, w0, h0, r0, p0, done0) = morph.sample(start);
         assert_eq!(
             (x0, y0, w0, h0, r0, p0, done0),
-            (145.0, 181.0, 38.0, 58.0, 19.0, 0.0, false)
+            (
+                432.0,
+                0.0,
+                LayoutSpec::WINDOW_SLIM_WIDTH,
+                LayoutSpec::WINDOW_HEIGHT,
+                LayoutSpec::WINDOW_RADIUS,
+                0.0,
+                false
+            )
         );
 
         let (xm, ym, wm, hm, rm, pm, donem) = morph.sample(start + Duration::from_millis(90));
-        assert!(xm > 0.0 && xm < 145.0);
-        assert!(ym > 0.0 && ym < 181.0);
-        assert!(wm > CAPSULE_IDLE_WIDTH && wm < LayoutSpec::WINDOW_SLIM_WIDTH);
-        assert!(hm > CAPSULE_IDLE_HEIGHT && hm < LayoutSpec::WINDOW_HEIGHT);
-        assert!(rm < CAPSULE_IDLE_RADIUS && rm > LayoutSpec::WINDOW_RADIUS);
+        assert!(xm > 0.0 && xm < 432.0);
+        assert_eq!(ym, 0.0);
+        assert!(wm > LayoutSpec::WINDOW_SLIM_WIDTH && wm < LayoutSpec::WINDOW_DUAL_WIDTH);
+        assert_eq!(hm, LayoutSpec::WINDOW_HEIGHT);
+        assert_eq!(rm, LayoutSpec::WINDOW_RADIUS);
         assert!(pm > 0.85 && pm < 1.0);
         assert!(!donem);
 
@@ -875,7 +930,7 @@ mod tests {
             (
                 0.0,
                 0.0,
-                LayoutSpec::WINDOW_SLIM_WIDTH,
+                LayoutSpec::WINDOW_DUAL_WIDTH,
                 LayoutSpec::WINDOW_HEIGHT,
                 LayoutSpec::WINDOW_RADIUS,
                 1.0,
@@ -885,37 +940,38 @@ mod tests {
     }
 
     #[test]
-    fn capsule_expand_spring_holds_until_release_then_blooms_and_settles() {
+    fn drawer_expand_spring_holds_until_release_then_expands_and_settles() {
         let start = Instant::now();
-        let target_w = 768.0;
+        let slim_w = LayoutSpec::WINDOW_SLIM_WIDTH;
+        let dual_w = LayoutSpec::WINDOW_DUAL_WIDTH;
         let target_h = LayoutSpec::WINDOW_HEIGHT;
         let mut morph = ShellMorphAnim::new(
             (
-                target_w - CAPSULE_IDLE_WIDTH,
-                (target_h - CAPSULE_IDLE_HEIGHT) * 0.5,
-                CAPSULE_IDLE_WIDTH,
-                CAPSULE_IDLE_HEIGHT,
-                CAPSULE_IDLE_RADIUS,
+                dual_w - slim_w,
+                0.0,
+                slim_w,
+                target_h,
+                LayoutSpec::WINDOW_RADIUS,
             ),
-            (0.0, 0.0, target_w, target_h, LayoutSpec::WINDOW_RADIUS),
-            (target_w, target_h),
+            (0.0, 0.0, dual_w, target_h, LayoutSpec::WINDOW_RADIUS),
+            (dual_w, target_h),
             start,
-            MotionSpec::FULL_EXPAND_MS,
+            MotionSpec::DRAWER_EXPAND_MS,
         )
-        .with_capsule_openness(0.0, 1.0)
+        .with_drawer(FluidDrawerSpec {
+            from_open: 0.0,
+            to_open: 1.0,
+            slim_w,
+            dual_w,
+        })
         .with_hold(true)
-        .with_spring(SpringState::new(0.0, 1.0, SpringConfig::panel_expand()));
+        .with_spring(SpringState::new(0.0, 1.0, SpringConfig::drawer()));
 
-        assert!(morph.is_capsule_morph());
         assert!(morph.expects_full_viewport());
 
         let ready = start + Duration::from_millis(100);
         let (_, _, w, h, _, progress, done) = morph.sample(ready);
-        assert_eq!(
-            (w, h, progress, done),
-            (CAPSULE_IDLE_WIDTH, CAPSULE_IDLE_HEIGHT, 0.0, false)
-        );
-        assert_eq!(morph.sample_capsule_openness(ready), Some(0.0));
+        assert_eq!((w, h, progress, done), (slim_w, target_h, 0.0, false));
 
         morph.release_hold(ready);
         let mut t = ready;
@@ -924,12 +980,12 @@ mod tests {
         for _ in 0..35 {
             t += Duration::from_millis(16);
             let (_, _, wm, _, _, p, done) = morph.advance(t);
-            let open = morph.sample_capsule_openness(t).unwrap_or(0.0);
+            let open = morph.sample_drawer_visual(t).map_or(0.0, |d| d.open);
             assert!(
                 open >= prev_open - 1e-4,
-                "expand spring regressed: {open} < {prev_open}"
+                "drawer expand spring regressed: {open} < {prev_open}"
             );
-            assert!(wm >= CAPSULE_IDLE_WIDTH && wm <= target_w + 0.5);
+            assert!(wm >= slim_w - 0.5 && wm <= dual_w + 0.5);
             prev_open = open;
             if done {
                 settled = true;
@@ -937,71 +993,7 @@ mod tests {
                 break;
             }
         }
-        assert!(
-            settled,
-            "panel_expand spring must settle cleanly within 560ms"
-        );
-        assert!(morph.sample_capsule_openness(t).unwrap_or(0.0) >= 0.99);
-    }
-
-    #[test]
-    fn mid_flight_capsule_reversal_inherits_openness_and_velocity_continuously() {
-        let t0 = Instant::now();
-        let mut closing = ShellMorphAnim::new(
-            (0.0, 0.0, 700.0, 440.0, LayoutSpec::WINDOW_RADIUS),
-            (
-                662.0,
-                191.0,
-                CAPSULE_IDLE_WIDTH,
-                CAPSULE_IDLE_HEIGHT,
-                CAPSULE_IDLE_RADIUS,
-            ),
-            (700.0, 440.0),
-            t0,
-            MotionSpec::CAPSULE_COLLAPSE_MS,
-        )
-        .with_capsule_openness(1.0, 0.0)
-        .with_spring(SpringState::new(0.0, 1.0, SpringConfig::panel_collapse()));
-
-        let t_mid = t0 + Duration::from_millis(55);
-        let (mx, my, mw, mh, mr, _, done) = closing.advance(t_mid);
-        assert!(!done);
-        let cur_open = closing.sample_capsule_openness(t_mid).unwrap_or(1.0);
-        let cur_vel = closing.capsule_openness_velocity(t_mid);
-        assert!(cur_open > 0.15 && cur_open < 0.85, "cur_open={cur_open}");
-        assert!(
-            cur_vel < -0.5,
-            "closing must have negative openness velocity: {cur_vel}"
-        );
-
-        let remaining = (1.0 - cur_open).max(0.15);
-        let inherited_vel = (cur_vel / remaining).clamp(-10.0, 10.0);
-        let mut reopening = ShellMorphAnim::new(
-            (mx, my, mw, mh, mr),
-            (0.0, 0.0, 700.0, 440.0, LayoutSpec::WINDOW_RADIUS),
-            (700.0, 440.0),
-            t_mid,
-            MotionSpec::FULL_EXPAND_MS,
-        )
-        .with_capsule_openness(cur_open, 1.0)
-        .with_spring(SpringState::with_velocity(
-            0.0,
-            1.0,
-            inherited_vel,
-            SpringConfig::panel_expand(),
-        ));
-
-        // Exact openness continuity at the reversal instant (`t_mid`) — zero visual snap!
-        let open_at_reverse = reopening.sample_capsule_openness(t_mid).unwrap_or(0.0);
-        assert!((open_at_reverse - cur_open).abs() < 1e-4);
-
-        let mut t = t_mid;
-        for _ in 0..40 {
-            t += Duration::from_millis(16);
-            if reopening.advance(t).6 {
-                break;
-            }
-        }
-        assert!(reopening.sample_capsule_openness(t).unwrap_or(0.0) >= 0.99);
+        assert!(settled, "drawer spring must settle cleanly within 560ms");
+        assert!(morph.sample_drawer_visual(t).map_or(0.0, |d| d.open) >= 0.99);
     }
 }

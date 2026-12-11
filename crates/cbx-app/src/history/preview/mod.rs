@@ -14,9 +14,8 @@ use std::sync::Arc;
 
 pub use cbx_engine::format_bytes;
 pub use cbx_engine::parsers::{
-    ColorFormats, JwtParts, SyntaxTokenKind, TimestampFormats, UrlParts, compute_color_formats,
-    decode_base64_bytes, decode_base64_utf8, decode_jwt, format_unix_timestamp_with_offset,
-    parse_url_parts, tokenize_syntax,
+    JwtParts, SyntaxTokenKind, TimestampFormats, UrlParts, decode_base64_bytes, decode_base64_utf8,
+    decode_jwt, format_unix_timestamp_with_offset, parse_url_parts, tokenize_syntax,
 };
 use cbx_engine::{analyze_semantics, strip_tracking_params};
 use cbx_model::{ClipItem, ClipItemId, ClipKind, LayoutSpec, SemanticInsights, SmartSubtype};
@@ -36,7 +35,7 @@ use self::semantic_cards::{
     render_base64_card, render_cron_card, render_masked_sensitive_body, render_otp_card,
     render_semantic_insights_strip, render_timestamp_card,
 };
-use self::smart_cards::{render_color_main, render_jwt_card, render_url_card};
+use self::smart_cards::{render_jwt_card, render_url_card};
 pub use self::text_code::{build_query_highlights, tokens_to_highlights};
 use self::text_code::{line_number_gutter_width, render_code_main, render_plain_text_main};
 
@@ -128,8 +127,6 @@ pub struct PreparedPreview {
     pub char_count: usize,
     pub line_count: usize,
     pub image_dims: (u64, u64),
-    pub color_hex: String,
-    pub color_formats: Option<ColorFormats>,
     pub file_entries: Vec<(String, bool)>,
     pub url_clean: String,
     pub url_parts: Option<UrlParts>,
@@ -163,9 +160,7 @@ impl PreparedPreview {
             meta["height"].as_u64().unwrap_or(0),
         );
         let (char_count, line_count) =
-            if matches!(item.summary.kind, ClipKind::Text | ClipKind::RichText)
-                && item.summary.subtype != SmartSubtype::Color
-            {
+            if matches!(item.summary.kind, ClipKind::Text | ClipKind::RichText) {
                 (
                     item.full_text.chars().count(),
                     item.full_text.lines().count().max(1),
@@ -179,8 +174,6 @@ impl PreparedPreview {
             char_count,
             line_count,
             image_dims,
-            color_hex: String::new(),
-            color_formats: None,
             file_entries: Vec::new(),
             url_clean: String::new(),
             url_parts: None,
@@ -223,14 +216,6 @@ impl PreparedPreview {
                     .collect();
             }
             ClipKind::Text | ClipKind::RichText => match item.summary.subtype {
-                SmartSubtype::Color => {
-                    let hex_str = meta["color_hex"]
-                        .as_str()
-                        .unwrap_or(item.full_text.trim())
-                        .to_owned();
-                    prep.color_formats = Some(compute_color_formats(&hex_str));
-                    prep.color_hex = hex_str;
-                }
                 SmartSubtype::Url => {
                     let raw_url = item.full_text.trim();
                     prep.url_clean = strip_tracking_params(raw_url);
@@ -313,7 +298,7 @@ impl PreparedPreview {
                     prep.code_visible = visible;
                     prep.code_formatted = formatted;
                 }
-                SmartSubtype::Plain => {
+                SmartSubtype::Plain | SmartSubtype::Color => {
                     let (windowed, _) =
                         slice_utf8_preview_window(&item.full_text, MAX_PREVIEW_TEXT_BYTES);
                     prep.plain_truncated = truncate_preview_block(windowed, 500, 24_000);
@@ -546,14 +531,6 @@ fn render_main_section(
             &callbacks.on_reveal_file,
         ),
         ClipKind::Text | ClipKind::RichText => match item.summary.subtype {
-            SmartSubtype::Color => render_color_main(
-                item.summary.id,
-                prep,
-                copied_badge,
-                body_scale,
-                palette,
-                callbacks,
-            ),
             SmartSubtype::Url => render_url_card(
                 item,
                 prep,
@@ -596,7 +573,9 @@ fn render_main_section(
                 palette,
                 callbacks,
             ),
-            SmartSubtype::Plain => render_plain_text_main(item, prep, props, palette, callbacks),
+            SmartSubtype::Plain | SmartSubtype::Color => {
+                render_plain_text_main(item, prep, props, palette, callbacks)
+            }
         },
     }
 }

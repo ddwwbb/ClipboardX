@@ -1,5 +1,5 @@
 //! Non-activating pooled hover preview popup view supporting click-to-select silent copying
-//! and smooth mouse-wheel zoom scaling across every clipboard and vault card subtype.
+//! and smooth mouse-wheel zoom scaling across every clipboard card subtype.
 
 mod smart_cards;
 pub mod spec;
@@ -22,6 +22,7 @@ use gpui_kit::{
 };
 
 use crate::focus_driver::focus_raw_handle;
+use crate::history::HoverPreviewContent;
 use crate::platform_bridge::{
     hover_popup_canvas_size, hover_popup_shadow_margin, uses_fixed_hover_popup_canvas,
 };
@@ -124,8 +125,10 @@ impl HoverPreviewPopupView {
         if animate_entrance {
             self.zoom_steps = 0;
         }
-        if self.zoom_steps != 0 {
-            spec.geometry = compute_spec_geometry_with_zoom(&spec.content, self.zoom_steps);
+        if self.zoom_steps != 0
+            && let Some(content) = spec.content.as_ref()
+        {
+            spec.geometry = compute_spec_geometry_with_zoom(content, self.zoom_steps);
         }
         let next_text = extract_hover_selectable_text(&spec, cfg.mask_sensitive_preview);
         sync_readonly_textarea(&self.selectable_text, &next_text, window, cx);
@@ -196,6 +199,30 @@ impl HoverPreviewPopupView {
         self.resize_finished_at = None;
     }
 
+    pub(super) fn reclaim_hidden_content(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(content) = self.spec.content.take() else {
+            return;
+        };
+        if let HoverPreviewContent::Clip {
+            item,
+            image: Some(image),
+            ..
+        } = content
+            && item.summary.subtype == cbx_model::SmartSubtype::Base64
+        {
+            crate::image_registry::release_gpu_image(image, cx);
+        }
+        self.entrance_spring = None;
+        self.copied_feedback = None;
+        self.feedback_clear_task = None;
+        sync_readonly_textarea(&self.selectable_text, "", window, cx);
+        cx.notify();
+    }
+
     fn sync_popup_hitbox(&self, window: &Window, cx: &mut Context<'_, Self>) {
         let scale = window.scale_factor().max(0.5);
         let geom = self.spec.geometry;
@@ -219,10 +246,12 @@ impl HoverPreviewPopupView {
     }
 
     pub(super) fn reset_zoom(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.zoom_steps != 0 {
+        if self.zoom_steps != 0
+            && let Some(content) = self.spec.content.as_ref()
+        {
             self.zoom_steps = 0;
             self.resize_finished_at = Some(Instant::now());
-            self.spec.geometry = compute_spec_geometry(&self.spec.content);
+            self.spec.geometry = compute_spec_geometry(content);
             self.sync_popup_hitbox(window, cx);
             cx.notify();
         }
@@ -248,10 +277,12 @@ impl HoverPreviewPopupView {
         cx.stop_propagation();
         let delta_step = if dy > 0.0 { 1 } else { -1 };
         let next_steps = clamp_hover_zoom_steps(self.zoom_steps + delta_step);
-        if next_steps != self.zoom_steps {
+        if next_steps != self.zoom_steps
+            && let Some(content) = self.spec.content.as_ref()
+        {
             self.zoom_steps = next_steps;
             self.resize_finished_at = Some(Instant::now());
-            self.spec.geometry = compute_spec_geometry_with_zoom(&self.spec.content, next_steps);
+            self.spec.geometry = compute_spec_geometry_with_zoom(content, next_steps);
             self.sync_popup_hitbox(window, cx);
             cx.notify();
         }
@@ -299,6 +330,9 @@ impl HoverPreviewPopupView {
 
 impl Render for HoverPreviewPopupView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        if self.spec.content.is_none() {
+            return div().size_full().into_any_element();
+        }
         let palette = self.cached_palette.clone();
         let geom = self.spec.geometry;
         let copied_key = self.active_copied_key();
@@ -383,5 +417,83 @@ impl Render for HoverPreviewPopupView {
                             .child(interior),
                     ),
             )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+
+    use super::*;
+    use crate::headless_ui_tests::{
+        IsolatedTestDir, acquire_headless_ui_test_lock, build_test_runtime, ingest_text,
+    };
+    use crate::history::preview::PreparedPreview;
+
+    #[gpui_kit::test]
+    fn pooled_hover_releases_hidden_content_and_renders_the_next_preview(cx: &mut TestAppContext) {
+        let _guard = acquire_headless_ui_test_lock();
+        let dir = IsolatedTestDir::new("reclaimed_hover");
+        let runtime = build_test_runtime(&dir).expect("isolated runtime");
+        ingest_text(&runtime, "#3B82F6", "Editor", 1_700_000_000_000);
+        let id = runtime.render_snapshot().clips[0].id;
+        let make_spec = || {
+            let item = Rc::new(
+                runtime
+                    .engine
+                    .load_cold_clip(id)
+                    .expect("stored color text"),
+            );
+            let content = HoverPreviewContent::Clip {
+                prepared: Rc::new(PreparedPreview::from_item(&item)),
+                item,
+                image: None,
+                image_orig_dims: (0, 0),
+            };
+            HoverPreviewSpec {
+                geometry: compute_spec_geometry(&content),
+                content: Some(content),
+                opened_on_left: false,
+                anchor_row_center_y: 100,
+            }
+        };
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            HoverPreviewPopupView::new(
+                runtime.clone(),
+                make_spec(),
+                Rc::new(Cell::new(0)),
+                window,
+                cx,
+            )
+        });
+        assert_eq!(
+            view.read_with(cx, |view, cx| view
+                .selectable_text
+                .read(cx)
+                .value()
+                .to_string()),
+            "#3B82F6"
+        );
+
+        cx.update(|window, cx| view.update(cx, |view, cx| view.reclaim_hidden_content(window, cx)));
+        assert!(view.read_with(cx, |view, cx| view.spec.content.is_none()
+            && view.selectable_text.read(cx).value().is_empty()));
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.update_spec(make_spec(), false, window, cx)
+            })
+        });
+        assert_eq!(
+            view.read_with(cx, |view, cx| view
+                .selectable_text
+                .read(cx)
+                .value()
+                .to_string()),
+            "#3B82F6"
+        );
+        runtime.engine.shutdown();
     }
 }

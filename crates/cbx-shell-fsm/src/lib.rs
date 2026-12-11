@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 //! Pure-functional window shell state machine, deterministic focus stack, capability-driven
-//! shell policies, multi-monitor magnetic capsule geometry, hover triangle aim corridor,
+//! shell policies, multi-monitor shell geometry, hover triangle aim corridor,
 //! and order-preserving list selection navigation.
 
 pub mod dock_geometry;

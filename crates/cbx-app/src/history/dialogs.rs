@@ -47,7 +47,6 @@ impl HistoryPanel {
                 let idx = self.active_index?;
                 match self.rows.get(idx)? {
                     RowEntry::Clip(summary) => Some((summary.id, summary.alias.clone())),
-                    RowEntry::Vault(_) => None,
                 }
             });
         let Some((target_id, initial_alias)) = resolved else {
@@ -58,7 +57,6 @@ impl HistoryPanel {
         self.confirm_clear_open = false;
         self.scoped_clear_ids = None;
         self.batch_group_modal_open = false;
-        self.color_picker = None;
         self.context_menu = None;
         self.content_editing_id = None;
         self.alias_editing_id = Some(target_id);
@@ -220,7 +218,6 @@ impl HistoryPanel {
                 let idx = self.active_index?;
                 match self.rows.get(idx)? {
                     RowEntry::Clip(s) => Some(s.id),
-                    RowEntry::Vault(_) => None,
                 }
             });
         let Some(target_id) = target_id_opt else {
@@ -708,7 +705,7 @@ impl HistoryPanel {
                                     this.close_note_and_group_editor(win, cx);
                                 }
                             }))
-                            .child(crate::t!("vault.cancel_btn").to_string()),
+                            .child(crate::t!("multi_select.cancel").to_string()),
                     )
                     .child(
                         div()
@@ -776,12 +773,13 @@ impl HistoryPanel {
         } else if zh {
             (
                 "确认清除普通剪贴板历史？".to_owned(),
-                "将清除未收藏、未置顶的普通历史条目并释放本地空间。已收藏项、自定义分组项及 vault.db 账号保险箱数据 100% 完整保留。".to_owned(),
+                "将清除未收藏、未置顶的普通历史条目并释放本地空间。已收藏项和自定义分组项会保留。"
+                    .to_owned(),
             )
         } else {
             (
                 "Clear Unpinned Clipboard History?".to_owned(),
-                "Removes unpinned regular history entries and reclaims disk space. Favorites, grouped items, and encrypted vault.db credentials remain untouched.".to_owned(),
+                "Removes unpinned regular history entries and reclaims disk space. Favorites and grouped items are preserved.".to_owned(),
             )
         };
         let cancel_str = if zh { "取消 (Esc)" } else { "Cancel (Esc)" };
@@ -1202,7 +1200,7 @@ impl HistoryPanel {
                                             this.close_content_editor(win, cx);
                                         }
                                     }))
-                                    .child(crate::t!("vault.cancel_btn").to_string()),
+                                    .child(crate::t!("multi_select.cancel").to_string()),
                             )
                             .child(
                                 div()

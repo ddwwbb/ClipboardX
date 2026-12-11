@@ -8,12 +8,10 @@ mod general;
 mod hotkeys;
 mod ocr;
 mod privacy;
-mod release_notes;
 mod shared;
 mod storage;
 mod storage_location;
 mod sync_card;
-mod vault;
 mod window_sticker;
 
 use std::path::PathBuf;
@@ -21,9 +19,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use cbx_engine::detect_default_ditto_db_path;
-use cbx_model::{
-    AppConfig, LayoutSpec, Locale, PlatformCapabilities, SelfUpdateStrategy, SettingsTab,
-};
+use cbx_model::{AppConfig, LayoutSpec, Locale, PlatformCapabilities, SettingsTab};
 use cbx_ocr::InstalledOcrPlugin;
 use cbx_platform::{
     CapturedHotkeyEvent, HotkeyCaptureSubscription, is_reserved_system_hotkey, parse_hotkey,
@@ -45,7 +41,7 @@ use crate::platform_bridge::{platform_meta_key_label, ui_weight_bold};
 use crate::runtime::{AppRuntime, HotkeySlot, StorageBreakdown};
 
 use self::privacy::push_unique_blacklist_app;
-use self::shared::{CloseCallback, bi, spx};
+use self::shared::{CloseCallback, spx};
 use self::sync_card::build_sync_input_entities;
 
 /// Borderless nine-page settings center with a three-group navigation rail and `L1` content island.
@@ -54,7 +50,6 @@ pub struct SettingsView {
     pub(super) on_close: CloseCallback,
     focus_handle: FocusHandle,
     pub active_tab: SettingsTab,
-    pub(super) release_notes_expanded: bool,
     pub(super) credits_expanded: bool,
     palette: ThemePalette,
     pub(super) blacklist_input: Entity<InputState>,
@@ -67,10 +62,6 @@ pub struct SettingsView {
     hotkey_capture_guard: Option<Box<dyn HotkeyCaptureSubscription>>,
     hotkey_capture_epoch: u64,
     pub(super) hotkey_error: Option<String>,
-    pub(super) vault_old_pass_input: Entity<InputState>,
-    pub(super) vault_new_pass_input: Entity<InputState>,
-    pub(super) vault_pass_changing: bool,
-    pub(super) vault_pass_status: Option<(String, bool)>,
     pub(super) cbx_pass_input: Entity<InputState>,
     pub(super) sync_endpoint_input: Entity<InputState>,
     pub(super) sync_username_input: Entity<InputState>,
@@ -90,7 +81,6 @@ pub struct SettingsView {
     pub(super) ditto_importing: bool,
     pub(super) cached_ocr_plugins: Vec<InstalledOcrPlugin>,
     pub(super) cached_capabilities: PlatformCapabilities,
-    pub(super) cached_update_strategy: SelfUpdateStrategy,
     pub(super) surface_hex_input: Entity<InputState>,
     pub(super) accent_hex_input: Entity<InputState>,
     pub(super) external_editor_input: Entity<InputState>,
@@ -131,26 +121,6 @@ impl SettingsView {
             InputState::new(window, cx)
                 .masked(true)
                 .placeholder(crate::t!("settings.storage.cbx_pass_placeholder").into_owned())
-        });
-        let old_pw_ph = bi(
-            cfg.locale,
-            "输入当前主密码...",
-            "Enter current master passphrase...",
-        );
-        let new_pw_ph = bi(
-            cfg.locale,
-            "输入新主密码（至少 4 位）...",
-            "Enter new master passphrase (min 4 chars)...",
-        );
-        let vault_old_pass_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .masked(true)
-                .placeholder(old_pw_ph)
-        });
-        let vault_new_pass_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .masked(true)
-                .placeholder(new_pw_ph)
         });
         let init_surface = cfg.custom_surface_hex.clone().unwrap_or_default();
         let init_accent = cfg.custom_accent_hex.clone().unwrap_or_default();
@@ -204,12 +174,6 @@ impl SettingsView {
                     this.submit_ignore_regex_rule(win, cx);
                 }
             });
-        let sub_vault_pw =
-            cx.subscribe_in(&vault_new_pass_input, window, |this, state, ev, win, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) && !state.read(cx).is_composing() {
-                    this.submit_vault_passphrase_change(win, cx);
-                }
-            });
         let sub_surface_hex =
             cx.subscribe_in(&surface_hex_input, window, |this, state, ev, win, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. }) && !state.read(cx).is_composing() {
@@ -248,7 +212,6 @@ impl SettingsView {
         });
 
         let cached_capabilities = runtime.capabilities();
-        let cached_update_strategy = runtime.self_update_strategy();
         let running_apps = runtime.platform.window_focus.list_running_desktop_apps();
 
         Self {
@@ -256,7 +219,6 @@ impl SettingsView {
             on_close,
             focus_handle,
             active_tab: SettingsTab::GeneralPaste,
-            release_notes_expanded: false,
             credits_expanded: false,
             palette,
             blacklist_input,
@@ -269,10 +231,6 @@ impl SettingsView {
             hotkey_capture_guard: None,
             hotkey_capture_epoch: 0,
             hotkey_error: None,
-            vault_old_pass_input,
-            vault_new_pass_input,
-            vault_pass_changing: false,
-            vault_pass_status: None,
             cbx_pass_input,
             sync_endpoint_input: sync_inputs.endpoint,
             sync_username_input: sync_inputs.username,
@@ -292,7 +250,6 @@ impl SettingsView {
             ditto_importing: false,
             cached_ocr_plugins: Vec::new(),
             cached_capabilities,
-            cached_update_strategy,
             surface_hex_input,
             accent_hex_input,
             external_editor_input,
@@ -301,7 +258,6 @@ impl SettingsView {
             _subscriptions: vec![
                 sub,
                 sub_ignore_regex,
-                sub_vault_pw,
                 sub_surface_hex,
                 sub_accent_hex,
                 sub_external_editor,
@@ -350,7 +306,6 @@ impl SettingsView {
     pub fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<'_, Self>) {
         self.sync_external_editor_input(cx);
         self.active_tab = tab;
-        self.release_notes_expanded = false;
         self.credits_expanded = false;
         self.retention_action_status = None;
         self.storage_status = None;
@@ -364,19 +319,11 @@ impl SettingsView {
         self.ignore_regex_error = None;
         self.stop_hotkey_recording();
         self.hotkey_error = None;
-        self.vault_pass_changing = false;
-        self.vault_pass_status = None;
         self.refresh_tab_metrics(tab);
         cx.notify();
     }
 
     /// Switches directly into the full-island Markdown release notes reader on the About page.
-    pub fn open_release_notes_expanded(&mut self, cx: &mut Context<'_, Self>) {
-        self.select_tab(SettingsTab::AboutUpdates, cx);
-        self.release_notes_expanded = true;
-        cx.notify();
-    }
-
     pub(super) fn refresh_tab_metrics(&mut self, tab: SettingsTab) {
         self.cached_capabilities = self.runtime.capabilities();
         match tab {
@@ -388,9 +335,6 @@ impl SettingsView {
             SettingsTab::OcrPlugins => {
                 self.cached_ocr_plugins = self.runtime.list_ocr_plugins();
             }
-            SettingsTab::AboutUpdates => {
-                self.cached_update_strategy = self.runtime.self_update_strategy();
-            }
             SettingsTab::GeneralPaste | SettingsTab::PrivacyFilter => {
                 self.running_apps = self
                     .runtime
@@ -401,7 +345,7 @@ impl SettingsView {
             SettingsTab::WindowSticker
             | SettingsTab::Hotkeys
             | SettingsTab::AppearanceTheme
-            | SettingsTab::AccountVault => {}
+            | SettingsTab::AboutUpdates => {}
         }
     }
 
@@ -413,7 +357,6 @@ impl SettingsView {
 
     /// Synchronizes input placeholder texts after an interactive UI locale change.
     pub fn refresh_locale_placeholders(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let locale = self.runtime.snapshot_config().locale;
         self.blacklist_input.update(cx, |state, cx| {
             state.set_placeholder(
                 crate::t!("settings.vault_privacy.blacklist_placeholder").into_owned(),
@@ -431,28 +374,6 @@ impl SettingsView {
         self.cbx_pass_input.update(cx, |state, cx| {
             state.set_placeholder(
                 crate::t!("settings.storage.cbx_pass_placeholder").into_owned(),
-                window,
-                cx,
-            );
-        });
-        self.vault_old_pass_input.update(cx, |state, cx| {
-            state.set_placeholder(
-                bi(
-                    locale,
-                    "输入当前主密码...",
-                    "Enter current master passphrase...",
-                ),
-                window,
-                cx,
-            );
-        });
-        self.vault_new_pass_input.update(cx, |state, cx| {
-            state.set_placeholder(
-                bi(
-                    locale,
-                    "输入新主密码（至少 4 位）...",
-                    "Enter new master passphrase (min 4 chars)...",
-                ),
                 window,
                 cx,
             );
@@ -501,8 +422,6 @@ impl SettingsView {
             &self.blacklist_input,
             &self.ignore_regex_input,
             &self.cbx_pass_input,
-            &self.vault_old_pass_input,
-            &self.vault_new_pass_input,
             &self.surface_hex_input,
             &self.accent_hex_input,
             &self.external_editor_input,
@@ -687,22 +606,8 @@ impl SettingsView {
                 cx.stop_propagation();
                 return;
             }
-            if self.vault_pass_changing {
-                self.vault_pass_changing = false;
-                self.focus_self(window, cx);
-                cx.notify();
-                cx.stop_propagation();
-                return;
-            }
             if self.active_tab == SettingsTab::AboutUpdates && self.credits_expanded {
                 self.credits_expanded = false;
-                self.focus_self(window, cx);
-                cx.notify();
-                cx.stop_propagation();
-                return;
-            }
-            if self.active_tab == SettingsTab::AboutUpdates && self.release_notes_expanded {
-                self.release_notes_expanded = false;
                 self.focus_self(window, cx);
                 cx.notify();
                 cx.stop_propagation();
@@ -722,7 +627,6 @@ impl SettingsView {
         let s = cfg.ui_scale_factor();
         let nav_width = cfg.scaled_settings_nav_width();
         let bold = ui_weight_bold();
-        let has_update_dot = self.runtime.update_status().has_actionable_update();
         let rt_zh = Rc::clone(&self.runtime);
         let rt_en = Rc::clone(&self.runtime);
 
@@ -806,8 +710,6 @@ impl SettingsView {
                                         .gap(px(spx(s, 1.5)))
                                         .children(group.iter().copied().map(|tab| {
                                             let active = self.active_tab == tab;
-                                            let show_dot =
-                                                tab == SettingsTab::AboutUpdates && has_update_dot;
                                             let icon_color = if active {
                                                 palette.accent_blue
                                             } else {
@@ -847,8 +749,7 @@ impl SettingsView {
                                                 .gap(px(spx(s, 7.0)))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     if !was_blind_drag_consumed()
-                                                        && (this.active_tab != tab
-                                                            || this.release_notes_expanded)
+                                                        && this.active_tab != tab
                                                     {
                                                         this.select_tab(tab, cx);
                                                     }
@@ -894,15 +795,6 @@ impl SettingsView {
                                                                 ),
                                                         ),
                                                 )
-                                                .when(show_dot, |el| {
-                                                    el.child(
-                                                        div()
-                                                            .size(px(spx(s, 5.5)))
-                                                            .rounded(px(999.0))
-                                                            .bg(palette.accent_green)
-                                                            .flex_shrink_0(),
-                                                    )
-                                                })
                                         }))
                                 },
                             )),
@@ -984,9 +876,7 @@ impl Render for SettingsView {
         let sidebar = self.render_sidebar(&cfg, &palette, cx);
 
         let right_island: AnyElement =
-            if self.active_tab == SettingsTab::AboutUpdates && self.release_notes_expanded {
-                self.render_full_island_release_notes(&cfg, &palette, cx)
-            } else if self.active_tab == SettingsTab::AboutUpdates && self.credits_expanded {
+            if self.active_tab == SettingsTab::AboutUpdates && self.credits_expanded {
                 self.render_full_island_credits(&cfg, &palette, cx)
             } else {
                 let title = crate::t!(self.active_tab.i18n_key()).into_owned();
@@ -996,11 +886,10 @@ impl Render for SettingsView {
                     SettingsTab::WindowSticker => self.render_window_sticker(&cfg, &palette, cx),
                     SettingsTab::Hotkeys => self.render_hotkeys(&cfg, &palette, cx),
                     SettingsTab::AppearanceTheme => self.render_appearance(&cfg, &palette, cx),
-                    SettingsTab::AccountVault => self.render_account_vault(&cfg, &palette, cx),
                     SettingsTab::PrivacyFilter => self.render_privacy_filter(&cfg, &palette, cx),
                     SettingsTab::StorageBackup => self.render_storage_backup(&cfg, &palette, cx),
                     SettingsTab::OcrPlugins => self.render_ocr_plugins(&cfg, &palette, cx),
-                    SettingsTab::AboutUpdates => self.render_about_updates(&cfg, &palette, cx),
+                    SettingsTab::AboutUpdates => self.render_about(&cfg, &palette, cx),
                 };
 
                 div()
@@ -1154,7 +1043,6 @@ fn render_nav_tab_icon(tab: SettingsTab, size_px: f32, color: Hsla) -> AnyElemen
         SettingsTab::WindowSticker => kit_icon(KitIcon::WindowMaximize, size_px, color),
         SettingsTab::Hotkeys => app_icon(AppIcon::Key, size_px, color),
         SettingsTab::AppearanceTheme => app_icon(AppIcon::Palette, size_px, color),
-        SettingsTab::AccountVault => app_icon(AppIcon::Lock, size_px, color),
         SettingsTab::PrivacyFilter => app_icon(AppIcon::Shield, size_px, color),
         SettingsTab::StorageBackup => app_icon(AppIcon::Database, size_px, color),
         SettingsTab::OcrPlugins => kit_icon(KitIcon::ScanText, size_px, color),

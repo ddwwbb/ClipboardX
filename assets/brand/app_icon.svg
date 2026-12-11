@@ -1,45 +1,99 @@
-<svg width="128" height="128" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg">
   <defs>
-    <linearGradient id="bgGrad" x1="14" y1="8" x2="114" y2="122" gradientUnits="userSpaceOnUse">
+    <!-- Authentic Apple macOS continuous-corner squircle clip & gradients -->
+    <clipPath id="squircleClip">
+      <path d="M381.91 100H642.09C723.76 100 764.31 100 793.59 113.81C841.39 136.36 887.64 182.61 910.19 230.41C924 259.69 924 300.24 924 381.91V642.09C924 723.76 924 764.31 910.19 793.59C887.64 841.39 841.39 887.64 793.59 910.19C764.31 924 723.76 924 642.09 924H381.91C300.24 924 259.69 924 230.41 910.19C182.61 887.64 136.36 841.39 113.81 793.59C100 764.31 100 723.76 100 642.09V381.91C100 300.24 100 259.69 113.81 230.41C136.36 182.61 182.61 136.36 230.41 113.81C259.69 100 300.24 100 381.91 100Z"/>
+    </clipPath>
+
+    <linearGradient id="bgGrad" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3AB6FF"/>
+      <stop offset="42%" stop-color="#0A84FF"/>
+      <stop offset="84%" stop-color="#005CE4"/>
+      <stop offset="100%" stop-color="#0044C6"/>
+    </linearGradient>
+
+    <radialGradient id="topGlow" cx="512" cy="215" r="590" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#A8E4FF" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#54BCFF" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#0064FF" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="rimGrad" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.44"/>
+      <stop offset="28%" stop-color="#FFFFFF" stop-opacity="0.14"/>
+      <stop offset="76%" stop-color="#FFFFFF" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="#78CCFF" stop-opacity="0.24"/>
+    </linearGradient>
+
+    <linearGradient id="sheetGrad" x1="512" y1="269" x2="512" y2="809" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="52%" stop-color="#F5F9FF"/>
-      <stop offset="100%" stop-color="#E8F1FF"/>
+      <stop offset="62%" stop-color="#F8FBFF"/>
+      <stop offset="100%" stop-color="#E9F3FF"/>
     </linearGradient>
-    <linearGradient id="bgRim" x1="16" y1="8" x2="114" y2="122" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#E2ECFF" stop-opacity="0.85"/>
-      <stop offset="100%" stop-color="#C7DCFF" stop-opacity="0.95"/>
+
+    <linearGradient id="metalClip" x1="512" y1="199" x2="512" y2="321" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FEFFFF"/>
+      <stop offset="30%" stop-color="#E8EFF8"/>
+      <stop offset="72%" stop-color="#BCCADE"/>
+      <stop offset="100%" stop-color="#9EB0CA"/>
     </linearGradient>
-    <linearGradient id="backCard" x1="44" y1="31" x2="102" y2="103" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#93C5FD" stop-opacity="0.45"/>
-      <stop offset="100%" stop-color="#3B82F6" stop-opacity="0.22"/>
+
+    <linearGradient id="xBack" x1="372" y1="431" x2="652" y2="711" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#147AFA"/>
+      <stop offset="55%" stop-color="#0056DC"/>
+      <stop offset="100%" stop-color="#003CBA"/>
     </linearGradient>
-    <linearGradient id="frontCard" x1="31" y1="29" x2="91" y2="103" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="100%" stop-color="#F1F7FF"/>
+
+    <linearGradient id="xFront" x1="652" y1="431" x2="372" y2="711" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#48C2FF"/>
+      <stop offset="52%" stop-color="#108AFF"/>
+      <stop offset="100%" stop-color="#005EE8"/>
     </linearGradient>
-    <linearGradient id="frontRim" x1="31" y1="29" x2="91" y2="103" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#DBEAFE" stop-opacity="0.9"/>
-      <stop offset="100%" stop-color="#BFDBFE" stop-opacity="0.95"/>
-    </linearGradient>
-    <linearGradient id="clipBar" x1="46" y1="21" x2="76" y2="35" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#60A5FA"/>
-      <stop offset="100%" stop-color="#2563EB"/>
-    </linearGradient>
-    <linearGradient id="xMain" x1="38" y1="44" x2="84" y2="90" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#1D4ED8"/>
-      <stop offset="100%" stop-color="#3B82F6"/>
-    </linearGradient>
-    <linearGradient id="xAccent" x1="84" y1="44" x2="38" y2="90" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#38BDF8"/>
-      <stop offset="100%" stop-color="#2563EB"/>
-    </linearGradient>
+
+    <filter id="tileShadow" x="50" y="65" width="924" height="924" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#001234" flood-opacity="0.26"/>
+    </filter>
+    <filter id="boardShadow" x="210" y="210" width="604" height="670" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="16" stdDeviation="18" flood-color="#001858" flood-opacity="0.32"/>
+    </filter>
+    <filter id="clipShadow" x="350" y="180" width="324" height="190" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="12" stdDeviation="11" flood-color="#002066" flood-opacity="0.28"/>
+    </filter>
+    <filter id="xShadow" x="320" y="380" width="384" height="384" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="9" stdDeviation="10" flood-color="#00247C" flood-opacity="0.24"/>
+    </filter>
   </defs>
-  <rect x="1" y="1" width="126" height="126" rx="28.5" fill="url(#bgGrad)" stroke="url(#bgRim)" stroke-width="2"/>
-  <rect x="40" y="34" width="58" height="72" rx="14" transform="rotate(6 69 70)" fill="url(#backCard)"/>
-  <rect x="31" y="29" width="60" height="74" rx="14" fill="url(#frontCard)" stroke="url(#frontRim)" stroke-width="1.5"/>
-  <rect x="46" y="21" width="30" height="14" rx="7" fill="url(#clipBar)"/>
-  <rect x="55" y="26" width="12" height="4" rx="2" fill="#E0F2FE" fill-opacity="0.95"/>
-  <path d="M58.47 43.53L84.47 69.53A14.8 14.8 0 0 1 63.53 90.47L37.53 64.47A14.8 14.8 0 0 1 58.47 43.53Z" fill="url(#xMain)"/>
-  <path d="M84.47 64.47L58.47 90.47A14.8 14.8 0 0 1 37.53 69.53L63.53 43.53A14.8 14.8 0 0 1 84.47 64.47Z" fill="url(#xAccent)"/>
-  <circle cx="61" cy="67" r="4.8" fill="#FFFFFF" fill-opacity="0.28"/>
+
+  <!-- Outer macOS squircle tile with Apple HIG safe-area padding -->
+  <g filter="url(#tileShadow)">
+    <path d="M381.91 100H642.09C723.76 100 764.31 100 793.59 113.81C841.39 136.36 887.64 182.61 910.19 230.41C924 259.69 924 300.24 924 381.91V642.09C924 723.76 924 764.31 910.19 793.59C887.64 841.39 841.39 887.64 793.59 910.19C764.31 924 723.76 924 642.09 924H381.91C300.24 924 259.69 924 230.41 910.19C182.61 887.64 136.36 841.39 113.81 793.59C100 764.31 100 723.76 100 642.09V381.91C100 300.24 100 259.69 113.81 230.41C136.36 182.61 182.61 136.36 230.41 113.81C259.69 100 300.24 100 381.91 100Z" fill="url(#bgGrad)"/>
+  </g>
+
+  <g clip-path="url(#squircleClip)">
+    <rect x="100" y="100" width="824" height="824" fill="url(#topGlow)"/>
+
+    <!-- Translucent frosted clipboard backing -->
+    <g filter="url(#boardShadow)">
+      <rect x="264" y="266" width="496" height="565" rx="81" fill="#DCEEFF" fill-opacity="0.25" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="4"/>
+    </g>
+
+    <!-- Main alabaster clipboard paper -->
+    <rect x="279" y="269" width="466" height="540" rx="68" fill="url(#sheetGrad)" stroke="#FFFFFF" stroke-opacity="0.94" stroke-width="6"/>
+
+    <!-- Geometric X centered on the clipboard -->
+    <g filter="url(#xShadow)">
+      <line x1="398" y1="457" x2="626" y2="685" stroke="url(#xBack)" stroke-width="69" stroke-linecap="round"/>
+      <line x1="626" y1="457" x2="398" y2="685" stroke="url(#xFront)" stroke-width="69" stroke-linecap="round"/>
+    </g>
+
+    <!-- Brushed-aluminum top clipboard clamp -->
+    <g filter="url(#clipShadow)">
+      <rect x="461" y="199" width="102" height="54" rx="27" fill="url(#metalClip)"/>
+      <rect x="396" y="221" width="232" height="100" rx="44" fill="url(#metalClip)" stroke="#FFFFFF" stroke-opacity="0.78" stroke-width="4.5"/>
+    </g>
+    <rect x="474" y="261" width="76" height="24" rx="12" fill="#004ECC" fill-opacity="0.62"/>
+
+    <!-- Signature macOS inner specular rim -->
+    <path d="M381.91 104H642.09C721.8 104 761.6 104 790.2 117.5C836.9 139.5 882.5 185.1 904.5 231.8C918 260.4 918 300.2 918 381.91V642.09C918 721.8 918 761.6 904.5 790.2C882.5 836.9 836.9 882.5 790.2 904.5C761.6 918 721.8 918 642.09 918H381.91C302.2 918 262.4 918 233.8 904.5C187.1 882.5 141.5 836.9 119.5 790.2C106 761.6 106 721.8 106 642.09V381.91C106 302.2 106 262.4 119.5 233.8C141.5 187.1 187.1 141.5 233.8 119.5C262.4 106 302.2 106 381.91 104Z" stroke="url(#rimGrad)" stroke-width="9"/>
+  </g>
 </svg>

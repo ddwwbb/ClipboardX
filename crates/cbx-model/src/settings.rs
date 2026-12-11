@@ -52,15 +52,6 @@ pub enum SoundCue {
     PasteDispatched,
 }
 
-/// Behavior when the floating panel loses focus to another desktop window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum WindowBlurBehavior {
-    #[default]
-    DockRightCapsule,
-    AutoHide,
-}
-
 /// Positioning strategy when the main floating panel is invoked via hotkey or tray.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -97,15 +88,6 @@ impl WindowPopupPosition {
             Self::RememberLast => "settings.general.popup_pos_remember_sub",
         }
     }
-}
-
-/// Gesture that expands the docked `38x58` mini-capsule into the full floating panel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum CapsuleExpandTrigger {
-    #[default]
-    Hover,
-    Click,
 }
 
 /// Unlock policy for the separate encrypted account vault.
@@ -175,7 +157,7 @@ impl ListItemStyle {
     }
 }
 
-/// Nine-page borderless settings center navigation sections organized into three semantic groups.
+/// Eight-page borderless settings center navigation sections organized into three semantic groups.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum SettingsTab {
     #[default]
@@ -183,7 +165,6 @@ pub enum SettingsTab {
     WindowSticker,
     Hotkeys,
     AppearanceTheme,
-    AccountVault,
     PrivacyFilter,
     StorageBackup,
     OcrPlugins,
@@ -197,7 +178,7 @@ impl SettingsTab {
         Self::Hotkeys,
         Self::AppearanceTheme,
     ];
-    pub const GROUP_SECURITY: &'static [Self] = &[Self::AccountVault, Self::PrivacyFilter];
+    pub const GROUP_SECURITY: &'static [Self] = &[Self::PrivacyFilter];
     pub const GROUP_SYSTEM: &'static [Self] =
         &[Self::StorageBackup, Self::OcrPlugins, Self::AboutUpdates];
 
@@ -212,7 +193,6 @@ impl SettingsTab {
         Self::WindowSticker,
         Self::Hotkeys,
         Self::AppearanceTheme,
-        Self::AccountVault,
         Self::PrivacyFilter,
         Self::StorageBackup,
         Self::OcrPlugins,
@@ -225,7 +205,6 @@ impl SettingsTab {
             Self::WindowSticker => "settings.nav.window_sticker",
             Self::Hotkeys => "settings.nav.hotkeys",
             Self::AppearanceTheme => "settings.nav.appearance",
-            Self::AccountVault => "settings.nav.account_vault",
             Self::PrivacyFilter => "settings.nav.privacy_filter",
             Self::StorageBackup => "settings.nav.storage_backup",
             Self::OcrPlugins => "settings.nav.ocr_plugins",
@@ -239,7 +218,6 @@ impl SettingsTab {
             Self::WindowSticker => "settings.nav.window_sticker_sub",
             Self::Hotkeys => "settings.nav.hotkeys_sub",
             Self::AppearanceTheme => "settings.nav.appearance_sub",
-            Self::AccountVault => "settings.nav.account_vault_sub",
             Self::PrivacyFilter => "settings.nav.privacy_filter_sub",
             Self::StorageBackup => "settings.nav.storage_backup_sub",
             Self::OcrPlugins => "settings.nav.ocr_plugins_sub",
@@ -277,10 +255,6 @@ fn default_ui_scale_percent() -> u16 {
 
 fn default_pin_opacity_percent() -> u8 {
     100
-}
-
-fn default_capsule_collapse_delay_ms() -> u64 {
-    0
 }
 
 fn default_queue_paste_hotkey() -> String {
@@ -393,11 +367,7 @@ pub struct AppConfig {
     #[serde(default = "default_true")]
     pub show_tray_icon: bool,
     #[serde(default = "default_true")]
-    pub hide_capsule_in_fullscreen: bool,
-    #[serde(default = "default_true")]
     pub move_to_top_on_use: bool,
-    #[serde(default)]
-    pub blur_behavior: WindowBlurBehavior,
     #[serde(default)]
     pub popup_position: WindowPopupPosition,
     #[serde(default)]
@@ -416,12 +386,6 @@ pub struct AppConfig {
     pub pin_hide_panel_after_pin: bool,
     #[serde(default = "default_pin_opacity_percent")]
     pub pin_default_opacity_percent: u8,
-    #[serde(default)]
-    pub capsule_expand_trigger: CapsuleExpandTrigger,
-    #[serde(default = "default_capsule_collapse_delay_ms")]
-    pub capsule_collapse_delay_ms: u64,
-    #[serde(default = "default_true")]
-    pub auto_edge_snap: bool,
     pub launch_at_startup: bool,
     pub remember_compact_mode: bool,
     pub is_compact_mode: bool,
@@ -506,7 +470,6 @@ impl AppConfig {
     pub const FONT_SCALE_MAX: u16 = 160;
     pub const FONT_SCALE_STEP: u16 = 5;
     pub const FONT_SCALE_PRESETS: &'static [u16] = &[85, 100, 115, 130, 145];
-    pub const CAPSULE_COLLAPSE_DELAY_PRESETS_MS: &'static [u64] = &[0, 650, 1000, 2000];
     pub const PIN_OPACITY_PRESETS: &'static [u8] = &[70, 85, 95, 100];
     pub const OTP_EXPIRE_PRESETS_SECS: &'static [u32] = &[0, 60, 180, 300];
     pub const WINDOW_HEIGHT_MIN: f32 = 340.0;
@@ -524,9 +487,9 @@ impl AppConfig {
     /// Returns the default configuration tailored to `os` without `target_os` conditional compilation.
     pub fn default_for_os(os: OsKind) -> Self {
         let toggle_hotkey = if os.is_macos() {
-            "Cmd+Shift+V".to_owned()
+            "Control+`".to_owned()
         } else {
-            "Alt+V".to_owned()
+            "Ctrl+`".to_owned()
         };
         let queue_paste_hotkey = if os.is_macos() {
             "Cmd+Shift+G".to_owned()
@@ -553,9 +516,7 @@ impl AppConfig {
             external_editor_command: String::new(),
             app_paste_rules: Vec::new(),
             show_tray_icon: true,
-            hide_capsule_in_fullscreen: true,
             move_to_top_on_use: true,
-            blur_behavior: WindowBlurBehavior::DockRightCapsule,
             popup_position: WindowPopupPosition::AutoEdge,
             remembered_window_origin: None,
             remembered_window_height: None,
@@ -565,9 +526,6 @@ impl AppConfig {
             pin_double_click_close: true,
             pin_hide_panel_after_pin: true,
             pin_default_opacity_percent: 100,
-            capsule_expand_trigger: CapsuleExpandTrigger::Hover,
-            capsule_collapse_delay_ms: default_capsule_collapse_delay_ms(),
-            auto_edge_snap: true,
             launch_at_startup: false,
             remember_compact_mode: true,
             is_compact_mode: false,
@@ -636,7 +594,7 @@ impl AppConfig {
     pub fn default_for_capabilities(caps: &PlatformCapabilities) -> Self {
         let mut cfg = Self::default_for_os(caps.os_kind());
         if caps.primary_modifier_is_command {
-            cfg.toggle_hotkey = "Cmd+Shift+V".to_owned();
+            cfg.toggle_hotkey = "Control+`".to_owned();
             cfg.queue_paste_hotkey = "Cmd+Shift+G".to_owned();
         }
         cfg
@@ -780,25 +738,10 @@ impl AppConfig {
         }
     }
 
-    /// Resolves the effective focus-loss behavior for `caps`, degrading `DockRightCapsule` to
-    /// `AutoHide` on sessions (such as native Wayland) where client-driven screen-edge capsule
-    /// docking is unsupported so idle panels tear down their GPU swapchain instead of retaining
-    /// ~200 MB of Vulkan/Mesa surface memory without preserving or mutating `self.blur_behavior`.
-    pub const fn effective_blur_behavior(&self, caps: &PlatformCapabilities) -> WindowBlurBehavior {
-        if caps.edge_capsule_docking {
-            self.blur_behavior
-        } else {
-            WindowBlurBehavior::AutoHide
-        }
-    }
-
-    /// Normalizes legacy configuration fields loaded from disk (such as retired `300ms`
-    /// pointer-leave collapse delay, `260ms` hybrid hotkey hold threshold, or narrow pre-drawer
-    /// dual-pane widths) without overriding custom user values.
+    /// Normalizes legacy configuration fields loaded from disk (such as retired `260ms`
+    /// hybrid hotkey hold threshold or narrow pre-drawer dual-pane widths) without overriding
+    /// custom user values.
     pub fn normalize_legacy_fields(&mut self) {
-        if self.capsule_collapse_delay_ms == 300 {
-            self.capsule_collapse_delay_ms = 0;
-        }
         if self.hold_threshold_ms == Self::LEGACY_HOLD_THRESHOLD_MS {
             self.hold_threshold_ms = Self::DEFAULT_HOLD_THRESHOLD_MS;
         }
@@ -925,15 +868,15 @@ mod tests {
     #[test]
     fn default_config_is_valid_and_capability_aware() {
         let cfg = AppConfig::default();
-        assert_eq!(cfg.toggle_hotkey, "Alt+V");
+        assert_eq!(cfg.toggle_hotkey, "Ctrl+`");
         assert_eq!(
             AppConfig::default_for_os(OsKind::MacOs).toggle_hotkey,
-            "Cmd+Shift+V"
+            "Control+`"
         );
         assert_eq!(
             AppConfig::default_for_capabilities(&PlatformCapabilities::macos_cocoa(true))
                 .toggle_hotkey,
-            "Cmd+Shift+V"
+            "Control+`"
         );
         assert_eq!(cfg.retention.max_days, 30);
         assert_eq!(cfg.retention.max_items, 2000);
@@ -948,13 +891,12 @@ mod tests {
         assert_eq!(AppConfig::preset_password_manager_blacklist().len(), 11);
         assert_eq!(cfg.ui_scale_percent, 100);
         assert_eq!(cfg.list_item_style, ListItemStyle::DefaultTwoLine);
-        assert_eq!(cfg.capsule_collapse_delay_ms, 0);
         assert_eq!(cfg.ocr_language_strategy, OcrLanguageStrategy::MixedZhEn);
         assert_eq!(cfg.effective_window_height(), 440.0);
         assert_eq!(cfg.effective_dual_width(), 768.0);
         assert_eq!(cfg.effective_slim_width(), 336.0);
         assert_eq!(cfg.effective_left_column_width(), 316.0);
-        assert_eq!(SettingsTab::ALL.len(), 9);
+        assert_eq!(SettingsTab::ALL.len(), 8);
         assert_eq!(SettingsTab::GROUPS.len(), 3);
     }
 
@@ -1064,17 +1006,20 @@ mod tests {
     }
 
     #[test]
-    fn counterexample_legacy_300ms_collapse_delay_migrates_to_0ms_and_excludes_300ms_preset() {
-        assert!(!AppConfig::CAPSULE_COLLAPSE_DELAY_PRESETS_MS.contains(&300));
-        assert_eq!(AppConfig::CAPSULE_COLLAPSE_DELAY_PRESETS_MS[0], 0);
-
-        let mut legacy_cfg = AppConfig {
-            capsule_collapse_delay_ms: 300,
-            remembered_dual_width: Some(700.0),
-            ..Default::default()
-        };
+    fn legacy_narrow_dual_width_and_retired_capsule_keys_deserialize_cleanly() {
+        let raw = r#"
+locale = "en-US"
+blur_behavior = "dock_right_capsule"
+hide_capsule_in_fullscreen = true
+capsule_expand_trigger = "hover"
+capsule_collapse_delay_ms = 650
+auto_edge_snap = true
+remembered_dual_width = 700.0
+"#;
+        let mut legacy_cfg: AppConfig =
+            toml::from_str(raw).expect("retired capsule config keys must be ignored cleanly");
+        assert_eq!(legacy_cfg.locale, Locale::EnUs);
         legacy_cfg.normalize_legacy_fields();
-        assert_eq!(legacy_cfg.capsule_collapse_delay_ms, 0);
         assert_eq!(legacy_cfg.remembered_dual_width, None);
         assert_eq!(legacy_cfg.effective_dual_width(), 768.0);
     }
@@ -1170,57 +1115,6 @@ mod tests {
             };
             user_cfg.normalize_legacy_fields();
             assert_eq!(user_cfg.hold_threshold_ms, custom);
-        }
-    }
-
-    #[test]
-    fn counterexample_wayland_default_capsule_config_resolves_to_auto_hide_for_zero_swapchain_standby()
-     {
-        let cfg = AppConfig::default();
-        assert_eq!(cfg.blur_behavior, WindowBlurBehavior::DockRightCapsule);
-
-        let wayland_pure =
-            PlatformCapabilities::linux_wayland(false, crate::ClipboardWatchMode::EventDriven);
-        let wayland_xw =
-            PlatformCapabilities::linux_wayland(true, crate::ClipboardWatchMode::EventDriven);
-        assert_eq!(
-            cfg.effective_blur_behavior(&wayland_pure),
-            WindowBlurBehavior::AutoHide
-        );
-        assert_eq!(
-            cfg.effective_blur_behavior(&wayland_xw),
-            WindowBlurBehavior::AutoHide
-        );
-        assert_eq!(cfg.blur_behavior, WindowBlurBehavior::DockRightCapsule);
-    }
-
-    #[test]
-    fn property_effective_blur_behavior_degrades_capsule_only_without_edge_docking_and_preserves_persisted_field()
-     {
-        let all_caps = [
-            PlatformCapabilities::windows_desktop(),
-            PlatformCapabilities::macos_cocoa(true),
-            PlatformCapabilities::linux_x11(),
-            PlatformCapabilities::linux_wayland(false, crate::ClipboardWatchMode::EventDriven),
-            PlatformCapabilities::linux_wayland(true, crate::ClipboardWatchMode::EventDriven),
-        ];
-        for configured in [
-            WindowBlurBehavior::DockRightCapsule,
-            WindowBlurBehavior::AutoHide,
-        ] {
-            let cfg = AppConfig {
-                blur_behavior: configured,
-                ..Default::default()
-            };
-            for caps in &all_caps {
-                let effective = cfg.effective_blur_behavior(caps);
-                if caps.edge_capsule_docking {
-                    assert_eq!(effective, configured);
-                } else {
-                    assert_eq!(effective, WindowBlurBehavior::AutoHide);
-                }
-                assert_eq!(cfg.blur_behavior, configured);
-            }
         }
     }
 

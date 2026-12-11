@@ -1,19 +1,16 @@
-//! On-demand background workers for manual zero-telemetry software update checks,
-//! release archive verification, and RapidOCR plugin downloads.
+//! Background download and installation of the optional RapidOCR plugin.
 
-use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use cbx_engine::CoreEngineActor;
-use cbx_model::{AppConfig, UpdateChannel, UpdateClient, UpdateReleaseInfo};
+use cbx_model::AppConfig;
 use cbx_ocr::{InstalledOcrPlugin, OcrPluginManager};
-use cbx_updater::{GitHubUpdateClient, current_platform_key, download_and_verify_release};
 
 use super::config_persister::ConfigPersister;
-use super::{OcrDownloadStatus, UiEvent, UiWakeupSlot, UpdateStatus, trigger_ui_wakeup};
+use super::{OcrDownloadStatus, UiEvent, UiWakeupSlot, trigger_ui_wakeup};
 
 pub(super) fn spawn_rapidocr_download(
     manager: OcrPluginManager,
@@ -51,69 +48,10 @@ pub(super) fn spawn_rapidocr_download(
                     if let Ok(mut s) = status_arc.lock() {
                         *s = OcrDownloadStatus::Error(err);
                     }
-                    let _ = ui_tx.send(UiEvent::UpdateStateChanged);
+                    let _ = ui_tx.send(UiEvent::OcrDownloadStateChanged);
                     trigger_ui_wakeup(&ui_wakeup);
                 }
             }
-        })
-        .ok();
-}
-
-pub(super) fn spawn_manual_update_check(
-    channel: UpdateChannel,
-    status_arc: Arc<Mutex<UpdateStatus>>,
-    ui_tx: Sender<UiEvent>,
-    ui_wakeup: UiWakeupSlot,
-) {
-    thread::Builder::new()
-        .name("clipboardx-update-check".to_owned())
-        .spawn(move || {
-            let client = GitHubUpdateClient::new(env!("CARGO_PKG_VERSION"));
-            let next = match client.check_latest(channel) {
-                Ok(Some(info)) => UpdateStatus::Available(info),
-                Ok(None) => UpdateStatus::UpToDate,
-                Err(err) => UpdateStatus::Error(err.to_string()),
-            };
-            if let Ok(mut s) = status_arc.lock() {
-                *s = next;
-            }
-            let _ = ui_tx.send(UiEvent::UpdateStateChanged);
-            trigger_ui_wakeup(&ui_wakeup);
-        })
-        .ok();
-}
-
-pub(super) fn spawn_update_download(
-    info: UpdateReleaseInfo,
-    staging_dir: PathBuf,
-    status_arc: Arc<Mutex<UpdateStatus>>,
-    ui_tx: Sender<UiEvent>,
-    ui_wakeup: UiWakeupSlot,
-) {
-    thread::Builder::new()
-        .name("clipboardx-update-download".to_owned())
-        .spawn(move || {
-            let client = GitHubUpdateClient::new(env!("CARGO_PKG_VERSION"));
-            let staged = std::env::current_exe()
-                .map_err(|err| cbx_model::UpdaterError::Install(err.to_string()))
-                .and_then(|current_exe| {
-                    download_and_verify_release(
-                        &info,
-                        &staging_dir,
-                        client.public_key_hex(),
-                        current_platform_key(),
-                        &current_exe,
-                    )
-                });
-            let next = match staged {
-                Ok(staged) => UpdateStatus::ReadyToRestart { info, staged },
-                Err(err) => UpdateStatus::Error(err.to_string()),
-            };
-            if let Ok(mut s) = status_arc.lock() {
-                *s = next;
-            }
-            let _ = ui_tx.send(UiEvent::UpdateStateChanged);
-            trigger_ui_wakeup(&ui_wakeup);
         })
         .ok();
 }
@@ -142,7 +80,7 @@ fn download_rapidocr_manifest_and_install(
                         total_bytes: total,
                     };
                 }
-                let _ = ui_tx.send(UiEvent::UpdateStateChanged);
+                let _ = ui_tx.send(UiEvent::OcrDownloadStateChanged);
                 trigger_ui_wakeup(ui_wakeup);
             }
         })

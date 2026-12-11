@@ -9,9 +9,7 @@ pub mod controls;
 pub mod spring;
 pub mod theme;
 
-pub use assets::{
-    AppAssets, AppIcon, KitIcon, app_icon, brand_app_icon, brand_capsule_mark, kit_icon,
-};
+pub use assets::{AppAssets, AppIcon, KitIcon, app_icon, brand_app_icon, kit_icon};
 pub use bento::{
     ActionDockTier, KeycapTone, SeamlessRowGeometry, SegmentedTrackSpec, action_dock_icon_btn,
     action_dock_primary_btn, action_dock_secondary_btn, bento_subcard, bento_switch_card,
@@ -35,6 +33,6 @@ pub use theme::{
     GlassTokensCache, MotionSpec, ThemePalette, ThemeSignature, contrasting_fg_for_hex,
     ease_out_expo_cubic, ensure_embedded_fonts_registered, extract_color_swatch_hsla, hex_to_hsla,
     inter_font_family, lerp_f32, lerp_hsla, mono_font_family, parse_hex_str_hsla,
-    register_embedded_fonts, resolve_theme_id, spring_overshoot, sync_component_theme,
-    ui_font_family, ui_weight_bold_for,
+    register_embedded_fonts, resolve_theme_id, sync_component_theme, ui_font_family,
+    ui_weight_bold_for,
 };

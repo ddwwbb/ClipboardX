@@ -30,29 +30,25 @@
 | :---: | :---: |
 | ![双栏主面板 Main V2 Light](assets/screenshots/zh-v2-01-dual-light.png) | ![液态光学玻璃胶囊与无抢焦单栏直贴](assets/screenshots/zh-v2-02-capsule-slim.png) |
 
-| 五维毫秒检索、智能解析卡与像素取色放大镜 | 1:1 原图预览、离线 OCR 与置顶桌面贴纸 |
-| :---: | :---: |
-| ![五维毫秒检索与像素取色放大镜](assets/screenshots/zh-v2-03-search-loupe.png) | ![1:1 原图离线 OCR 与置顶桌面贴纸](assets/screenshots/zh-v2-04-ocr-stickers.png) |
+![1:1 原图预览、离线 OCR 与置顶桌面贴纸](assets/screenshots/zh-v2-04-ocr-stickers.png)
 
 | 双栏防误贴批量管理与顺序粘贴队列 | 零常驻端口扫码秒传与客户端 E2EE 同步 |
 | :---: | :---: |
 | ![双栏防误贴批量管理与顺序粘贴队列](assets/screenshots/zh-v2-05-batch-queue.png) | ![零常驻端口扫码秒传与客户端 E2EE 同步](assets/screenshots/zh-v2-06-lan-sync.png) |
 
-| 独立主口令加密保险箱与 2.2 MB 低内存实测 | One Dark 暗夜主题与自定义四阶色系派生 |
-| :---: | :---: |
-| ![独立主口令加密保险箱与 2.2 MB 低内存实测](assets/screenshots/zh-v2-07-vault-ram.png) | ![One Dark 暗夜主题与自定义四阶色系派生](assets/screenshots/zh-v2-08-night-theme.png) |
+![One Dark 暗夜主题与自定义四阶色系派生](assets/screenshots/zh-v2-08-night-theme.png)
 
 ---
 
 ## 核心特性
 
-- **纯原生的 Rust + GPUI 低内存占用**：原生 GPU 自绘渲染，本机实测待机胶囊态专用工作集约 **2.2 MB**，全场景交互（图片悬停弹窗、设置中心、OCR）峰值 **< 20 MB**。
-- **悬浮窗 ↔ 贴边光感玻璃胶囊 & 唤起位置三选一**：失焦自动收拢为屏幕边缘 `38×58` 冰雾白磨砂胶囊，复制新内容时蓝绿流光脉冲提示，悬停即弹回、支持盲拖吸边；唤起主面板支持 **自动贴边 / 跟随鼠标 / 记住上次位置** 三种策略，`Ctrl + \` 可在双栏与简洁单栏间 `180ms` 弹性切换。
-- **桌面贴纸 / 贴到屏幕（Pin to Screen）**：可将任意截图、文本/代码便签、文件列表或色卡贴到屏幕最顶层独立悬浮（支持多张贴纸同时置顶）；支持左键盲拖、滚轮缩放（`50% ~ 250%`）、`Ctrl + 滚轮` 调透明度（`30% ~ 100%`）、一键复制 / OCR、双击或 `Esc` 快速关闭，并可在设置中自定义贴纸默认透明度与收起行为。
+- **纯原生的 Rust + GPUI 低内存占用**：原生 GPU 自绘渲染，失焦即自动隐藏至托盘待机并逐级回收图像与显存缓存，避免常驻浮窗占用内存。
+- **唤起位置四选一 & 双栏/单栏弹性切换**：唤起主面板支持 **自动贴边 / 跟随鼠标 / 跟随输入光标 / 记住上次位置** 四种策略，`Ctrl + \` 可在双栏与简洁单栏间 `180ms` 弹性切换。
+- **桌面贴纸 / 贴到屏幕（Pin to Screen）**：可将任意截图、文本/代码便签、文件列表贴到屏幕最顶层独立悬浮（支持多张贴纸同时置顶）；支持左键盲拖、滚轮缩放（`50% ~ 250%`）、`Ctrl + 滚轮` 调透明度（`30% ~ 100%`）、一键复制 / OCR、双击或 `Esc` 快速关闭，并可在设置中自定义贴纸默认透明度与收起行为。
 - **全局等比缩放与自定义配色**：支持 `90% ~ 150%`（5% 步进）全局等比界面缩放，窗口宽高、字体、行高与留白同步放大，彻底告别高分屏拥挤；支持任意 `#HEX` 自定义 **面板底色** 与 **主题强调色**（内置多款护眼暖纸 / 低饱和色点），自动派生 4 级零描边色阶并通过 WCAG 对比度保护文字可读性。
 - **双模热键与一步直贴**：`Alt + V`（macOS `Cmd + Shift + V`，Windows 支持可选接管 `Win + V`）短按常驻、长按松手即收（内置长按防连发与防搜索框漏字保护）；单击 / `Enter` 无感直贴原窗口，`Ctrl + 1~9` 极速盲贴前 9 条。
-- **多维毫秒检索与智能预览**：融合 FTS5 全文、中文拼音首字母/全拼、模糊与正则（`/pattern/`）及前缀过滤（`type:image`、`app:chrome`）；自动解析代码、JSON、JWT、色值（WCAG / OKLCH）、URL（去追踪参数）与图片离线 OCR（支持 WinRT / macOS Vision 与子进程沙箱化离线 OCR 插件，可导入 RapidOCR PP-OCRv4 / PP-OCRv5 离线包）。
-- **极速历史库与独立加密保险箱解耦、扫码秒传 & E2EE 同步**：开放历史库 `history.db`（零密钥环阻塞毫秒直开 + 内容寻址 CAS `.blob` 压缩去重）与强制主口令加密密码保险箱 `vault.db`（`Argon2id` + `XChaCha20-Poly1305` 信封 + ChaCha20 全页加密，全库强制 `PRAGMA temp_store = MEMORY`）物理隔离；支持 `账号 → Tab → 密码 → Enter` 一键连填并自动还原剪贴板、双栏专属批量管理、按需零常驻端口 **局域网扫码秒传**、客户端 **端到端加密（E2EE）WebDAV 增量同步**、**Ditto (`Ditto.db`)** 一键只读迁移、`.cbx` 便携归档与 Linux 原生 Wayland 支持，100% 离线优先零遥测。
+- **多维毫秒检索与智能预览**：融合 FTS5 全文、中文拼音首字母/全拼、模糊与正则（`/pattern/`）及前缀过滤（`type:image`、`app:chrome`）；自动解析代码、JSON、JWT、URL（去追踪参数）与图片离线 OCR（支持 WinRT / macOS Vision 与子进程沙箱化离线 OCR 插件，可导入 RapidOCR PP-OCRv4 / PP-OCRv5 离线包）。
+- **本地历史、局域网扫码与端到端加密同步**：SQLite `history.db` 支持全文搜索，CAS 对剪贴板内容去重。支持双栏批量管理、局域网扫码快传、端到端加密 WebDAV 增量同步、Ditto 只读迁移、`.cbx` 归档及 Linux Wayland。
 
 ---
 
@@ -60,15 +56,15 @@
 
 | 快捷键 | 功能说明 |
 | :--- | :--- |
-| `Alt + V`（macOS：`Cmd + Shift + V`） | 智能双模呼出 / 收起（短按常驻，长按松手即收） |
+| ``Ctrl + ` ``（macOS：``Control + ` ``） | 智能双模呼出 / 收起（短按常驻，长按松手即收） |
 | `Ctrl + \` | `180ms` 切换双栏 ↔ 简洁单栏 |
 | `Ctrl + Alt + P` | 一键暂停 / 恢复剪贴板监听 |
-| `Enter` / 左键单击 | 直接粘贴到原窗口（保险箱页为**一键连填**） |
-| `Shift + Enter` | 纯文本粘贴（保险箱页为仅填密码） |
+| `Enter` / 左键单击 | 直接粘贴到原窗口 |
+| `Shift + Enter` | 纯文本粘贴 |
 | `Ctrl + 1` ~ `Ctrl + 9` | 极速直贴第 1 ~ 9 条记录 |
 | `Ctrl + T`（macOS：`Cmd + T`） | 将当前选中条目贴到屏幕（置顶桌面贴纸） |
 | `Ctrl + P` / `Ctrl + S`（macOS：`Cmd + P` / `Cmd + S`） | 固定到列表顶部 / 加入或移出「★ 收藏」 |
-| `Esc` | 清空搜索词，再按一次收起回到贴边胶囊或托盘（贴纸内为关闭贴纸） |
+| `Esc` | 清空搜索词，再按一次收起隐藏至托盘（贴纸内为关闭贴纸） |
 
 ---
 
@@ -103,12 +99,12 @@ ClipboardX 采用 **14-Crate 三层同异分离架构**与严格 DAG 依赖：11
 | `cbx-platform` | 纯安全统一平台门面（仅条件链接当前平台 OS crate）：输出 `PlatformBundle`，编排剪贴板监听、粘贴前验靶与 `SecureInput` 重检、自动连填及动态 `QuirkEngine` |
 | `cbx-storage` | 存储持久化：明文极速 SQLite `history.db` + LZ77/无损 WebP CAS `.blob`、强制主口令加密 `vault.db`、策略驱动 `OsSecretStore` 与 Ditto 流式迁移 |
 | `cbx-ocr` | 纯安全异步 OCR 调度：系统原生识别（WinRT / macOS Vision）与 Ed25519/SHA-256 验签有界解压子进程插件池 |
-| `cbx-updater` | 三端自更新器：Ed25519 清单验签、256 MiB 流式 SHA-256 校验、SemVer 2.0 排序与原子交换/事务回滚（macOS `renamex_np`） |
+| `cbx-updater` | 发布签名工具，供构建流程生成签名清单 |
 | `cbx-sync` | 按需零常驻端口局域网扫码秒传 + 客户端 `Argon2id + XChaCha20-Poly1305` 端到端加密 WebDAV 增量 `sync_oplog` 同步 |
 | `cbx-engine` | SoA `HotIndex` 热索引、五维混合检索（FTS5/拼音/模糊/正则/标签）、离线分词、`.cbx` 归档、解析防崩隔离舱与单写者 `CoreEngineActor` |
 | `cbx-shell-fsm` | 纯函数窗口外壳状态机、焦点仲裁、安全悬停三角走廊与顺序粘贴队列（零 UI 依赖） |
 | `cbx-ui-primitives` | 瘦身 `gpui-kit` 视觉原语、色阶缓存、精选本地 SVG、弹簧动效参数与全局等比 `UiScale` |
-| `cbx-app` | GPUI 桌面应用主机（二进制名 `clipboardx`，零 `rusqlite`、零 `target_os`）：组装常驻面板、贴边胶囊、双栏批量管理、桌面贴纸、取色放大镜、保险箱与设置中心 |
+| `cbx-app` | GPUI 桌面应用主机（二进制名 `clipboardx`，零 `rusqlite`、零 `target_os`）：组装常驻面板、双栏批量管理、桌面贴纸与设置中心 |
 
 ---
 
@@ -117,6 +113,9 @@ ClipboardX 采用 **14-Crate 三层同异分离架构**与严格 DAG 依赖：11
 ```bash
 # 启动桌面应用
 cargo run -p cbx-app
+
+# 从源码编译 Release 二进制
+cargo build --release -p cbx-app --bin clipboardx
 
 # 运行全仓编译检查、Clippy 门禁与单元测试
 cargo check --workspace --all-targets

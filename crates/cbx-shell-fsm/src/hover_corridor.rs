@@ -1,9 +1,9 @@
 //! Safe Hover Triangle ("hover aim corridor") geometry, cross-gap popup bridge policy,
-//! self-healing tray registration backoff, and fullscreen docked-capsule coordination.
+//! and self-healing tray registration backoff.
 
 use std::time::{Duration, Instant};
 
-use cbx_model::{HoverPopupPlacement, WindowBlurBehavior};
+use cbx_model::HoverPopupPlacement;
 
 /// Debounce delay (milliseconds) before opening a cold hover preview popup.
 pub const HOVER_OPEN_DEBOUNCE_MS: u64 = 180;
@@ -585,46 +585,6 @@ impl TrayRetryState {
     }
 }
 
-/// Decision emitted by the fullscreen docked-capsule visibility coordinator.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FullscreenCapsuleAction {
-    None,
-    HideCapsule,
-    RestoreCapsule,
-}
-
-/// Evaluates whether the docked mini-capsule should hide for an active fullscreen application
-/// or restore once fullscreen exits (or when fullscreen auto-hide is disabled).
-pub const fn evaluate_fullscreen_capsule_action(
-    hide_enabled: bool,
-    blur_behavior: WindowBlurBehavior,
-    is_capsule_idle: bool,
-    hidden_for_fullscreen: bool,
-    fullscreen_active: bool,
-) -> FullscreenCapsuleAction {
-    if !hide_enabled || !matches!(blur_behavior, WindowBlurBehavior::DockRightCapsule) {
-        return if hidden_for_fullscreen
-            && matches!(blur_behavior, WindowBlurBehavior::DockRightCapsule)
-        {
-            FullscreenCapsuleAction::RestoreCapsule
-        } else {
-            FullscreenCapsuleAction::None
-        };
-    }
-
-    if fullscreen_active {
-        if is_capsule_idle && !hidden_for_fullscreen {
-            FullscreenCapsuleAction::HideCapsule
-        } else {
-            FullscreenCapsuleAction::None
-        }
-    } else if hidden_for_fullscreen {
-        FullscreenCapsuleAction::RestoreCapsule
-    } else {
-        FullscreenCapsuleAction::None
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -746,7 +706,7 @@ mod tests {
     }
 
     #[test]
-    fn tray_retry_and_fullscreen_capsule_policies_cover_all_transitions() {
+    fn tray_retry_backoff_schedule_covers_all_transitions() {
         let mut retry = TrayRetryState::new();
         let mut now = Instant::now();
         assert!(!retry.should_retry(now));
@@ -759,47 +719,6 @@ mod tests {
         assert!(!retry.should_retry(now + Duration::from_secs(3600)));
         retry.reset();
         assert_eq!(retry.attempts(), 0);
-
-        assert_eq!(
-            evaluate_fullscreen_capsule_action(
-                true,
-                WindowBlurBehavior::DockRightCapsule,
-                true,
-                false,
-                true,
-            ),
-            FullscreenCapsuleAction::HideCapsule
-        );
-        assert_eq!(
-            evaluate_fullscreen_capsule_action(
-                true,
-                WindowBlurBehavior::DockRightCapsule,
-                false,
-                true,
-                false,
-            ),
-            FullscreenCapsuleAction::RestoreCapsule
-        );
-        assert_eq!(
-            evaluate_fullscreen_capsule_action(
-                false,
-                WindowBlurBehavior::DockRightCapsule,
-                false,
-                true,
-                true,
-            ),
-            FullscreenCapsuleAction::RestoreCapsule
-        );
-        assert_eq!(
-            evaluate_fullscreen_capsule_action(
-                true,
-                WindowBlurBehavior::AutoHide,
-                false,
-                true,
-                false,
-            ),
-            FullscreenCapsuleAction::None
-        );
     }
 
     #[test]

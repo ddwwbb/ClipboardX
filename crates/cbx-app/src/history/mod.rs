@@ -1,11 +1,10 @@
-//! Primary clipboard history and password-isolated account-vault panel state,
+//! Primary clipboard history panel state,
 //! drawer transition metrics, spring tab tracking, lifecycle controls, test hooks, and root `Render`.
 
 mod actions;
 mod batch_actions;
 mod chrome;
 pub(crate) mod clean_transform_strip;
-pub(crate) mod color_picker;
 mod dialogs;
 mod drag_paste;
 mod lan_drop_modal;
@@ -25,7 +24,7 @@ use std::time::Instant;
 
 use cbx_model::{
     ClipItem, ClipItemId, ClipKind, ClipRowMeta, FilterTab, Group, GroupId, ListItemStyle,
-    SmartSubtype, VaultEntryId, VaultRowMeta,
+    SmartSubtype,
 };
 use cbx_platform::is_native_drag_active;
 use cbx_shell_fsm::{SearchFocusTrigger, should_focus_search_input};
@@ -40,18 +39,15 @@ use gpui_kit::{
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Subscription, Task, Window, canvas, div,
     px,
 };
-use zeroize::Zeroizing;
 
 use crate::focus_driver::{focus_raw_handle, focus_text_input};
 use crate::history::chrome::PanelChromeCtx;
-use crate::history::color_picker::ColorPickerOverlayState;
 use crate::history::drag_paste::MultiSelection;
 use crate::history::lan_drop_modal::LanDropModalState;
 use crate::history::preview::{PreparedPreview, clamp_textarea_preview_text};
 use crate::history::undo::DeletedClipUndoStack;
 use crate::platform_bridge::window_shadow_margin;
 use crate::runtime::AppRuntime;
-use crate::vault::VaultUiState;
 pub use crate::view_types::{HoverPreviewRequest, HoverPreviewTarget, PanelRequest};
 
 pub(crate) use self::overlays::{ContextMenuAction, ContextMenuState};
@@ -71,21 +67,17 @@ pub enum HoverPreviewContent {
         image: Option<Arc<Image>>,
         image_orig_dims: (u32, u32),
     },
-    Vault(Rc<VaultRowMeta>),
 }
 
 #[derive(Debug, Clone)]
 pub(super) enum RowEntry {
     Clip(SharedClipRow),
-    Vault(VaultRowMeta),
 }
 
 impl RowEntry {
     fn same_target(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Clip(a), Self::Clip(b)) => a.id == b.id,
-            (Self::Vault(a), Self::Vault(b)) => a.id == b.id,
-            _ => false,
         }
     }
 }
@@ -254,7 +246,7 @@ pub(super) fn filter_tab_index(tab: FilterTab) -> usize {
         .unwrap_or(0)
 }
 
-/// Primary clipboard and account-vault panel rendering both the dual-pane layout
+/// Primary clipboard panel rendering both the dual-pane layout
 /// and the slim single-column mode with VSync-driven collapse animation,
 /// unified hover-sticky highlight, spring-animated 8-tab track, instant image preview,
 /// multi-select batch actions, in-memory delete undo, and zero-border context menus.
@@ -272,7 +264,6 @@ pub struct HistoryPanel {
     pub(super) content_editing_id: Option<ClipItemId>,
     pub(super) preview_textarea: Entity<TextareaState>,
     pub(super) last_synced_preview_sig: Option<(ClipItemId, usize, usize)>,
-    pub(super) color_picker: Option<ColorPickerOverlayState>,
     pub(super) lan_drop: Option<LanDropModalState>,
     pub(super) group_popover_open: bool,
     pub(super) confirm_clear_open: bool,
@@ -283,7 +274,6 @@ pub struct HistoryPanel {
     pub(super) image_zoom_factor: f32,
     pub(super) image_pan: (f32, f32),
     pub(super) image_pan_drag: Option<(Point<Pixels>, (f32, f32))>,
-    pub(super) vault_ui: VaultUiState,
     _subscriptions: Vec<Subscription>,
     pub(super) list_state: ListState,
 
@@ -318,10 +308,6 @@ pub struct HistoryPanel {
     pub(super) selected_item: Option<ClipItem>,
     pub(super) prepared_preview: Option<PreparedPreview>,
     pub(super) item_cache: HashMap<ClipItemId, (ClipItem, PreparedPreview)>,
-    pub(super) selected_vault: Option<VaultRowMeta>,
-    pub(super) revealed_vault_secret: Option<(VaultEntryId, Zeroizing<String>)>,
-    pub(super) vault_initialized: bool,
-    pub(super) vault_has_passphrase: bool,
     pub(super) cached_image: Option<(ClipItemId, Arc<Image>)>,
     preview_image_request: Option<preview_loader::PreviewImageRequest>,
     preview_image_task: Option<Task<()>>,
@@ -329,7 +315,6 @@ pub struct HistoryPanel {
     pub(super) copied_clear_task: Option<Task<()>>,
     pub(super) toast_banner: Option<ToastBanner>,
     pub(super) toast_clear_task: Option<Task<()>>,
-    pub(super) vault_delete_confirm_task: Option<Task<()>>,
 }
 
 impl Focusable for HistoryPanel {
@@ -373,17 +358,6 @@ impl HistoryPanel {
                 .placeholder(crate::t!("editor.placeholder").to_string())
         });
         let preview_textarea = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(true));
-
-        let vault_ui = VaultUiState::new(
-            window,
-            cx,
-            |panel, window, cx| {
-                panel.submit_vault_unlock_passphrase(window, cx);
-            },
-            |panel, window, cx| {
-                panel.save_vault_editor(window, cx);
-            },
-        );
 
         let search_sub = cx.subscribe_in(&search_input, window, |this, state, ev, _window, cx| {
             if matches!(ev, InputEvent::Change) {
@@ -435,7 +409,6 @@ impl HistoryPanel {
             content_editing_id: None,
             preview_textarea,
             last_synced_preview_sig: None,
-            color_picker: None,
             lan_drop: None,
             group_popover_open: false,
             confirm_clear_open: false,
@@ -446,7 +419,6 @@ impl HistoryPanel {
             image_zoom_factor: 1.0,
             image_pan: (0.0, 0.0),
             image_pan_drag: None,
-            vault_ui,
             _subscriptions: vec![search_sub, alias_sub, group_sub, tag_sub],
             list_state: ListState::new(0, ListAlignment::Top, px(240.0))
                 .with_uniform_item_height(px(initial_stride)),
@@ -480,10 +452,6 @@ impl HistoryPanel {
             selected_item: None,
             prepared_preview: None,
             item_cache: HashMap::new(),
-            selected_vault: None,
-            revealed_vault_secret: None,
-            vault_initialized: false,
-            vault_has_passphrase: false,
             cached_image: None,
             preview_image_request: None,
             preview_image_task: None,
@@ -491,7 +459,6 @@ impl HistoryPanel {
             copied_clear_task: None,
             toast_banner: None,
             toast_clear_task: None,
-            vault_delete_confirm_task: None,
         };
         panel.refresh_items(cx);
         panel
@@ -553,7 +520,6 @@ impl HistoryPanel {
             || self.group_popover_open
             || self.confirm_clear_open
             || self.batch_group_modal_open
-            || self.is_color_picker_open()
             || self.is_lan_drop_open()
             || self.context_menu.is_some()
     }
@@ -572,14 +538,12 @@ impl HistoryPanel {
             || self.is_editing_inline_form()
             || self.confirm_clear_open
             || self.batch_group_modal_open
-            || self.is_color_picker_open()
             || self.has_active_ime_composition(cx)
             || self.is_dragging_clip()
             || self.runtime.has_active_modal_dialog()
     }
 
-    /// Closes transient overlay popovers, clears multi-selection when the panel is unpinned, and
-    /// zeroizes any revealed vault secret when the panel loses focus or hides.
+    /// Closes transient popovers and clears multi-selection when the panel is unpinned.
     pub fn dismiss_transient_popovers(&mut self, cx: &mut Context<'_, Self>) -> bool {
         let clear_batch = !self.window_pinned;
         let stopped_lan_drop = self.stop_lan_drop_server();
@@ -588,9 +552,7 @@ impl HistoryPanel {
             || self.confirm_clear_open
             || (clear_batch && (self.batch_manage_mode || !self.multi_selection.is_empty()))
             || self.batch_group_modal_open
-            || self.color_picker.is_some()
-            || self.context_menu.is_some()
-            || self.revealed_vault_secret.is_some();
+            || self.context_menu.is_some();
         self.group_popover_open = false;
         self.confirm_clear_open = false;
         self.scoped_clear_ids = None;
@@ -599,23 +561,19 @@ impl HistoryPanel {
             self.multi_selection.clear();
         }
         self.batch_group_modal_open = false;
-        self.color_picker = None;
         self.context_menu = None;
         self.external_context_anchor_row = None;
-        self.revealed_vault_secret = None;
-        self.vault_ui.reveal_password = false;
         if had {
             cx.notify();
         }
         had
     }
 
-    /// Returns `true` only for active inline text/vault editing forms (not transient dropdowns).
+    /// Returns `true` only for active inline text editing forms (not transient dropdowns).
     pub fn is_editing_inline_form(&self) -> bool {
         self.alias_editing_id.is_some()
             || self.group_editing_id.is_some()
             || self.content_editing_id.is_some()
-            || self.vault_ui.editor_open
     }
 
     /// Returns `true` when the top search text input currently owns keyboard focus.
@@ -650,7 +608,7 @@ impl HistoryPanel {
     /// Ensures focus stays on the panel root once the summon hotkey is physically released
     /// without disturbing an active inline subform or an explicitly focused search input.
     pub fn restore_root_focus_if_unlocked(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if !self.is_subform_focused(window, cx) && !self.is_search_focused(window, cx) {
+        if !self.is_subform_focused() && !self.is_search_focused(window, cx) {
             self.focus_for_trigger(SearchFocusTrigger::HotkeyPhysicalRelease, window, cx);
         }
     }
@@ -693,11 +651,7 @@ impl HistoryPanel {
 
     /// Updates localized input placeholders after settings/locale changes without disrupting theme fades.
     pub fn refresh_locale_placeholders(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let placeholder = if self.active_tab == FilterTab::Accounts {
-            crate::t!("vault.search_placeholder").to_string()
-        } else {
-            crate::t!("search.placeholder_slim").to_string()
-        };
+        let placeholder = crate::t!("search.placeholder_slim").to_string();
         self.search_input
             .update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
         self.alias_input.update(cx, |s, cx| {
@@ -759,11 +713,7 @@ impl HistoryPanel {
             self.load_preview_entry();
         }
 
-        let placeholder = if self.active_tab == FilterTab::Accounts {
-            crate::t!("vault.search_placeholder").to_string()
-        } else {
-            crate::t!("search.placeholder_slim").to_string()
-        };
+        let placeholder = crate::t!("search.placeholder_slim").to_string();
         self.search_input.update(cx, |state, cx| {
             state.set_placeholder(placeholder, window, cx);
         });
@@ -824,13 +774,7 @@ impl HistoryPanel {
     }
 
     pub(super) fn current_list_row_stride(&self, cfg: &cbx_model::AppConfig) -> f32 {
-        let (base_h, base_gap) = if self.active_tab == FilterTab::Accounts {
-            if self.is_slim {
-                (cbx_model::LayoutSpec::LIST_ROW_SLIM_ACCOUNT_HEIGHT, 3.0)
-            } else {
-                (cbx_model::LayoutSpec::LIST_ROW_VAULT_HEIGHT, 3.0)
-            }
-        } else if self.is_slim {
+        let (base_h, base_gap) = if self.is_slim {
             (cbx_model::LayoutSpec::LIST_ROW_SLIM_HEIGHT, 2.0)
         } else {
             (cbx_model::LayoutSpec::LIST_ROW_HEIGHT, 2.0)
@@ -863,10 +807,7 @@ impl HistoryPanel {
 
     #[cfg(test)]
     pub(crate) fn test_first_clip_id(&self) -> Option<ClipItemId> {
-        self.rows.iter().find_map(|row| match row {
-            RowEntry::Clip(summary) => Some(summary.id),
-            RowEntry::Vault(_) => None,
-        })
+        self.rows.first().map(|RowEntry::Clip(summary)| summary.id)
     }
 
     #[cfg(test)]
@@ -886,11 +827,6 @@ impl HistoryPanel {
     #[cfg(test)]
     pub(crate) fn test_has_undo_banner(&self) -> bool {
         self.toast_banner.as_ref().is_some_and(|b| b.undoable)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_selected_vault_is_some(&self) -> bool {
-        self.selected_vault.is_some()
     }
 
     #[cfg(test)]
@@ -951,16 +887,14 @@ impl HistoryPanel {
     #[cfg(test)]
     pub(crate) fn test_select_all_visible_clips(&mut self, cx: &mut Context<'_, Self>) -> usize {
         self.multi_selection.clear();
-        if self.is_slim || self.active_tab == FilterTab::Accounts {
+        if self.is_slim {
             self.batch_manage_mode = false;
             cx.notify();
             return 0;
         }
         self.batch_manage_mode = true;
-        for (idx, row) in self.rows.iter().enumerate() {
-            if let RowEntry::Clip(summary) = row {
-                self.multi_selection.toggle(summary.id, idx);
-            }
+        for (idx, RowEntry::Clip(summary)) in self.rows.iter().enumerate() {
+            self.multi_selection.toggle(summary.id, idx);
         }
         cx.notify();
         self.multi_selection.len()
@@ -973,10 +907,7 @@ impl HistoryPanel {
 
     #[cfg(test)]
     pub(crate) fn test_visible_clip_count(&self) -> usize {
-        self.rows
-            .iter()
-            .filter(|r| matches!(r, RowEntry::Clip(_)))
-            .count()
+        self.rows.len()
     }
 
     #[cfg(test)]
@@ -996,10 +927,9 @@ impl HistoryPanel {
 
     #[cfg(test)]
     pub(crate) fn test_first_clip_summary(&self) -> Option<cbx_model::ClipRowMeta> {
-        self.rows.iter().find_map(|r| match r {
-            RowEntry::Clip(s) => Some((**s).clone()),
-            RowEntry::Vault(_) => None,
-        })
+        self.rows
+            .first()
+            .map(|RowEntry::Clip(summary)| (**summary).clone())
     }
 
     #[cfg(test)]
@@ -1010,7 +940,7 @@ impl HistoryPanel {
 
 impl Render for HistoryPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        self.runtime.flush_evicted_gpu_images(Some(window), cx);
+        self.runtime.flush_evicted_gpu_images(cx);
         self.step_tab_spring_frame(window, cx);
 
         let palette = self.palette.clone();
@@ -1021,12 +951,7 @@ impl Render for HistoryPanel {
             .map_or(if self.is_slim { 0.0 } else { 1.0 }, |dt| {
                 dt.open.clamp(0.0, 1.0)
             });
-        let is_accounts = self.active_tab == FilterTab::Accounts;
-        let left_list_width = if is_accounts {
-            cfg.scaled_vault_left_list_width()
-        } else {
-            cfg.scaled_left_list_width()
-        };
+        let left_list_width = cfg.scaled_left_list_width();
         let drawer_layout = self
             .drawer_transition
             .map(|dt| compute_drawer_layout(dt, left_list_width, ui_scale));
@@ -1037,7 +962,6 @@ impl Render for HistoryPanel {
         };
 
         if !slim_visual
-            && !is_accounts
             && self.content_editing_id.is_none()
             && let (Some(item), Some(prep)) = (&self.selected_item, &self.prepared_preview)
             && matches!(item.summary.kind, ClipKind::Text | ClipKind::RichText)
@@ -1049,7 +973,9 @@ impl Render for HistoryPanel {
                 Some(sens.masked_preview.as_str())
             } else {
                 match item.summary.subtype {
-                    SmartSubtype::Plain => Some(prep.plain_truncated.as_str()),
+                    SmartSubtype::Plain | SmartSubtype::Color => {
+                        Some(prep.plain_truncated.as_str())
+                    }
                     SmartSubtype::Code | SmartSubtype::Json => Some(prep.code_visible.as_str()),
                     _ => None,
                 }
@@ -1070,44 +996,7 @@ impl Render for HistoryPanel {
         self.sync_pending_toast(cx);
         let copied_badge = self.current_copied_label();
         let is_paused = self.runtime.is_paused();
-        let vault_unlocked = self.runtime.render_snapshot().vault_unlocked;
-        if !vault_unlocked
-            && (self.vault_ui.editor_open
-                || self.selected_vault.is_some()
-                || self.revealed_vault_secret.is_some()
-                || self.rows.iter().any(|r| matches!(r, RowEntry::Vault(_))))
-        {
-            self.selected_vault = None;
-            self.revealed_vault_secret = None;
-            self.vault_ui.clear_sensitive_editor(window, cx);
-            if is_accounts {
-                self.rows = Rc::from([]);
-                self.total_count = 0;
-                self.active_index = None;
-            } else {
-                let filtered: Vec<RowEntry> = self
-                    .rows
-                    .iter()
-                    .filter(|r| !matches!(r, RowEntry::Vault(_)))
-                    .cloned()
-                    .collect();
-                self.rows = Rc::from(filtered);
-                if let Some(idx) = self.active_index
-                    && idx >= self.rows.len()
-                {
-                    self.active_index = self.rows.len().checked_sub(1);
-                }
-            }
-            let stride = self.current_list_row_stride(&cfg);
-            self.list_state
-                .reset_with_uniform_height(self.rows.len(), px(stride));
-            if self.is_slim {
-                (self.on_request)(PanelRequest::HoverPreview(None));
-            }
-        }
-
         let show_right = drawer_layout.map_or(!self.is_slim, |l| l.show_right_drawer);
-        let show_slim_locked_vault = !show_right && slim_visual && is_accounts && !vault_unlocked;
 
         let pad_top = drawer_layout.map_or(spx(ui_scale, 10.0), |l| l.pad_top);
         let pad_bottom = drawer_layout.map_or(spx(ui_scale, 10.0), |l| l.pad_bottom);
@@ -1135,21 +1024,19 @@ impl Render for HistoryPanel {
             (effective_win_w - body_px * 2.0).max(160.0)
         };
 
-        let count_text = if is_accounts {
-            crate::t!("vault.count_entries", count = self.total_count).to_string()
-        } else if self.has_scoped_clear_filter() {
+        let count_text = if self.has_scoped_clear_filter() {
             crate::t!("search.loaded_items", count = self.rows.len()).into_owned()
         } else {
             crate::t!("search.count_items", count = self.total_count).to_string()
         };
 
         if show_right {
-            if self.selected_item.is_none() && self.selected_vault.is_none() {
+            if self.selected_item.is_none() {
                 self.load_preview_entry();
             }
             self.ensure_preview_image(cx);
         }
-        self.runtime.flush_evicted_gpu_images(Some(window), cx);
+        self.runtime.flush_evicted_gpu_images(cx);
 
         let cached_image = self.selected_item.as_ref().and_then(|item| {
             self.cached_image
@@ -1164,11 +1051,8 @@ impl Render for HistoryPanel {
                 })
         });
 
-        let has_update_badge = self.runtime.update_status().has_actionable_update();
-
-        let mut right_pane = if show_right || show_slim_locked_vault {
+        let right_pane = if show_right {
             Some(self.build_right_pane(
-                vault_unlocked,
                 &cfg,
                 right_pane_width,
                 cached_image,
@@ -1188,14 +1072,9 @@ impl Render for HistoryPanel {
                 l.extra_chrome_opacity
             }),
             slim_visual,
-            is_accounts,
-            vault_unlocked,
-            vault_policy: cfg.vault_unlock_policy,
-            vault_timeout_minutes: cfg.vault_timeout_minutes,
             is_paused,
             mask_sensitive: cfg.mask_sensitive_preview,
             is_compact_single_line: cfg.list_item_style == ListItemStyle::CompactSingleLine,
-            has_update_badge,
             ui_scale,
             font_scale: cfg.font_scale_factor(),
         };
@@ -1203,25 +1082,17 @@ impl Render for HistoryPanel {
         let top_bar = self.render_top_bar(&chrome, cx);
         let filter_strip = self.render_filter_strip(&chrome, cx);
         let quick_tag_strip =
-            self.render_quick_tag_filter_strip(slim_visual, is_accounts, ui_scale, &palette, cx);
+            self.render_quick_tag_filter_strip(slim_visual, ui_scale, &palette, cx);
         let batch_header_strip =
-            self.render_batch_manage_header_strip(slim_visual, is_accounts, ui_scale, &palette, cx);
+            self.render_batch_manage_header_strip(slim_visual, ui_scale, &palette, cx);
         let paste_queue_banner =
             self.render_paste_queue_banner(slim_visual, ui_scale, &palette, cx);
-        let update_banner = self.render_update_banner(slim_visual, ui_scale, &palette);
-        let list_body = if show_slim_locked_vault {
-            right_pane
-                .take()
-                .unwrap_or_else(|| div().into_any_element())
-        } else {
-            self.render_history_list(&chrome, cx)
-        };
+        let list_body = self.render_history_list(&chrome, cx);
         let footer_bar = self.render_footer_bar(&chrome, count_text, cx);
         let toast_banner = self.render_toast_banner(slim_visual, ui_scale, body_px, &palette, cx);
         let batch_group_modal = self.render_batch_group_modal(ui_scale, &palette, cx);
         let note_group_modal = self.render_note_and_group_modal(ui_scale, &palette, cx);
         let confirm_clear_modal = self.render_confirm_clear_modal(ui_scale, &palette, cx);
-        let color_picker_modal = self.render_color_picker_modal(ui_scale, &palette, cx);
         let lan_drop_modal = self.render_lan_drop_modal(ui_scale, &palette, cx);
         let context_overlay = self.render_context_menu_overlay(slim_visual, ui_scale, &palette, cx);
         let group_popover_overlay =
@@ -1307,7 +1178,6 @@ impl Render for HistoryPanel {
                             .when_some(quick_tag_strip, |el, strip| el.child(strip))
                             .when_some(batch_header_strip, |el, strip| el.child(strip))
                             .when_some(paste_queue_banner, |el, banner| el.child(banner))
-                            .when_some(update_banner, |el, banner| el.child(banner))
                             .child(
                                 div()
                                     .flex_1()
@@ -1355,7 +1225,6 @@ impl Render for HistoryPanel {
             .when_some(batch_group_modal, |el, modal| el.child(modal))
             .when_some(note_group_modal, |el, modal| el.child(modal))
             .when_some(confirm_clear_modal, |el, modal| el.child(modal))
-            .when_some(color_picker_modal, |el, modal| el.child(modal))
             .when_some(lan_drop_modal, |el, modal| el.child(modal))
             .when_some(group_popover_overlay, |el, overlay| el.child(overlay))
             .when_some(context_overlay, |el, overlay| el.child(overlay))

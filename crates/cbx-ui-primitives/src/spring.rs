@@ -1,4 +1,4 @@
-//! Second-order spring physics integrator for fluid drawer reversals and tactile capsule bounces.
+//! Second-order spring physics integrator for fluid drawer reversals and popover transitions.
 //!
 //! Uses exact analytical integration of the damped harmonic oscillator
 //! `x'' + 2 * zeta * omega * x' + omega^2 * (x - target) = 0`, guaranteeing unconditional numerical
@@ -53,24 +53,6 @@ impl SpringConfig {
         }
     }
 
-    /// Responsive critically damped preset tuned for crisp capsule -> panel pop-out morphs.
-    pub fn panel_expand() -> Self {
-        Self {
-            rest_position_eps: 0.0015,
-            rest_velocity_eps: 0.01,
-            ..Self::critically_damped(560.0)
-        }
-    }
-
-    /// Swift critically damped preset tuned for decisive panel -> capsule tuck-away morphs.
-    pub fn panel_collapse() -> Self {
-        Self {
-            rest_position_eps: 0.004,
-            rest_velocity_eps: 0.05,
-            ..Self::critically_damped(760.0)
-        }
-    }
-
     /// Crisp critically damped preset (`~150ms`) shared across floating popovers and page reveals.
     pub fn popover() -> Self {
         Self {
@@ -86,25 +68,6 @@ impl SpringConfig {
             rest_position_eps: 0.001,
             rest_velocity_eps: 0.005,
             ..Self::with_damping_ratio(500.0, 0.88)
-        }
-    }
-
-    /// Lightly underdamped preset (`zeta ~ 0.68`) for tactile mini-capsule dock snap and landing bounce.
-    pub fn capsule_bounce() -> Self {
-        Self {
-            rest_position_eps: 0.001,
-            rest_velocity_eps: 0.008,
-            ..Self::with_damping_ratio(520.0, 0.68)
-        }
-    }
-
-    /// Critically damped preset (`zeta = 1.0`) for mini-capsule hover/drag icon scaling with zero
-    /// pixel-boundary overshoot jitter.
-    pub fn capsule_hover() -> Self {
-        Self {
-            rest_position_eps: 0.001,
-            rest_velocity_eps: 0.008,
-            ..Self::critically_damped(480.0)
         }
     }
 }
@@ -249,28 +212,6 @@ mod tests {
     }
 
     #[test]
-    fn underdamped_capsule_spring_overshoots_gently_and_settles() {
-        let mut spring = SpringState::with_velocity(1.0, 1.0, -2.4, SpringConfig::capsule_bounce());
-        let mut min_val = 1.0_f32;
-        let mut max_val = 1.0_f32;
-        for _ in 0..80 {
-            let pos = spring.step(1.0 / 120.0);
-            min_val = min_val.min(pos);
-            max_val = max_val.max(pos);
-        }
-        assert!(
-            min_val < 0.96,
-            "impulse should dip below 1.0 cleanly, got {min_val}"
-        );
-        assert!(
-            max_val > 1.001 && max_val < 1.08,
-            "lightly underdamped rebound should overshoot subtly, got {max_val}"
-        );
-        assert!(spring.is_settled(), "capsule spring should settle cleanly");
-        assert_eq!(spring.position, 1.0);
-    }
-
-    #[test]
     fn mid_flight_retarget_inherits_velocity_without_position_jump() {
         let mut spring = SpringState::new(0.0, 1.0, SpringConfig::drawer());
         for _ in 0..4 {
@@ -309,36 +250,25 @@ mod tests {
     }
 
     #[test]
-    fn unified_panel_popover_and_tab_spring_presets_settle_cleanly_within_budget() {
-        for (name, cfg, max_frames) in [
-            ("panel_expand", SpringConfig::panel_expand(), 32),
-            ("panel_collapse", SpringConfig::panel_collapse(), 28),
-            ("popover", SpringConfig::popover(), 26),
-        ] {
-            let mut spring = SpringState::new(0.0, 1.0, cfg);
-            let mut prev = 0.0_f32;
-            for _ in 0..max_frames {
-                let pos = spring.step(1.0 / 60.0);
-                assert!(
-                    pos >= prev - 1e-5,
-                    "{name} spring regressed: {pos} < {prev}"
-                );
-                assert!(
-                    pos <= 1.0 + 1e-4,
-                    "{name} critically damped spring overshot: {pos}"
-                );
-                prev = pos;
-            }
+    fn unified_popover_and_tab_spring_presets_settle_cleanly_within_budget() {
+        let mut spring = SpringState::new(0.0, 1.0, SpringConfig::popover());
+        let mut prev = 0.0_f32;
+        for _ in 0..26 {
+            let pos = spring.step(1.0 / 60.0);
             assert!(
-                spring.is_settled(),
-                "{name} spring did not settle within {max_frames} frames: {spring:?}"
+                pos >= prev - 1e-5,
+                "popover spring regressed: {pos} < {prev}"
             );
+            assert!(
+                pos <= 1.0 + 1e-4,
+                "popover critically damped spring overshot: {pos}"
+            );
+            prev = pos;
         }
-
-        // Collapse must advance strictly faster than expand so tuck-away feels crisp and decisive.
-        let mut expand = SpringState::new(0.0, 1.0, SpringConfig::panel_expand());
-        let mut collapse = SpringState::new(0.0, 1.0, SpringConfig::panel_collapse());
-        assert!(collapse.step(0.06) > expand.step(0.06));
+        assert!(
+            spring.is_settled(),
+            "popover spring did not settle within 26 frames: {spring:?}"
+        );
 
         let mut tab = SpringState::new(0.0, 3.0, SpringConfig::tab_pill());
         for _ in 0..40 {

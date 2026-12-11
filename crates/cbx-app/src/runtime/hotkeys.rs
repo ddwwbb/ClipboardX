@@ -540,7 +540,11 @@ impl AppRuntime {
     pub fn set_win_v_takeover(&self, enabled: bool) -> Result<(), String> {
         let previous = HotkeyBindings::from_config(&self.snapshot_config());
         let mut next = previous.clone();
-        next.0[HotkeySlot::Toggle as usize] = if enabled { "Win+V" } else { "Alt+V" }.to_owned();
+        next.0[HotkeySlot::Toggle as usize] = if enabled {
+            "Win+V".to_owned()
+        } else {
+            AppConfig::default_for_capabilities(&self.capabilities()).toggle_hotkey
+        };
         next.validate(Some(HotkeySlot::Toggle))?;
         self.apply_hotkeys(
             previous,

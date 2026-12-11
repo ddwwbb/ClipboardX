@@ -231,7 +231,7 @@ pub fn resolve_vault_monogram(title: &str) -> (String, BadgeTone) {
 
 /// Top filter strip tabs driving dual-pane, slim-pane, and search query prefixes.
 ///
-/// Both dual-pane (`700x440`) and slim-pane (`336x440`) views share the full 8-tab track.
+/// The dual-pane and slim-pane views share the visible history tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum FilterTab {
@@ -250,11 +250,9 @@ impl FilterTab {
     pub const ALL_FULL: &'static [Self] = &[
         Self::All,
         Self::Favorites,
-        Self::Accounts,
         Self::Text,
         Self::Image,
         Self::Code,
-        Self::Color,
         Self::Files,
     ];
 
@@ -854,9 +852,9 @@ mod tests {
     }
 
     #[test]
-    fn filter_tabs_unify_full_and_slim_eight_tab_track() {
-        assert_eq!(FilterTab::ALL_FULL.len(), 8);
-        assert_eq!(FilterTab::ALL_SLIM.len(), 8);
+    fn filter_tabs_unify_full_and_slim_history_tracks() {
+        assert_eq!(FilterTab::ALL_FULL.len(), 6);
+        assert_eq!(FilterTab::ALL_SLIM.len(), 6);
         assert_eq!(FilterTab::ALL_FULL, FilterTab::ALL_SLIM);
         assert_eq!(FilterTab::ALL_FULL[1], FilterTab::Favorites);
     }

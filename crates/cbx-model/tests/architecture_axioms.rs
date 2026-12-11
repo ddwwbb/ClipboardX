@@ -310,7 +310,6 @@ fn strict_14_crate_dag_and_zero_cross_os_platform_dependencies() {
                     "cbx-platform-shared",
                     "cbx-storage",
                     "cbx-ocr",
-                    "cbx-updater",
                     "cbx-sync",
                     "cbx-engine",
                     "cbx-shell-fsm",
@@ -822,6 +821,7 @@ fn governance_files_brand_assets_and_forbidden_dirs_check() {
         "assets/brand/app_icon_1024.png",
         "assets/brand/clipboardx.ico",
         "assets/brand/tray_icon_64.png",
+        "assets/brand/tray_icon_macos_template_64.png",
     ] {
         assert!(
             root.join(required).is_file(),
@@ -1129,13 +1129,19 @@ fn cbx_app_enforces_single_focus_driver_single_storage_boundary_and_binary_name(
         "foreground_caret_state()",
         "clipboard_watch_state()",
         "capture_protection_state()",
-        "secret_store_state()",
     ] {
         assert!(
             combined_settings.contains(required_gate),
             "cbx-app settings UI must consume tri-state capability gate `{required_gate}`"
         );
     }
+    let diagnostics =
+        fs::read_to_string(root.join("crates/cbx-app/src/diagnose.rs")).unwrap_or_default();
+    assert!(
+        diagnostics.contains("secret_store_state()"),
+        "cbx-app diagnostics must report the tri-state credential store capability"
+    );
+
     // Verify resident main-window reuse, foreground focus restoration ordering before panel hide,
     // and read-only IME `is_composing()` guards across `cbx-app`.
     let effect_exec = fs::read_to_string(root.join("crates/cbx-app/src/shell/effect_executor.rs"))
@@ -1187,6 +1193,7 @@ fn cbx_app_enforces_single_focus_driver_single_storage_boundary_and_binary_name(
         "syntect",
         "rusqlite",
         "gpui-kit-assets",
+        "cbx-updater",
     ] {
         assert!(
             !app_cargo.contains(forbidden_dep),
@@ -1215,11 +1222,15 @@ fn cbx_app_enforces_single_focus_driver_single_storage_boundary_and_binary_name(
                     idx + 1
                 );
             }
+            assert!(
+                !code.contains("VaultStore::new"),
+                "cbx-app must not instantiate a legacy vault at {rel}:{}",
+                idx + 1
+            );
             if rel != "runtime/storage_worker.rs" {
                 for store_ctor in [
                     "HistoryStore::open",
                     "HistoryStore::open_with_legacy_migration",
-                    "VaultStore::new",
                     "BlobStore::new",
                     "OsSecretStore::",
                 ] {

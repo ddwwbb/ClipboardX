@@ -1,84 +1,37 @@
-//! About & Updates preferences page implementing the normal resting view (full brand card,
-//! three-column architecture stack grid, up-to-date verification card, and update policy
-//! controls) and the update-discovered summary view (compact single-line brand bar and
-//! top-docked update summary card linking to the full-island Markdown release notes reader).
+//! About page with version, architecture, credits, and diagnostics.
 
-use std::rc::Rc;
 use std::sync::Arc;
 
 use cbx_model::{
-    AppConfig, CapabilityDegradeReason, CapabilityState, LayoutSpec, Locale, PlatformCapabilities,
-    SelfUpdateStrategy, UpdateChannel, UpdateReleaseInfo,
+    AppConfig, CapabilityDegradeReason, CapabilityState, LayoutSpec, PlatformCapabilities,
 };
 use cbx_platform::SystemBackend;
 use cbx_ui_primitives::{
-    AppIcon, KitIcon, ThemePalette, app_icon, brand_app_icon, inter_font_family, kit_icon,
+    KitIcon, ThemePalette, brand_app_icon, inter_font_family, kit_icon,
     reset_blind_drag_click_guard, was_blind_drag_consumed,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, FontWeight, Hsla, MouseButton, div, px};
 
 use crate::platform_bridge::ui_weight_bold;
-use crate::runtime::UpdateStatus;
 
 use super::SettingsView;
-use super::release_notes::{parse_release_notes_sections, render_summary_changelog_well};
-use super::shared::{
-    SegmentClickHandler, SegmentedTrackSpec, bento_horizontal_card, bento_switch_card, bi,
-    card_action_btn, segmented_track_bar, spx,
-};
+use super::shared::{bento_horizontal_card, bi, card_action_btn, spx};
 
 pub(super) const REPO_URL: &str = "https://github.com/GXSZone/ClipboardX";
 const NOTICES_URL: &str = "https://github.com/GXSZone/ClipboardX/blob/main/LICENSE-MIT";
 
 impl SettingsView {
-    /// Renders the About & Updates settings page in either the normal state or the
-    /// update-discovered summary state.
-    pub(super) fn render_about_updates(
+    pub(super) fn render_about(
         &self,
         cfg: &AppConfig,
         palette: &ThemePalette,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
         let s = cfg.ui_scale_factor();
-        let bold = ui_weight_bold();
-        let caps = &self.cached_capabilities;
-        let update_state = self.runtime.update_status();
-        let env_warning = resolve_environment_capability_hint(caps, self.cached_update_strategy);
-
-        if let Some(info) = update_state.release_info().cloned() {
-            self.render_about_update_available_state(
-                cfg,
-                info,
-                &update_state,
-                env_warning,
-                s,
-                bold,
-                palette,
-                cx,
-            )
-        } else {
-            self.render_about_normal_state(cfg, &update_state, env_warning, s, bold, palette, cx)
-        }
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "normal about state binds config, update status, optional capability hint, scale, weight, palette, and view context"
-    )]
-    fn render_about_normal_state(
-        &self,
-        cfg: &AppConfig,
-        update_state: &UpdateStatus,
-        env_warning: Option<String>,
-        ui_scale: f32,
-        bold_weight: FontWeight,
-        palette: &ThemePalette,
-        cx: &mut Context<'_, Self>,
-    ) -> AnyElement {
-        let s = ui_scale;
+        let bold_weight = ui_weight_bold();
         let system = &self.runtime.platform.system;
-        let is_checking = matches!(update_state, UpdateStatus::Checking);
+        let env_warning = resolve_environment_capability_hint(&self.cached_capabilities);
 
         let brand_card = div()
             .w_full()
@@ -222,7 +175,7 @@ impl SettingsView {
                 bi(
                     cfg.locale,
                     "极速 FTS5 检索 · 凭证独立加密",
-                    "Fast SQLite FTS5 · Encrypted Vault",
+                    "Fast SQLite FTS5 · Encrypted Sync",
                 ),
                 s,
                 bold_weight,
@@ -244,118 +197,6 @@ impl SettingsView {
             ))
             .into_any_element();
 
-        let (icon_bg, icon_el, status_title, status_sub) = match update_state {
-            UpdateStatus::Checking => (
-                palette.bg_selected,
-                app_icon(AppIcon::CheckUpdate, spx(s, 13.0), palette.accent_blue),
-                crate::t!("settings.about.checking").into_owned(),
-                crate::t!("settings.about.idle_title").into_owned(),
-            ),
-            UpdateStatus::Error(err) => (
-                palette.accent_red_soft,
-                kit_icon(KitIcon::CircleAlert, spx(s, 13.0), palette.accent_red),
-                bi(cfg.locale, "检测更新未完成", "Update check incomplete").to_owned(),
-                err.clone(),
-            ),
-            UpdateStatus::AppliedPendingRelaunch(_) => (
-                palette.accent_green_soft,
-                kit_icon(KitIcon::Check, spx(s, 13.0), palette.accent_green),
-                crate::t!("settings.about.restarted_msg").into_owned(),
-                crate::t!("settings.about.idle_title").into_owned(),
-            ),
-            _ => (
-                palette.accent_green_soft,
-                kit_icon(KitIcon::Check, spx(s, 13.0), palette.accent_green),
-                bi(cfg.locale, "当前已是最新版本", "ClipboardX is up to date").to_owned(),
-                format!(
-                    "v{} · {} · {}",
-                    env!("CARGO_PKG_VERSION"),
-                    self.cached_capabilities.display_label(),
-                    crate::t!("settings.about.idle_title")
-                ),
-            ),
-        };
-
-        let rt_check = Rc::clone(&self.runtime);
-        let check_label = if is_checking {
-            crate::t!("settings.ocr.connecting_btn").into_owned()
-        } else {
-            crate::t!("settings.about.check_now").into_owned()
-        };
-        let up_to_date_card = div()
-            .w_full()
-            .min_h(px(spx(s, 49.0)))
-            .rounded(px(spx(s, LayoutSpec::SETTINGS_CARD_RADIUS)))
-            .bg(palette.bg_subcard)
-            .py(px(spx(s, 11.0)))
-            .px(px(spx(s, 13.0)))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(spx(s, 10.0)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(spx(s, 9.0)))
-                    .child(
-                        div()
-                            .size(px(spx(s, 26.0)))
-                            .rounded(px(spx(s, 7.0)))
-                            .bg(icon_bg)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .flex_shrink_0()
-                            .child(icon_el),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(spx(s, 2.0)))
-                            .child(
-                                div()
-                                    .text_size(px(spx(s, 11.5)))
-                                    .line_height(px(spx(s, 14.5)))
-                                    .font_weight(bold_weight)
-                                    .text_color(palette.text_primary)
-                                    .truncate()
-                                    .child(status_title),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(spx(s, 9.2)))
-                                    .line_height(px(spx(s, 12.5)))
-                                    .text_color(palette.text_muted)
-                                    .truncate()
-                                    .child(status_sub),
-                            ),
-                    ),
-            )
-            .child(card_action_btn(
-                "about-check-update-btn",
-                &check_label,
-                25.0,
-                11.0,
-                10.0,
-                palette.bg_selected,
-                palette.accent_blue,
-                bold_weight,
-                is_checking,
-                false,
-                s,
-                cx.listener(move |_, _, _, cx| {
-                    rt_check.check_updates_manual();
-                    cx.notify();
-                }),
-            ))
-            .into_any_element();
-
         div()
             .w_full()
             .flex()
@@ -363,427 +204,11 @@ impl SettingsView {
             .gap(px(spx(s, 9.0)))
             .child(brand_card)
             .child(stack_grid)
-            .child(up_to_date_card)
-            .child(self.render_silent_check_card(cfg, s, bold_weight, palette, cx))
-            .child(self.render_update_channel_card(cfg, s, bold_weight, palette, cx))
             .child(self.render_diagnostics_logs_card(s, bold_weight, palette, cx))
             .when_some(env_warning, |el, warn| {
                 el.child(render_env_capability_banner(&warn, s, palette))
             })
             .into_any_element()
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "update-discovered view binds config, release descriptor, live status, optional capability hint, scale, weight, palette, and context"
-    )]
-    fn render_about_update_available_state(
-        &self,
-        cfg: &AppConfig,
-        info: UpdateReleaseInfo,
-        update_state: &UpdateStatus,
-        env_warning: Option<String>,
-        ui_scale: f32,
-        bold_weight: FontWeight,
-        palette: &ThemePalette,
-        cx: &mut Context<'_, Self>,
-    ) -> AnyElement {
-        let s = ui_scale;
-        let system = &self.runtime.platform.system;
-        let is_checking = matches!(update_state, UpdateStatus::Checking);
-        let is_downloading = matches!(update_state, UpdateStatus::Downloading(_));
-        let is_ready = matches!(update_state, UpdateStatus::ReadyToRestart { .. });
-
-        let compact_brand_bar = div()
-            .w_full()
-            .min_h(px(spx(s, 36.0)))
-            .rounded(px(spx(s, 9.0)))
-            .bg(palette.bg_subcard)
-            .py(px(spx(s, 7.0)))
-            .px(px(spx(s, 10.0)))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(spx(s, 8.0)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(spx(s, 8.0)))
-                    .child(brand_app_icon(spx(s, 22.0)))
-                    .child(
-                        div()
-                            .font_family(inter_font_family())
-                            .text_size(px(spx(s, 11.5)))
-                            .line_height(px(spx(s, 15.0)))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(palette.text_primary)
-                            .truncate()
-                            .child(format!("ClipboardX v{}", env!("CARGO_PKG_VERSION"))),
-                    )
-                    .child(
-                        div()
-                            .rounded(px(spx(s, 5.0)))
-                            .bg(palette.bg_surface)
-                            .py(px(spx(s, 2.0)))
-                            .px(px(spx(s, 6.0)))
-                            .text_size(px(spx(s, 8.5)))
-                            .line_height(px(spx(s, 12.0)))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(palette.text_muted)
-                            .child(bi(
-                                cfg.locale,
-                                "MIT 开源 · 零遥测",
-                                "MIT OSS · Zero Telemetry",
-                            )),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(spx(s, 5.0)))
-                    .child(external_pill_btn(
-                        "about-compact-github-btn",
-                        "GitHub ↗",
-                        REPO_URL,
-                        true,
-                        Arc::clone(system),
-                        s,
-                        palette,
-                    ))
-                    .child(
-                        div()
-                            .id("about-compact-notices-btn")
-                            .cursor_pointer()
-                            .rounded(px(spx(s, 7.0)))
-                            .bg(palette.bg_control_secondary)
-                            .hover(|st| st.bg(palette.bg_hover))
-                            .py(px(spx(s, 4.5)))
-                            .px(px(spx(s, 9.0)))
-                            .text_size(px(spx(s, 9.5)))
-                            .line_height(px(spx(s, 12.0)))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(palette.text_secondary)
-                            .on_mouse_down(MouseButton::Left, |_, _, _| {
-                                reset_blind_drag_click_guard();
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if !was_blind_drag_consumed() {
-                                    this.credits_expanded = true;
-                                    cx.notify();
-                                }
-                            }))
-                            .child(bi(cfg.locale, "致谢", "Credits")),
-                    ),
-            )
-            .into_any_element();
-
-        let status_pill_label = if is_downloading {
-            format!("● {}", crate::t!("settings.about.downloading"))
-        } else if is_ready {
-            match cfg.locale {
-                Locale::ZhCn => format!("● v{} 已验签就绪", info.version),
-                Locale::EnUs => format!("● v{} Verified & Ready", info.version),
-            }
-        } else {
-            format!(
-                "● {}",
-                crate::t!("settings.about.banner_available", version = info.version)
-            )
-        };
-        let (pill_bg, pill_fg) = if is_downloading {
-            (palette.accent_blue_soft, palette.accent_blue)
-        } else {
-            (palette.accent_green_soft, palette.accent_green_ink)
-        };
-        let published_date = info.published_date().to_owned();
-        let sections = parse_release_notes_sections(&info.notes, cfg.locale);
-        let total_bullets: usize = sections.iter().map(|sec| sec.items.len()).sum();
-
-        let summary_well = render_summary_changelog_well(
-            &sections,
-            total_bullets,
-            cfg.locale,
-            s,
-            bold_weight,
-            palette,
-        );
-
-        let rt_apply = Rc::clone(&self.runtime);
-        let rt_dl = Rc::clone(&self.runtime);
-        let rt_ignore = Rc::clone(&self.runtime);
-        let rt_recheck = Rc::clone(&self.runtime);
-        let on_close_later = Rc::clone(&self.on_close);
-        let ignore_ver = info.version.clone();
-        let dl_info = info;
-
-        let primary_label = if is_downloading {
-            crate::t!("settings.ocr.connecting_btn").into_owned()
-        } else if is_ready {
-            crate::t!("settings.about.restart_install").into_owned()
-        } else {
-            crate::t!("settings.about.download_btn").into_owned()
-        };
-
-        let update_card = div()
-            .w_full()
-            .rounded(px(spx(s, 11.0)))
-            .bg(palette.bg_subcard)
-            .py(px(spx(s, 10.0)))
-            .px(px(spx(s, 12.0)))
-            .flex()
-            .flex_col()
-            .gap(px(spx(s, 8.0)))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(spx(s, 8.0)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(spx(s, 6.0)))
-                            .child(
-                                div()
-                                    .rounded(px(spx(s, 6.0)))
-                                    .bg(pill_bg)
-                                    .py(px(spx(s, 2.5)))
-                                    .px(px(spx(s, 7.0)))
-                                    .text_size(px(spx(s, 9.0)))
-                                    .line_height(px(spx(s, 12.5)))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pill_fg)
-                                    .truncate()
-                                    .child(status_pill_label),
-                            )
-                            .when(!published_date.is_empty(), |el| {
-                                el.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .font_family(inter_font_family())
-                                        .text_size(px(spx(s, 9.0)))
-                                        .line_height(px(spx(s, 12.0)))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(palette.text_placeholder)
-                                        .child(published_date),
-                                )
-                            }),
-                    )
-                    .child(card_action_btn(
-                        "about-expand-release-notes-btn",
-                        &crate::t!("settings.about.expand_full_notes"),
-                        23.0,
-                        9.0,
-                        9.5,
-                        palette.accent_blue_soft,
-                        palette.accent_blue,
-                        bold_weight,
-                        false,
-                        false,
-                        s,
-                        cx.listener(|this, _, _, cx| {
-                            this.release_notes_expanded = true;
-                            cx.notify();
-                        }),
-                    )),
-            )
-            .child(summary_well)
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(spx(s, 6.0)))
-                    .child(card_action_btn(
-                        "about-update-primary-btn",
-                        &primary_label,
-                        27.0,
-                        12.0,
-                        10.0,
-                        palette.accent_blue,
-                        palette.accent_on_primary,
-                        bold_weight,
-                        is_downloading,
-                        false,
-                        s,
-                        cx.listener(move |_, _, _, cx| {
-                            if is_ready {
-                                if let Ok(outcome) = rt_apply.apply_staged_update()
-                                    && outcome.should_exit_current_process()
-                                {
-                                    cx.quit();
-                                }
-                            } else {
-                                rt_dl.download_update_async(dl_info.clone());
-                            }
-                            cx.notify();
-                        }),
-                    ))
-                    .when(!is_downloading, |row| {
-                        let later_cb = Rc::clone(&on_close_later);
-                        let ver_for_ignore = ignore_ver.clone();
-                        let rt_ig = Rc::clone(&rt_ignore);
-                        row.child(card_action_btn(
-                            "about-update-later-btn",
-                            &crate::t!("settings.about.restart_later"),
-                            27.0,
-                            9.0,
-                            9.5,
-                            palette.bg_control_secondary,
-                            palette.text_secondary,
-                            FontWeight::MEDIUM,
-                            false,
-                            false,
-                            s,
-                            cx.listener(move |_, _, win, cx| {
-                                later_cb(win, cx);
-                            }),
-                        ))
-                        .child(card_action_btn(
-                            "about-update-ignore-btn",
-                            &crate::t!("settings.about.ignore_version"),
-                            27.0,
-                            9.0,
-                            9.5,
-                            palette.bg_control_secondary,
-                            palette.text_muted,
-                            FontWeight::MEDIUM,
-                            false,
-                            false,
-                            s,
-                            cx.listener(move |this, _, _, cx| {
-                                rt_ig.ignore_update_version(&ver_for_ignore);
-                                this.release_notes_expanded = false;
-                                cx.notify();
-                            }),
-                        ))
-                    })
-                    .child(div().flex_1())
-                    .child(card_action_btn(
-                        "about-update-recheck-btn",
-                        &crate::t!("settings.about.recheck_btn"),
-                        27.0,
-                        9.0,
-                        9.5,
-                        palette.bg_control_secondary,
-                        palette.text_secondary,
-                        FontWeight::MEDIUM,
-                        is_checking || is_downloading,
-                        false,
-                        s,
-                        cx.listener(move |_, _, _, cx| {
-                            rt_recheck.check_updates_manual();
-                            cx.notify();
-                        }),
-                    )),
-            )
-            .into_any_element();
-
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(spx(s, 8.0)))
-            .child(compact_brand_bar)
-            .child(update_card)
-            .child(self.render_silent_check_card(cfg, s, bold_weight, palette, cx))
-            .child(self.render_update_channel_card(cfg, s, bold_weight, palette, cx))
-            .child(self.render_diagnostics_logs_card(s, bold_weight, palette, cx))
-            .when_some(env_warning, |el, warn| {
-                el.child(render_env_capability_banner(&warn, s, palette))
-            })
-            .into_any_element()
-    }
-
-    fn render_silent_check_card(
-        &self,
-        cfg: &AppConfig,
-        ui_scale: f32,
-        bold_weight: FontWeight,
-        palette: &ThemePalette,
-        cx: &mut Context<'_, Self>,
-    ) -> AnyElement {
-        let rt_upd = Rc::clone(&self.runtime);
-        bento_switch_card(
-            "toggle-bg-update",
-            &crate::t!("settings.about.bg_update"),
-            &crate::t!("settings.about.bg_update_sub"),
-            cfg.background_auto_update,
-            false,
-            ui_scale,
-            bold_weight,
-            palette,
-            cx.listener(move |_, _, _, cx| {
-                rt_upd.update_config(|c| c.background_auto_update = !c.background_auto_update);
-                cx.notify();
-            }),
-        )
-    }
-
-    fn render_update_channel_card(
-        &self,
-        cfg: &AppConfig,
-        ui_scale: f32,
-        bold_weight: FontWeight,
-        palette: &ThemePalette,
-        cx: &mut Context<'_, Self>,
-    ) -> AnyElement {
-        let chan_spec = SegmentedTrackSpec {
-            pill_pad_y: 3.0,
-            pill_pad_x: 9.0,
-            font_px: 9.2,
-            ..SegmentedTrackSpec::settings_compact(ui_scale)
-        };
-        let rt_chan = Rc::clone(&self.runtime);
-        let chan_items: Vec<(String, bool, SegmentClickHandler)> = vec![
-            (
-                crate::t!("settings.about.channel_stable").into_owned(),
-                cfg.update_channel == UpdateChannel::Stable,
-                Rc::new(cx.listener({
-                    let rt = Rc::clone(&rt_chan);
-                    move |_, _, _, cx| {
-                        rt.update_config(|c| c.update_channel = UpdateChannel::Stable);
-                        cx.notify();
-                    }
-                })),
-            ),
-            (
-                crate::t!("settings.about.channel_beta").into_owned(),
-                cfg.update_channel == UpdateChannel::Beta,
-                Rc::new(cx.listener(move |_, _, _, cx| {
-                    rt_chan.update_config(|c| c.update_channel = UpdateChannel::Beta);
-                    cx.notify();
-                })),
-            ),
-        ];
-
-        bento_horizontal_card(
-            &crate::t!("settings.about.channel"),
-            None,
-            Some(&crate::t!("settings.about.channel_sub")),
-            segmented_track_bar(
-                "about-channel-seg",
-                chan_spec,
-                bold_weight,
-                chan_items,
-                palette,
-            ),
-            8.0,
-            13.0,
-            13.0,
-            ui_scale,
-            bold_weight,
-            palette,
-        )
     }
 
     fn render_diagnostics_logs_card(
@@ -900,12 +325,12 @@ impl SettingsView {
                 ),
             ),
             (
-                "RustCrypto (ChaCha20-Poly1305 / Argon2 / Ed25519)",
+                "RustCrypto (ChaCha20-Poly1305 / Argon2)",
                 "Apache-2.0 / MIT",
                 bi(
                     cfg.locale,
-                    "独立保险箱加密、端到端加密同步信封与更新包签名核验",
-                    "Vault encryption, E2EE sync envelopes, and update signature verification",
+                    "端到端加密同步与口令保护的归档",
+                    "Encrypted WebDAV sync envelopes and portable archive protection",
                 ),
             ),
             (
@@ -1068,10 +493,7 @@ impl SettingsView {
     }
 }
 
-fn resolve_environment_capability_hint(
-    caps: &PlatformCapabilities,
-    update_strategy: SelfUpdateStrategy,
-) -> Option<String> {
+fn resolve_environment_capability_hint(caps: &PlatformCapabilities) -> Option<String> {
     let watch_state = caps.clipboard_watch_state();
     let paste_state = caps.auto_paste_state();
     match watch_state {
@@ -1094,10 +516,7 @@ fn resolve_environment_capability_hint(
                 CapabilityState::Degraded { reason } => {
                     Some(crate::i18n::translate(reason.locale_key()).into_owned())
                 }
-                CapabilityState::Supported | CapabilityState::Unsupported { .. } => {
-                    (!update_strategy.supports_in_app_update())
-                        .then(|| crate::t!("settings.about.readonly_install_hint").into_owned())
-                }
+                CapabilityState::Supported | CapabilityState::Unsupported { .. } => None,
             },
         },
     }

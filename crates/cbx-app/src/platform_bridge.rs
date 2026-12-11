@@ -4,10 +4,7 @@
 use std::process::Command;
 use std::sync::{Arc, OnceLock};
 
-use cbx_model::{
-    AppConfig, AppWindowRole, PlatformCapabilities, WindowBlurBehavior, WindowResizeEdge,
-    wayland_window_app_id,
-};
+use cbx_model::{AppWindowRole, PlatformCapabilities, WindowResizeEdge, wayland_window_app_id};
 pub use cbx_platform::PlatformBundle;
 use cbx_shell_fsm::{
     hover_popup_canvas_size_for, is_panel_initially_focused_for, needs_window_active_poll_for,
@@ -36,23 +33,6 @@ pub fn static_capabilities() -> &'static PlatformCapabilities {
 /// Queries live desktop capabilities (including dynamic accessibility trust status).
 pub fn live_capabilities() -> PlatformCapabilities {
     global_platform_bundle().capabilities()
-}
-
-/// Returns `true` when the active desktop session supports client-driven screen-edge capsule docking.
-pub fn supports_edge_capsule_docking() -> bool {
-    static_capabilities().edge_capsule_docking
-}
-
-/// Resolves the runtime focus-loss behavior, degrading `DockRightCapsule` to `AutoHide` on
-/// Wayland sessions that cannot dock floating capsules to screen edges.
-pub fn effective_blur_behavior(cfg: &AppConfig) -> WindowBlurBehavior {
-    cfg.effective_blur_behavior(static_capabilities())
-}
-
-/// Returns `true` when the active runtime has a stable OS credential store capable of
-/// caching a trusted passwordless vault DEK.
-pub fn supports_trusted_vault_keyring() -> bool {
-    static_capabilities().supports_trusted_vault_keyring()
 }
 
 /// Returns the outer transparent shadow expansion margin in logical pixels around custom-shadow
@@ -147,17 +127,8 @@ pub fn is_panel_initially_focused(os_fg: bool, has_visual_rect: bool) -> bool {
 }
 
 /// Decides whether the shell focus poll tick needs to query GPUI window activation state.
-pub fn needs_window_active_poll(
-    hover_state_changed: bool,
-    capsule_timer_pending: bool,
-    os_fg: bool,
-) -> bool {
-    needs_window_active_poll_for(
-        static_capabilities(),
-        hover_state_changed,
-        capsule_timer_pending,
-        os_fg,
-    )
+pub fn needs_window_active_poll(hover_state_changed: bool, os_fg: bool) -> bool {
+    needs_window_active_poll_for(static_capabilities(), hover_state_changed, os_fg)
 }
 
 /// Resolves whether the main floating workspace is considered focused across OS and toolkit signals.

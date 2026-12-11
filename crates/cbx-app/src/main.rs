@@ -24,7 +24,6 @@ pub mod platform_bridge;
 pub mod runtime;
 pub mod settings;
 pub mod shell;
-pub mod vault;
 pub mod view_types;
 
 use std::io::{Read, Write};
@@ -41,7 +40,6 @@ use cbx_model::{
 };
 use cbx_platform::send_single_instance_wakeup;
 use cbx_ui_primitives::{AppAssets, ensure_embedded_fonts_registered};
-use cbx_updater::{UpdateRecoveryNotice, begin_startup_session, handle_updater_cli_args};
 use gpui_kit::{
     AppContext, Bounds, QuitMode, Styled, WindowBounds, WindowKind, WindowOptions, point, px, size,
 };
@@ -74,28 +72,6 @@ fn run_native_ocr_worker_and_exit() -> ! {
         }
     };
     std::process::exit(exit_code);
-}
-
-fn present_update_recovery_notice(notice: &UpdateRecoveryNotice) {
-    let title = crate::t!("settings.about.recovery_title");
-    let message = crate::t!(
-        "settings.about.recovery_message",
-        error = notice.error_message,
-        path = notice.retained_previous_path.display()
-    );
-    let reveal = crate::t!("settings.about.recovery_reveal");
-    let system = global_platform_bundle().system.as_ref();
-    match system.show_native_confirm_dialog(&title, &message, &reveal) {
-        Ok(true) => {
-            if let Err(err) = notice.reveal_retained_backup(system) {
-                tracing::warn!(error = %err, "could not reveal previous ClipboardX application");
-            }
-        }
-        Ok(false) => {}
-        Err(err) => {
-            tracing::warn!(error = %err, "could not display ClipboardX update recovery dialog");
-        }
-    }
 }
 
 fn detect_saved_locale(config_path: &Path) -> &'static str {
@@ -164,10 +140,6 @@ fn present_bootstrap_failure_dialog(paths: &AppPaths, error_message: &str) {
             tracing::warn!(error = %err, "could not display ClipboardX startup failure dialog");
         }
     }
-}
-
-fn is_update_handoff_launch(args: &[String]) -> bool {
-    args.iter().skip(1).any(|arg| arg == "--start-macos-update")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -589,9 +561,6 @@ fn main() -> ExitCode {
         None
     };
     let platform = global_platform_bundle();
-    if let Some(exit_code) = handle_updater_cli_args(&cli_args, platform.system.as_ref()) {
-        return exit_code;
-    }
 
     let toggle_requested = cli_args.iter().skip(1).any(|arg| arg == "--toggle");
     let start_minimized = !toggle_requested
@@ -616,11 +585,8 @@ fn main() -> ExitCode {
                 std::io::stderr(),
                 "ClipboardX failed to resolve data directory: {err_text}"
             );
-            if !is_update_handoff_launch(&cli_args)
-                && let Ok(fallback) =
-                    AppPaths::resolve_for_os(cbx_model::OsKind::from_std_env(), |k| {
-                        std::env::var_os(k)
-                    })
+            if let Ok(fallback) =
+                AppPaths::resolve_for_os(cbx_model::OsKind::from_std_env(), |k| std::env::var_os(k))
             {
                 present_bootstrap_failure_dialog(&fallback, &err_text);
             }
@@ -630,31 +596,16 @@ fn main() -> ExitCode {
 
     let log_guard = helper_log_guard.or_else(|| logging::init_logging_at(&paths.logs_dir));
 
-    let mut startup_guard = begin_startup_session(&paths.data_dir);
-    if startup_guard.should_abort_startup() {
-        tracing::error!("invalid ClipboardX update startup request");
-        return ExitCode::FAILURE;
-    }
-
-    let runtime = match AppRuntime::bootstrap_with_paths(paths.clone(), || {
-        startup_guard
-            .mark_opening_data()
-            .map_err(cbx_model::ClipboardXError::from)
-    }) {
+    let runtime = match AppRuntime::bootstrap_with_paths(paths.clone()) {
         Ok(rt) => rt,
         Err(err) => {
             let err_text = err.to_string();
-            startup_guard.mark_startup_failed(&err_text);
             tracing::error!(error = %err, "ClipboardX runtime bootstrap failed");
             let _ = writeln!(std::io::stderr(), "ClipboardX failed to initialize: {err}");
-            if !is_update_handoff_launch(&cli_args) {
-                present_bootstrap_failure_dialog(&paths, &err_text);
-            }
+            present_bootstrap_failure_dialog(&paths, &err_text);
             return ExitCode::FAILURE;
         }
     };
-
-    let recovery_notice = startup_guard.take_recovery_notice();
 
     tracing::info!(
         start_minimized,
@@ -670,10 +621,6 @@ fn main() -> ExitCode {
         }
         runtime.emit_startup_migration_toast_if_any();
         ShellController::start(runtime, start_minimized, cx);
-        startup_guard.confirm_startup_ready();
-        if let Some(notice) = recovery_notice {
-            std::thread::spawn(move || present_update_recovery_notice(&notice));
-        }
     });
 
     // Release log file handles and the OS single-instance lock BEFORE spawning any requested
@@ -754,18 +701,7 @@ mod tests {
     }
 
     #[test]
-    fn update_handoff_and_saved_locale_detection_work() {
-        assert!(!super::is_update_handoff_launch(&["clipboardx".to_owned()]));
-        assert!(!super::is_update_handoff_launch(&[
-            "clipboardx".to_owned(),
-            "--minimized".to_owned(),
-        ]));
-        assert!(super::is_update_handoff_launch(&[
-            "clipboardx".to_owned(),
-            "--start-macos-update".to_owned(),
-            "/Applications/Previous.app".to_owned(),
-        ]));
-
+    fn saved_locale_detection_works() {
         let temp_path = std::env::temp_dir().join(format!(
             "clipboardx_startup_locale_{}.toml",
             std::process::id()

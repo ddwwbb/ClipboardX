@@ -30,29 +30,25 @@
 | :---: | :---: |
 | ![Dual-Pane Main Panel V2 Light](assets/screenshots/en-v2-01-dual-light.png) | ![Liquid Optical Capsule and Focus-Safe Slim Paste](assets/screenshots/en-v2-02-capsule-slim.png) |
 
-| 5D Instant Search, Smart Cards & Color Loupe | 1:1 Image Preview, Offline OCR & Desktop Stickers |
-| :---: | :---: |
-| ![5D Instant Search and Pixel Color Loupe](assets/screenshots/en-v2-03-search-loupe.png) | ![1:1 Image Preview, Offline OCR and Desktop Stickers](assets/screenshots/en-v2-04-ocr-stickers.png) |
+![1:1 Image Preview, Offline OCR and Desktop Stickers](assets/screenshots/en-v2-04-ocr-stickers.png)
 
 | Dual-Pane Batch Manager & Sequential Queue | Ephemeral LAN QR Drop & Client-Side E2EE Sync |
 | :---: | :---: |
 | ![Dual-Pane Batch Manager and Sequential Queue](assets/screenshots/en-v2-05-batch-queue.png) | ![Ephemeral LAN QR Drop and Client-Side E2EE Sync](assets/screenshots/en-v2-06-lan-sync.png) |
 
-| Isolated Encrypted Vault & 2.2 MB Native RAM | One Dark Night Theme & Custom Tonal Palette |
-| :---: | :---: |
-| ![Isolated Encrypted Vault and 2.2 MB Native RAM](assets/screenshots/en-v2-07-vault-ram.png) | ![One Dark Night Theme and Custom Tonal Palette](assets/screenshots/en-v2-08-night-theme.png) |
+![One Dark Night Theme and Custom Tonal Palette](assets/screenshots/en-v2-08-night-theme.png)
 
 ---
 
 ## Core Features
 
-- **Native Rust + GPUI Low Memory Footprint**: Pure native GPU-accelerated rendering with measured Private Working Set around **2.2 MB** in standby capsule mode and **< 20 MB** peak across active multi-window interactions.
-- **Floating Panel ↔ Liquid Frosted Capsule & Custom Popup Position**: Automatically glides into a `38×58` edge-docked glass capsule on blur, pulses softly on every new copy, pops back on hover, and supports edge-snapping drag; choose between **Auto Edge**, **Follow Cursor**, or **Remember Last Position** when summoning, and press `Ctrl + \` for `180ms` dual (`768×440`) ↔ compact (`336×440`) morphing.
-- **Desktop Stickers (Pin to Screen)**: Pin any screenshot, text/code snippet, file list, or color swatch onto your desktop in independent borderless always-on-top floating windows (`Ctrl + T`, right-click menu, or preview button); supports drag-anywhere, wheel zoom (`50%–250%`), `Ctrl + Wheel` opacity (`30%–100%`), one-click copy/OCR, and configurable double-click close & default opacity.
+- **Native Rust + GPUI Low Memory Footprint**: Pure native GPU-accelerated rendering that hides into zero-overlay tray standby on blur and reclaims image/GPU caches progressively.
+- **Custom Popup Position & Smooth Dual/Slim Morphing**: Choose between **Auto Edge**, **Follow Cursor**, **Follow Caret**, or **Remember Last Position** when summoning, and press `Ctrl + \` for `180ms` dual (`768×440`) ↔ compact (`336×440`) morphing.
+- **Desktop Stickers (Pin to Screen)**: Pin any screenshot, text/code snippet, file list onto your desktop in independent borderless always-on-top floating windows (`Ctrl + T`, right-click menu, or preview button); supports drag-anywhere, wheel zoom (`50%–250%`), `Ctrl + Wheel` opacity (`30%–100%`), one-click copy/OCR, and configurable double-click close & default opacity.
 - **Global Proportional UI Scale & Custom Palette**: Customize global UI scaling (`90%–150%` in 5% steps) so window geometry, fonts, row heights, and spacing scale together cleanly on HiDPI displays; pick any custom `#HEX` **Panel Surface** and **Accent Color** (plus curated low-saturation presets) with automatic WCAG contrast protection and 4-level borderless tonal derivation.
-- **Smart Hybrid Hotkey & Direct Paste**: `Alt + V` (`Cmd + Shift + V` on macOS, plus optional Windows `Win + V` override) taps to toggle and holds to peek with OS auto-repeat suppression; click or press `Enter` to paste straight into your previous window, or hit `Ctrl + 1~9` for instant top-9 paste.
-- **Sub-Millisecond Search & Smart Previews**: Combines FTS5 full-text, Chinese Pinyin, fuzzy, regex (`/pattern/`), and prefix filters (`type:image`, `app:chrome`); renders dedicated previews for code, JSON, JWT, colors (WCAG / OKLCH), cleaned URLs, and offline native/plugin OCR (supports WinRT, macOS Vision, RapidOCR ONNX / PP-OCRv4 & custom offline packages).
-- **Decoupled Fast History, Encrypted Account Vault & E2EE Sync**: Ultra-fast zero-keyring SQLite `history.db` + content-addressed CAS `.blob` storage paired with an isolated, mandatory master-passphrase encrypted `vault.db` (`Argon2id` + `XChaCha20-Poly1305` envelope + ChaCha20 page encryption, `PRAGMA temp_store = MEMORY`); supports `User → Tab → Pass → Enter` sequential auto-fill with clipboard restoration, dual-pane batch cleanup, on-demand zero-resident-port **LAN QR Drop**, client-side **E2EE WebDAV incremental sync**, read-only **Ditto (`Ditto.db`)** migration, `.cbx` portable archives, native Linux Wayland support, and 100% offline-first zero-telemetry operation.
+- **Smart Hybrid Hotkey & Direct Paste**: ``Ctrl + ` `` (``Control + ` `` on macOS, plus optional Windows `Win + V` override) taps to toggle and holds to peek with OS auto-repeat suppression; click or press `Enter` to paste straight into your previous window, or hit `Ctrl + 1~9` for instant top-9 paste.
+- **Sub-Millisecond Search & Smart Previews**: Combines FTS5 full-text, Chinese Pinyin, fuzzy, regex (`/pattern/`), and prefix filters (`type:image`, `app:chrome`); renders dedicated previews for code, JSON, JWT, cleaned URLs, and offline native/plugin OCR (supports WinRT, macOS Vision, RapidOCR ONNX / PP-OCRv4 & custom offline packages).
+- **Local History, LAN QR Drop, and End-to-End Encrypted Sync**: SQLite `history.db` supports full-text search, and CAS deduplicates clipboard data. ClipboardX supports dual-pane batch management, LAN QR Drop, end-to-end encrypted WebDAV sync, read-only Ditto migration, `.cbx` archives, and Linux Wayland.
 
 ---
 
@@ -63,12 +59,12 @@
 | `Alt + V` (`Cmd + Shift + V` on macOS) | Smart Hybrid summon / hide (tap to toggle, hold to peek) |
 | `Ctrl + \` | `180ms` morph between `768×440` dual-pane and `336×440` compact view |
 | `Ctrl + Alt + P` | Pause / resume clipboard monitoring |
-| `Enter` / Left-Click | Direct paste into previous window (**Auto-Fill** in Vault) |
-| `Shift + Enter` | Paste plain text (or password only in Vault) |
+| `Enter` / Left-Click | Direct paste into previous window |
+| `Shift + Enter` | Paste plain text |
 | `Ctrl + 1` – `Ctrl + 9` | Direct-paste item #1 – #9 immediately |
 | `Ctrl + T` (`Cmd + T` on macOS) | Pin selected item to screen as an always-on-top desktop sticker |
 | `Ctrl + P` / `Ctrl + S` (`Cmd + P` / `Cmd + S` on macOS) | Pin selected item to top of list / toggle `★ Favorites` |
-| `Esc` | Clear search query, press again to collapse to capsule/tray (or close active sticker) |
+| `Esc` | Clear search query, press again to hide panel to tray (or close active sticker) |
 
 ---
 
@@ -103,12 +99,12 @@ ClipboardX uses a **14-crate three-tier isolated architecture** with a strict DA
 | `cbx-platform` | Pure-safe unified platform facade conditionally linking only the active OS crate (`PlatformBundle`, pre-paste target & SecureInput verification, autofill, and dynamic `QuirkEngine`) |
 | `cbx-storage` | Decoupled SQLite `history.db` + LZ77/lossless-WebP CAS `.blob` store, mandatory passphrase-encrypted `vault.db`, policy-driven `OsSecretStore`, and streaming Ditto migration |
 | `cbx-ocr` | Pure-safe asynchronous OCR dispatcher (WinRT / macOS Vision + Ed25519/SHA-256 verified isolated child-process plugin pool) |
-| `cbx-updater` | Cross-platform self-updater: Ed25519 manifest verification, bounded streaming SHA-256 download, SemVer 2.0 ordering, and atomic swap/rollback (`renamex_np` on macOS) |
+| `cbx-updater` | Release signing tooling used by the build workflow to generate signed manifests |
 | `cbx-sync` | On-demand zero-resident-port LAN QR instant drop and client-side `Argon2id + XChaCha20-Poly1305` E2EE WebDAV incremental `sync_oplog` synchronization |
 | `cbx-engine` | SoA `HotIndex`, 5-dimensional hybrid search (FTS5, Pinyin, fuzzy, regex, tags), word splitter, `.cbx` archives, unwind parser bulkhead, and single-writer `CoreEngineActor` |
 | `cbx-shell-fsm` | Pure functional window-shell state machine, focus arbitration, hover-triangle geometry, and sequential paste queue (zero UI dependency) |
 | `cbx-ui-primitives` | Lean `gpui-kit` visual primitives, cached tonal palettes, local SVG icons, spring motion tokens, and proportional `UiScale` |
-| `cbx-app` | GPUI desktop host (`clipboardx` binary, zero `rusqlite`, zero `target_os`) assembling resident panel, dock capsule, dual-pane batch manager, stickers, color loupe, vault, and settings |
+| `cbx-app` | GPUI desktop host (`clipboardx` binary, zero `rusqlite`, zero `target_os`) assembling resident panel, dual-pane batch manager, stickers, and settings |
 
 ---
 
@@ -117,6 +113,9 @@ ClipboardX uses a **14-crate three-tier isolated architecture** with a strict DA
 ```bash
 # Run the desktop application
 cargo run -p cbx-app
+
+# Build the release binary from source
+cargo build --release -p cbx-app --bin clipboardx
 
 # Run all workspace checks, linter, and tests
 cargo check --workspace --all-targets

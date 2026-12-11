@@ -12,7 +12,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cbx_model::{
-    BlindDragMoveDecision, BlindDragOrigin, HoverPopupPlacement, LayoutSpec, WindowPopupPosition,
+    AppConfig, BlindDragMoveDecision, BlindDragOrigin, HoverPopupPlacement, LayoutSpec, ScreenRect,
+    WindowPopupPosition,
 };
 use cbx_shell_fsm::{
     DOCK_MARGIN_LOGICAL, LogicalRect, ResolvedPopupPlacement, TargetMonitorInput,
@@ -34,7 +35,6 @@ use crate::platform_bridge::{
     PlatformBundle, global_platform_bundle, hover_popup_shadow_margin, static_capabilities,
     window_shadow_margin,
 };
-use crate::shell::capsule::CAPSULE_IDLE_WIDTH;
 use crate::shell::focus_controller::capture_caret_context;
 use crate::shell::layout_transition::{AtomicDrawerExpandTarget, FluidDrawerSpec, ShellMorphAnim};
 use crate::shell::{ActivePage, AppWorkspaceView, PendingStageTransition, ShellController};
@@ -85,37 +85,64 @@ pub(super) fn compute_initial_popup_window_bounds(
     }))
 }
 
-/// Resolves target-monitor-first physical placement across heterogeneous mixed-DPI monitors for
-/// every main-panel invocation path (cold open, hidden resident reuse, and cross-monitor capsule summon).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "popup placement unifies OS display queries, popup mode, persisted origin, desired logical dimensions, cursor override, and toolkit fallback metrics"
-)]
+/// Pointer and caret captured before the window changes focus or begins opening.
+#[derive(Clone, Copy)]
+pub(super) struct PanelPopupAnchor {
+    pub(super) mode: WindowPopupPosition,
+    cursor_pos: Option<(i32, i32)>,
+    caret_rect: Option<ScreenRect>,
+    caret_work_area: Option<ScreenRect>,
+}
+
+impl PanelPopupAnchor {
+    pub(super) fn capture(
+        platform: &PlatformBundle,
+        configured_mode: WindowPopupPosition,
+        cursor_override: Option<(i32, i32)>,
+    ) -> Self {
+        let requested_mode = if cursor_override.is_some() {
+            WindowPopupPosition::FollowCursor
+        } else {
+            configured_mode
+        };
+        let (caret_rect, caret_work_area) = capture_caret_context(platform, requested_mode);
+        let mode = if requested_mode == WindowPopupPosition::FollowCaret && caret_rect.is_none() {
+            WindowPopupPosition::FollowCursor
+        } else {
+            requested_mode
+        };
+        Self {
+            mode,
+            cursor_pos: cursor_override.or_else(|| platform.display.cursor_screen_pos()),
+            caret_rect,
+            caret_work_area,
+        }
+    }
+}
+
+/// Targets the invocation monitor before converting the panel size to physical pixels.
 pub(super) fn resolve_panel_placement_with_platform(
     platform: &PlatformBundle,
-    mode: WindowPopupPosition,
+    anchor: PanelPopupAnchor,
     remembered_origin: Option<(i32, i32)>,
     desired_logical_w: f32,
     desired_logical_h: f32,
-    cursor_override: Option<(i32, i32)>,
     fallback_scale: f32,
     primary_logical_size: Option<(f32, f32)>,
 ) -> ResolvedPopupPlacement {
-    let cursor_pos = cursor_override.or_else(|| platform.display.cursor_screen_pos());
-    let cursor_work = cursor_pos
+    let cursor_work = anchor
+        .cursor_pos
         .and_then(|(cx_p, cy_p)| platform.display.monitor_work_area_at(cx_p, cy_p))
         .or_else(|| platform.display.cursor_monitor_work_area());
     let fallback_work = platform.display.main_window_monitor_work_area();
     let all_monitors = platform.display.all_monitor_work_areas();
-    let (caret_rect, caret_work) = capture_caret_context(platform, mode);
-
     resolve_popup_physical_placement(
         TargetMonitorInput {
-            mode,
-            cursor_pos,
+            mode: anchor.mode,
+            cursor_pos: anchor.cursor_pos,
             cursor_work_area: cursor_work,
-            caret_rect,
-            caret_work_area: caret_work,
+            caret_rect: anchor.caret_rect,
+            caret_work_area: anchor.caret_work_area,
             remembered_origin,
             fallback_work_area: fallback_work,
             all_work_areas: &all_monitors,
@@ -237,11 +264,8 @@ pub(super) enum MainWindowShowAction {
 
 /// Resolves the [`MainWindowShowAction`] for summoning the floating history panel in
 /// [`cbx_shell_fsm::PanelFocusMode::PassiveOverlay`].
-pub(super) fn passive_panel_show_action(
-    keep_topmost: bool,
-    from_hover: bool,
-) -> MainWindowShowAction {
-    if from_hover || static_capabilities().supports_passive_overlay_key_hook() {
+pub(super) fn passive_panel_show_action(keep_topmost: bool) -> MainWindowShowAction {
+    if static_capabilities().supports_passive_overlay_key_hook() {
         MainWindowShowAction::ShowNoActivate { keep_topmost: true }
     } else {
         MainWindowShowAction::ShowPassiveKey { keep_topmost }
@@ -263,9 +287,10 @@ pub(super) fn schedule_main_window_placement(
         }
         let platform = global_platform_bundle();
         if let Some(spec) = placement {
-            platform
-                .window_frame
-                .set_main_window_min_visual_size(CAPSULE_IDLE_WIDTH, CAPSULE_IDLE_WIDTH);
+            platform.window_frame.set_main_window_min_visual_size(
+                AppConfig::SLIM_WIDTH_MIN,
+                AppConfig::WINDOW_HEIGHT_MIN,
+            );
             if let Some((target_scale, visual_radius)) = spec.shadow_scale_and_radius {
                 sync_native_shadow_region_scaled(target_scale, visual_radius);
             }
@@ -513,7 +538,7 @@ pub(super) async fn place_panel_and_wait(
 ) -> bool {
     platform
         .window_frame
-        .set_main_window_min_visual_size(CAPSULE_IDLE_WIDTH, CAPSULE_IDLE_WIDTH);
+        .set_main_window_min_visual_size(AppConfig::SLIM_WIDTH_MIN, AppConfig::WINDOW_HEIGHT_MIN);
     sync_native_shadow_region_scaled(spec.scale, LayoutSpec::WINDOW_RADIUS);
     let placed = if let Some((tx, ty)) = spec.exact_origin {
         platform.window_frame.apply_main_window_visual_bounds(
@@ -694,9 +719,10 @@ impl AppWorkspaceView {
             if !still_valid {
                 return;
             }
-            platform
-                .window_frame
-                .set_main_window_min_visual_size(CAPSULE_IDLE_WIDTH, CAPSULE_IDLE_WIDTH);
+            platform.window_frame.set_main_window_min_visual_size(
+                AppConfig::SLIM_WIDTH_MIN,
+                AppConfig::WINDOW_HEIGHT_MIN,
+            );
             sync_native_shadow_region_scaled(scale, LayoutSpec::WINDOW_RADIUS);
             let settled = platform.window_frame.resize_main_window_clamped(
                 phys_w,
@@ -928,10 +954,6 @@ impl BlindDragTracker {
         }
     }
 
-    pub(super) fn move_gen(&self) -> &Rc<Cell<u64>> {
-        &self.move_gen
-    }
-
     pub(super) fn on_mouse_down(&mut self, position: Point<Pixels>, scale_factor: f32) {
         let platform = global_platform_bundle();
         arm_shell_blind_drag(BlindDragOrigin {
@@ -1097,15 +1119,14 @@ mod tests {
     }
 
     #[test]
-    fn stage_min_visual_size_locks_slim_and_dual_while_freeing_capsule_morphs() {
-        use cbx_model::AppConfig;
+    fn stage_min_visual_size_locks_slim_and_dual_while_allowing_drawer_morphs() {
         assert_eq!(
             AppWorkspaceView::stage_min_visual_size(true, true),
-            (CAPSULE_IDLE_WIDTH, CAPSULE_IDLE_WIDTH)
+            (AppConfig::SLIM_WIDTH_MIN, AppConfig::WINDOW_HEIGHT_MIN)
         );
         assert_eq!(
             AppWorkspaceView::stage_min_visual_size(true, false),
-            (CAPSULE_IDLE_WIDTH, CAPSULE_IDLE_WIDTH)
+            (AppConfig::SLIM_WIDTH_MIN, AppConfig::WINDOW_HEIGHT_MIN)
         );
         assert_eq!(
             AppWorkspaceView::stage_min_visual_size(false, false),

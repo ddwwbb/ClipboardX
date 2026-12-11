@@ -16,28 +16,44 @@ use crate::pinyin_index::build_pinyin_index;
 /// passphrase lifecycle, and pinyin-indexed credential search.
 #[derive(Clone)]
 pub struct VaultService {
-    store: VaultStore,
+    store: Option<VaultStore>,
     secret_store: Arc<dyn SecretStore>,
 }
 
 impl VaultService {
     pub fn new(store: VaultStore, secret_store: Arc<dyn SecretStore>) -> Self {
         Self {
-            store,
+            store: Some(store),
             secret_store,
         }
     }
 
+    /// Starts the clipboard engine without opening or exposing a legacy on-disk vault.
+    pub fn without_store(secret_store: Arc<dyn SecretStore>) -> Self {
+        Self {
+            store: None,
+            secret_store,
+        }
+    }
+
+    fn store(&self) -> Result<&VaultStore, StorageError> {
+        self.store.as_ref().ok_or(StorageError::VaultLocked)
+    }
+
     pub fn exists(&self) -> bool {
-        self.store.exists()
+        self.store.as_ref().is_some_and(VaultStore::exists)
     }
 
     pub fn has_passphrase_envelope(&self) -> bool {
-        self.store.has_passphrase_envelope()
+        self.store
+            .as_ref()
+            .is_some_and(VaultStore::has_passphrase_envelope)
     }
 
     pub fn is_unlocked(&self, policy: VaultUnlockPolicy, timeout_minutes: u32) -> bool {
-        self.store.is_unlocked(policy, timeout_minutes)
+        self.store
+            .as_ref()
+            .is_some_and(|store| store.is_unlocked(policy, timeout_minutes))
     }
 
     pub fn remaining_unlock_seconds(
@@ -45,19 +61,27 @@ impl VaultService {
         policy: VaultUnlockPolicy,
         timeout_minutes: u32,
     ) -> Option<u64> {
-        self.store.remaining_unlock_seconds(policy, timeout_minutes)
+        self.store
+            .as_ref()?
+            .remaining_unlock_seconds(policy, timeout_minutes)
     }
 
     pub fn lock(&self) {
-        self.store.lock();
+        if let Some(store) = &self.store {
+            store.lock();
+        }
     }
 
     pub fn shrink_memory(&self) {
-        self.store.shrink_memory();
+        if let Some(store) = &self.store {
+            store.shrink_memory();
+        }
     }
 
     pub fn checkpoint_wal_passive(&self) {
-        self.store.checkpoint_wal_passive();
+        if let Some(store) = &self.store {
+            store.checkpoint_wal_passive();
+        }
     }
 
     /// Attempts silent unlock of an already-initialized vault when policy is `TrustedDeviceNoPrompt`.
@@ -66,7 +90,10 @@ impl VaultService {
         if policy != VaultUnlockPolicy::TrustedDeviceNoPrompt {
             return Ok(false);
         }
-        match self.store.unlock_trusted(&*self.secret_store) {
+        let Some(store) = &self.store else {
+            return Ok(false);
+        };
+        match store.unlock_trusted(&*self.secret_store) {
             Ok(()) => Ok(true),
             Err(StorageError::VaultLocked) => Ok(false),
             Err(err) => Err(err.into()),
@@ -80,8 +107,8 @@ impl VaultService {
         passphrase: &[u8],
         cache_trusted: bool,
     ) -> Result<(), ClipboardXError> {
-        if self.store.exists() && !self.store.has_passphrase_envelope() {
-            self.store.attach_passphrase_via_trusted(
+        if self.store()?.exists() && !self.store()?.has_passphrase_envelope() {
+            self.store()?.attach_passphrase_via_trusted(
                 passphrase,
                 &*self.secret_store,
                 cache_trusted,
@@ -89,13 +116,13 @@ impl VaultService {
             return Ok(());
         }
         let store_opt = cache_trusted.then_some(&*self.secret_store);
-        self.store.init_with_passphrase(passphrase, store_opt)?;
+        self.store()?.init_with_passphrase(passphrase, store_opt)?;
         Ok(())
     }
 
     /// Resets an unrecoverable or key-mismatched vault database and envelope so it can be recreated.
     pub fn reset_vault(&self) -> Result<(), ClipboardXError> {
-        self.store.reset_vault(&*self.secret_store)?;
+        self.store()?.reset_vault(&*self.secret_store)?;
         Ok(())
     }
 
@@ -105,32 +132,33 @@ impl VaultService {
         passphrase: &[u8],
         cache_trusted: bool,
     ) -> Result<(), ClipboardXError> {
-        self.store.unlock_with_passphrase(passphrase)?;
+        self.store()?.unlock_with_passphrase(passphrase)?;
         if cache_trusted {
-            self.store.enable_trusted_cache(&*self.secret_store)?;
+            self.store()?.enable_trusted_cache(&*self.secret_store)?;
         }
         Ok(())
     }
 
     /// Enables trusted passwordless unlock for an already unlocked vault session.
     pub fn enable_trusted_while_unlocked(&self) -> Result<(), ClipboardXError> {
-        self.store.enable_trusted_cache(&*self.secret_store)?;
+        self.store()?.enable_trusted_cache(&*self.secret_store)?;
         Ok(())
     }
 
     /// Clears trusted DEK from the OS keyring when switching back to passphrase prompt policies.
     pub fn clear_trusted_cache(&self) -> Result<(), ClipboardXError> {
+        self.store()?;
         self.secret_store.clear_vault_trusted_dek()?;
         Ok(())
     }
 
     pub fn change_passphrase(&self, current: &[u8], next: &[u8]) -> Result<(), ClipboardXError> {
-        self.store.change_passphrase(current, next)?;
+        self.store()?.change_passphrase(current, next)?;
         Ok(())
     }
 
     pub fn attach_passphrase_while_unlocked(&self, next: &[u8]) -> Result<(), ClipboardXError> {
-        self.store.attach_passphrase_while_unlocked(next)?;
+        self.store()?.attach_passphrase_while_unlocked(next)?;
         Ok(())
     }
 
@@ -142,7 +170,9 @@ impl VaultService {
         policy: VaultUnlockPolicy,
         timeout_minutes: u32,
     ) -> Result<Vec<VaultRowMeta>, ClipboardXError> {
-        Ok(self.store.list_row_metas(query, policy, timeout_minutes)?)
+        Ok(self
+            .store()?
+            .list_row_metas(query, policy, timeout_minutes)?)
     }
 
     /// Fetches a single decrypted credential detail with zeroizing drop protection on demand,
@@ -153,7 +183,9 @@ impl VaultService {
         policy: VaultUnlockPolicy,
         timeout_minutes: u32,
     ) -> Result<VaultSecretDetail, ClipboardXError> {
-        Ok(self.store.get_secret_detail(id, policy, timeout_minutes)?)
+        Ok(self
+            .store()?
+            .get_secret_detail(id, policy, timeout_minutes)?)
     }
 
     pub fn list_entries(
@@ -161,15 +193,15 @@ impl VaultService {
         query: &str,
         limit: usize,
     ) -> Result<Vec<VaultEntry>, ClipboardXError> {
-        Ok(self.store.list_entries(query, limit)?)
+        Ok(self.store()?.list_entries(query, limit)?)
     }
 
     pub fn export_all_entries(&self) -> Result<Vec<VaultEntry>, ClipboardXError> {
-        Ok(self.store.export_all_entries()?)
+        Ok(self.store()?.export_all_entries()?)
     }
 
     pub fn get_entry(&self, id: VaultEntryId) -> Result<VaultEntry, ClipboardXError> {
-        Ok(self.store.get_entry(id)?)
+        Ok(self.store()?.get_entry(id)?)
     }
 
     pub fn create_entry(&self, draft: &VaultEntryDraft) -> Result<VaultEntryId, ClipboardXError> {
@@ -177,7 +209,7 @@ impl VaultService {
             "{} {} {}",
             draft.title, draft.login_url, draft.note
         ));
-        Ok(self.store.create_entry(draft, &pinyin_idx, now_ms())?)
+        Ok(self.store()?.create_entry(draft, &pinyin_idx, now_ms())?)
     }
 
     pub fn update_entry(
@@ -189,15 +221,17 @@ impl VaultService {
             "{} {} {}",
             draft.title, draft.login_url, draft.note
         ));
-        Ok(self.store.update_entry(id, draft, &pinyin_idx, now_ms())?)
+        Ok(self
+            .store()?
+            .update_entry(id, draft, &pinyin_idx, now_ms())?)
     }
 
     pub fn toggle_auto_submit(&self, id: VaultEntryId) -> Result<bool, ClipboardXError> {
-        Ok(self.store.toggle_auto_submit(id, now_ms())?)
+        Ok(self.store()?.toggle_auto_submit(id, now_ms())?)
     }
 
     pub fn delete_entry(&self, id: VaultEntryId) -> Result<(), ClipboardXError> {
-        Ok(self.store.delete_entry(id)?)
+        Ok(self.store()?.delete_entry(id)?)
     }
 }
 

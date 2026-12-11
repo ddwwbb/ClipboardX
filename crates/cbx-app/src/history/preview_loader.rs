@@ -1,4 +1,4 @@
-//! Snapshot list synchronization, vault category filtering, thumbnail warming,
+//! Snapshot list synchronization, thumbnail warming,
 //! two-tier standby cache reclamation, hover-preview resolution, active entry loading,
 //! and transient feedback for [`HistoryPanel`].
 
@@ -6,15 +6,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cbx_engine::{ViewFilterState, parse_data_image_uri, parse_query};
-use cbx_model::{ClipItemId, ClipKind, FilterTab, SmartSubtype, VaultFilterTab, VaultRowMeta};
+use cbx_engine::{ViewFilterState, parse_data_image_uri};
+use cbx_model::{ClipItemId, ClipKind, FilterTab, SmartSubtype};
 use cbx_ui_primitives::sync_readonly_textarea;
 use gpui_kit::{Context, Image, ImageFormat, Window, px};
 
 use crate::history::preview::{PreparedPreview, decode_base64_bytes};
 use crate::history::undo::UNDO_TTL;
 use crate::image_registry::{MAX_FULL_IMAGE_BYTES, estimate_image_memory_bytes, png_dimensions};
-use crate::platform_bridge::supports_trusted_vault_keyring;
 
 use super::{
     HistoryPanel, HoverPreviewContent, HoverPreviewRequest, HoverPreviewTarget,
@@ -96,94 +95,6 @@ fn preview_summary_matches(
         && current.ocr_text == next.ocr_text
         && current.derived_text == next.derived_text
         && current.tags == next.tags
-}
-
-fn vault_row_matches_tokens(row: &VaultRowMeta, tokens: &[String]) -> bool {
-    if tokens.is_empty() {
-        return true;
-    }
-    let title = row.title.to_lowercase();
-    let user = row.username.to_lowercase();
-    let url = row.login_url.to_lowercase();
-    let note = row.note.to_lowercase();
-    let py = row.pinyin_index.to_lowercase();
-    tokens.iter().all(|tok| {
-        title.contains(tok)
-            || user.contains(tok)
-            || url.contains(tok)
-            || note.contains(tok)
-            || py.contains(tok)
-    })
-}
-
-/// Filters password-free [`VaultRowMeta`] entries inside the `Accounts` tab by category tab
-/// (`All / Common / Work / Server`) and optional search query tokens.
-pub(crate) fn filter_vault_rows_for_accounts_tab(
-    vault_rows: &[VaultRowMeta],
-    category_tab: VaultFilterTab,
-    raw_query: &str,
-    limit: usize,
-) -> Vec<VaultRowMeta> {
-    if limit == 0 || vault_rows.is_empty() {
-        return Vec::new();
-    }
-    let trimmed = raw_query.trim();
-    let tokens: Vec<String> = if trimmed.is_empty() {
-        Vec::new()
-    } else {
-        let parsed = parse_query(trimmed);
-        let src = if parsed.type_filter == Some(FilterTab::Accounts) {
-            parsed.free_text.trim()
-        } else {
-            trimmed
-        };
-        src.split_whitespace().map(str::to_lowercase).collect()
-    };
-
-    vault_rows
-        .iter()
-        .filter(|row| category_tab.matches(row.category) && vault_row_matches_tokens(row, &tokens))
-        .take(limit)
-        .cloned()
-        .collect()
-}
-
-/// Filters password-free [`VaultRowMeta`] entries against the `All`-tab search query
-/// (case-insensitive across `title`, `username`, `login_url`, `note`, and `pinyin_index`),
-/// returning up to `limit` hits.
-pub(crate) fn filter_vault_rows_for_all_tab(
-    vault_rows: &[VaultRowMeta],
-    raw_query: &str,
-    limit: usize,
-) -> Vec<VaultRowMeta> {
-    let trimmed = raw_query.trim();
-    if trimmed.is_empty() || limit == 0 || vault_rows.is_empty() {
-        return Vec::new();
-    }
-    let parsed = parse_query(trimmed);
-    if let Some(tf) = parsed.type_filter
-        && tf != FilterTab::Accounts
-    {
-        return Vec::new();
-    }
-    let needle_src = if parsed.type_filter == Some(FilterTab::Accounts) {
-        parsed.free_text.trim()
-    } else {
-        trimmed
-    };
-    if needle_src.is_empty() {
-        return vault_rows.iter().take(limit).cloned().collect();
-    }
-    let tokens: Vec<String> = needle_src
-        .split_whitespace()
-        .map(str::to_lowercase)
-        .collect();
-    vault_rows
-        .iter()
-        .filter(|row| vault_row_matches_tokens(row, &tokens))
-        .take(limit)
-        .cloned()
-        .collect()
 }
 
 pub(crate) fn load_data_uri_image(raw: &str) -> Option<Arc<Image>> {
@@ -277,10 +188,7 @@ impl HistoryPanel {
         } else {
             self.active_index
                 .and_then(|idx| self.rows.get(idx))
-                .and_then(|row| match row {
-                    RowEntry::Clip(summary) => Some(summary.id),
-                    RowEntry::Vault(_) => None,
-                })
+                .map(|RowEntry::Clip(summary)| summary.id)
         };
         let cfg = self.runtime.snapshot_config();
         let tab = self.active_tab;
@@ -288,14 +196,6 @@ impl HistoryPanel {
         let group = self.active_group;
 
         self.pointer_hovered_index = None;
-
-        let pre_snap = self.runtime.render_snapshot();
-        if tab == FilterTab::Accounts
-            && supports_trusted_vault_keyring()
-            && !pre_snap.vault_unlocked
-        {
-            let _ = self.runtime.engine.try_unlock_vault_trusted();
-        }
 
         let snapshot = self
             .runtime
@@ -313,46 +213,17 @@ impl HistoryPanel {
             Arc::new(cbx_engine::RenderSnapshot::empty())
         });
         self.groups = snap.groups.to_vec();
-        let vault_unlocked = snap.vault_unlocked;
-        self.vault_initialized = snap.vault_exists;
-        self.vault_has_passphrase = snap.vault_has_passphrase;
-        if !vault_unlocked {
-            self.revealed_vault_secret = None;
-            self.vault_ui.reveal_password = false;
-        }
-
-        let mut combined = Vec::new();
-        if tab == FilterTab::Accounts {
-            if vault_unlocked {
-                let filtered = filter_vault_rows_for_accounts_tab(
-                    &snap.vault_rows,
-                    self.vault_ui.active_category_tab,
-                    &query,
-                    200,
-                );
-                self.total_count = filtered.len() as u64;
-                for entry in filtered {
-                    combined.push(RowEntry::Vault(entry));
-                }
-            } else {
-                self.total_count = 0;
-            }
-        } else {
-            if tab == FilterTab::All && vault_unlocked && !query.trim().is_empty() {
-                for entry in filter_vault_rows_for_all_tab(&snap.vault_rows, &query, 5) {
-                    combined.push(RowEntry::Vault(entry));
-                }
-            }
-            combined.extend((0..snap.clips.len()).map(|index| {
-                RowEntry::Clip(SharedClipRow {
-                    rows: Arc::clone(&snap.clips),
-                    index,
+        self.total_count = snap.total_clip_count;
+        self.rows = Rc::from(
+            (0..snap.clips.len())
+                .map(|index| {
+                    RowEntry::Clip(SharedClipRow {
+                        rows: Arc::clone(&snap.clips),
+                        index,
+                    })
                 })
-            }));
-            self.total_count = snap.total_clip_count;
-        }
-
-        self.rows = Rc::from(combined);
+                .collect::<Vec<_>>(),
+        );
         self.multi_selection.retain_in_rows(&self.rows);
         let row_stride = self.current_list_row_stride(&cfg);
         self.list_state
@@ -373,9 +244,6 @@ impl HistoryPanel {
             self.context_menu = None;
             self.selected_item = None;
             self.prepared_preview = None;
-            self.selected_vault = None;
-            self.revealed_vault_secret = None;
-            self.vault_ui.reveal_password = false;
             self.preview_image_request = None;
             if let Some((_, image)) = self.cached_image.take() {
                 self.runtime.queue_preview_image_release(image);
@@ -399,8 +267,7 @@ impl HistoryPanel {
     }
 
     pub(super) fn maybe_load_more(&mut self, cx: &mut Context<'_, Self>) -> bool {
-        if self.active_tab != FilterTab::Accounts
-            && self.rows.len() >= self.fetch_limit
+        if self.rows.len() >= self.fetch_limit
             && (self.rows.len() as u64) < self.total_count
             && self.fetch_limit < MAX_FETCH_LIMIT
         {
@@ -413,25 +280,17 @@ impl HistoryPanel {
     }
 
     pub(super) fn switch_filter_tab(&mut self, tab: FilterTab, cx: &mut Context<'_, Self>) {
-        if self.active_tab == tab {
+        if self.active_tab == tab || !FilterTab::ALL_FULL.contains(&tab) {
             return;
         }
         self.active_tab = tab;
         self.retarget_tab_spring(tab);
         self.fetch_limit = INITIAL_FETCH_LIMIT;
-        self.vault_ui.editor_open = false;
-        self.vault_ui.reveal_password = false;
-        self.vault_ui.confirm_delete_id = None;
-        self.revealed_vault_secret = None;
         self.alias_editing_id = None;
         self.group_editing_id = None;
         self.confirm_clear_open = false;
         self.scoped_clear_ids = None;
         self.batch_group_modal_open = false;
-        if tab == FilterTab::Accounts {
-            self.batch_manage_mode = false;
-        }
-        self.color_picker = None;
         let _ = self.stop_lan_drop_server();
         self.context_menu = None;
         self.active_index = None;
@@ -461,15 +320,13 @@ impl HistoryPanel {
     }
 
     /// Releases the currently displayed full-resolution preview image handle, clears multi-selection,
-    /// and zeroizes any revealed vault password when hiding the panel or collapsing to the mini-capsule.
+    /// when hiding the panel or collapsing to the mini-capsule.
     pub fn release_full_preview_image(&mut self) -> Option<Arc<Image>> {
         let _ = self.stop_lan_drop_server();
         self.batch_manage_mode = false;
         self.batch_group_modal_open = false;
         self.scoped_clear_ids = None;
         self.multi_selection.clear();
-        self.revealed_vault_secret = None;
-        self.vault_ui.reveal_password = false;
         self.preview_image_request = None;
         self.cached_image.take().map(|(_, img)| img)
     }
@@ -487,12 +344,8 @@ impl HistoryPanel {
         self.preview_image_request = None;
         self.prepared_preview = None;
         self.selected_item = None;
-        self.selected_vault = None;
-        self.revealed_vault_secret = None;
-        self.vault_ui.reveal_password = false;
         self.row_icon_drag = None;
         self.revealed_sensitive_id = None;
-        self.color_picker = None;
         let _ = self.stop_lan_drop_server();
         self.batch_manage_mode = false;
         self.batch_group_modal_open = false;
@@ -552,7 +405,6 @@ impl HistoryPanel {
     ) -> Option<HoverPreviewRequest> {
         let target = match self.rows.get(ix)? {
             RowEntry::Clip(summary) => HoverPreviewTarget::Clip(summary.id),
-            RowEntry::Vault(entry) => HoverPreviewTarget::Vault(entry.id),
         };
         Some(HoverPreviewRequest {
             row_index: ix,
@@ -563,7 +415,7 @@ impl HistoryPanel {
     }
 
     /// Resolves full preview data for the external slim-mode hover popup, reusing `item_cache`
-    /// and warmed GPU thumbnail handles while keeping vault rows strictly password-free.
+    /// and warmed GPU thumbnail handles .
     pub fn resolve_hover_preview_content(
         &mut self,
         target: HoverPreviewTarget,
@@ -608,12 +460,6 @@ impl HistoryPanel {
                     image_orig_dims,
                 })
             }
-            HoverPreviewTarget::Vault(vid) => self.rows.iter().find_map(|r| match r {
-                RowEntry::Vault(entry) if entry.id == vid => {
-                    Some(HoverPreviewContent::Vault(Rc::new(entry.clone())))
-                }
-                _ => None,
-            }),
         }
     }
 
@@ -703,10 +549,6 @@ impl HistoryPanel {
             .and_then(|idx| self.rows.get(idx));
         match target {
             Some(RowEntry::Clip(summary)) => {
-                self.selected_vault = None;
-                self.revealed_vault_secret = None;
-                self.vault_ui.reveal_password = false;
-                self.vault_ui.confirm_delete_id = None;
                 let id = summary.id;
                 let switching_clip =
                     self.selected_item.as_ref().map(|it| it.summary.id) != Some(id);
@@ -771,31 +613,9 @@ impl HistoryPanel {
                     }
                 }
             }
-            Some(RowEntry::Vault(entry)) => {
-                self.selected_item = None;
-                self.prepared_preview = None;
-                self.preview_image_request = None;
-                if let Some((_, image)) = self.cached_image.take() {
-                    self.runtime.queue_preview_image_release(image);
-                }
-                self.image_actual_size = false;
-                self.image_zoom_factor = 1.0;
-                self.image_pan = (0.0, 0.0);
-                self.image_pan_drag = None;
-                if self.selected_vault.as_ref().map(|e| e.id) != Some(entry.id) {
-                    self.revealed_vault_secret = None;
-                    self.vault_ui.reveal_password = false;
-                    self.vault_ui.confirm_delete_id = None;
-                }
-                self.selected_vault = Some(entry.clone());
-            }
             None => {
                 self.selected_item = None;
                 self.prepared_preview = None;
-                self.selected_vault = None;
-                self.revealed_vault_secret = None;
-                self.vault_ui.reveal_password = false;
-                self.vault_ui.confirm_delete_id = None;
                 self.preview_image_request = None;
                 if let Some((_, image)) = self.cached_image.take() {
                     self.runtime.queue_preview_image_release(image);
@@ -814,16 +634,12 @@ impl HistoryPanel {
             return;
         }
         let clamped = index.min(self.rows.len() - 1);
-        if self.active_index != Some(clamped)
-            || (self.selected_item.is_none() && self.selected_vault.is_none())
-        {
+        if self.active_index != Some(clamped) || self.selected_item.is_none() {
             self.active_index = Some(clamped);
             self.alias_editing_id = None;
             self.context_menu = None;
             self.list_state.scroll_to_reveal_item(clamped);
             if self.is_slim {
-                self.revealed_vault_secret = None;
-                self.vault_ui.reveal_password = false;
                 let req = self.hover_preview_request_for_index(clamped, true);
                 (self.on_request)(PanelRequest::HoverPreview(req));
                 self.sync_lan_drop_shared_clip();
@@ -877,7 +693,7 @@ impl HistoryPanel {
 
 #[cfg(test)]
 mod tests {
-    use cbx_model::{ClipRowMeta, VaultCategory, VaultEntryId};
+    use cbx_model::ClipRowMeta;
 
     use super::*;
 
@@ -934,48 +750,5 @@ mod tests {
             Some(2)
         );
         assert_eq!(resolve_anchored_active_index(&[], Some(0), None), None);
-    }
-
-    #[test]
-    fn filter_vault_rows_matches_categories_and_search_tokens() {
-        let rows: Vec<VaultRowMeta> = (1..=8)
-            .map(|i| VaultRowMeta {
-                id: VaultEntryId(i),
-                title: format!("GitHub Org {i}"),
-                username: format!("dev{i}@example.com"),
-                login_url: "https://github.com/login".to_owned(),
-                category: if i % 2 == 0 {
-                    VaultCategory::Work
-                } else {
-                    VaultCategory::Server
-                },
-                has_totp: i == 1,
-                note: "production token".to_owned(),
-                auto_submit: false,
-                pinyin_index: "github".to_owned(),
-                updated_at_ms: i * 100,
-            })
-            .collect();
-        assert_eq!(
-            filter_vault_rows_for_all_tab(&rows, "GITHUB prod", 5).len(),
-            5
-        );
-        assert_eq!(
-            filter_vault_rows_for_all_tab(&rows, "dev3@EXAMPLE", 5).len(),
-            1
-        );
-        assert!(filter_vault_rows_for_all_tab(&rows, "type:code github", 5).is_empty());
-        assert_eq!(
-            filter_vault_rows_for_all_tab(&rows, "type:accounts dev4", 5).len(),
-            1
-        );
-        assert_eq!(
-            filter_vault_rows_for_accounts_tab(&rows, VaultFilterTab::Work, "", 200).len(),
-            4
-        );
-        assert_eq!(
-            filter_vault_rows_for_accounts_tab(&rows, VaultFilterTab::Server, "dev1", 200).len(),
-            1
-        );
     }
 }

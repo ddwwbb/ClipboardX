@@ -6,13 +6,13 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use cbx_engine::{CoreEngineActor, ImagePasteStaging};
+use cbx_engine::ImagePasteStaging;
 use cbx_model::{
     AppConfig, AppPasteFormatMode, ClipItemId, ClipboardPayload, ClipboardWriteBatch,
     ClipboardXError, ForegroundWindowToken, PasteActionMode, PlatformCapabilities, PlatformError,
-    SoundCue, VaultEntryId,
+    SoundCue,
 };
-use cbx_platform::{AutofillAction, PlatformBundle};
+use cbx_platform::PlatformBundle;
 
 use super::config_persister::{push_toast_to_slot, toast_message_for_platform_error};
 use super::{AppRuntime, PendingToastSlot, UiEvent, UiWakeupSlot};
@@ -71,22 +71,10 @@ pub(crate) const fn classify_auto_paste_dispatch(
 }
 
 /// On-demand single-queue serial worker executing OS focus verification, synthetic paste
-/// chords, and vault autofill sequences strictly one after another in FIFO order.
+/// and chords strictly one after another in FIFO order.
 #[derive(Clone, Default)]
 pub(crate) struct PasteExecutor {
     tx: Arc<Mutex<Option<Sender<BoxedPasteTask>>>>,
-}
-
-pub(super) struct VaultAutofillRequest {
-    pub(super) engine: CoreEngineActor,
-    pub(super) platform: Arc<PlatformBundle>,
-    pub(super) id: VaultEntryId,
-    pub(super) token: Option<ForegroundWindowToken>,
-    pub(super) action: AutofillAction,
-    pub(super) restore: bool,
-    pub(super) toast_slot: PendingToastSlot,
-    pub(super) ui_tx: Sender<UiEvent>,
-    pub(super) ui_wakeup: UiWakeupSlot,
 }
 
 impl PasteExecutor {
@@ -164,41 +152,6 @@ impl PasteExecutor {
                 let msg = toast_message_for_platform_error(&err)
                     .unwrap_or_else(|| crate::t!("footer.manual_paste").into_owned());
                 push_toast_to_slot(&toast_slot, &ui_tx, &ui_wakeup, msg);
-            }
-        });
-    }
-
-    /// Enqueues an on-demand zeroizing vault credential lookup and autofill sequence on the same
-    /// serial queue so autofill keystrokes never overlap with pending auto-paste jobs.
-    pub(super) fn enqueue_vault_autofill(&self, req: VaultAutofillRequest) {
-        let VaultAutofillRequest {
-            engine,
-            platform,
-            id,
-            token,
-            action,
-            restore,
-            toast_slot,
-            ui_tx,
-            ui_wakeup,
-        } = req;
-        self.enqueue(move || {
-            let secret = match engine.load_vault_secret(id) {
-                Ok(secret) => secret,
-                Err(err) => {
-                    tracing::warn!(error = %err, "vault secret on-demand lookup failed");
-                    let _ = ui_tx.send(UiEvent::HistoryUpdated);
-                    super::trigger_ui_wakeup(&ui_wakeup);
-                    return;
-                }
-            };
-            if let Err(err) = platform.autofill_secret(token, &secret, action, restore) {
-                tracing::warn!(error = %err, "vault autofill failed");
-                if let ClipboardXError::Platform(ref perr) = err
-                    && let Some(msg) = toast_message_for_platform_error(perr)
-                {
-                    push_toast_to_slot(&toast_slot, &ui_tx, &ui_wakeup, msg);
-                }
             }
         });
     }
@@ -419,32 +372,6 @@ impl AppRuntime {
                 }
             }
         }
-    }
-
-    /// Loads `id`'s zeroizing [`cbx_model::VaultSecretDetail`] on demand off the GPUI render
-    /// thread and runs credential autofill (or single-field paste) on the serial [`PasteExecutor`]
-    /// with RAII prior-clipboard snapshot restoration so plaintext passwords never reside in list state.
-    pub fn execute_vault_autofill(&self, id: VaultEntryId, action: AutofillAction) {
-        let cfg = self.snapshot_config();
-        if cfg.sound_on_paste {
-            self.platform
-                .system
-                .play_sound_cue(SoundCue::PasteDispatched);
-        }
-        let restore = cfg.restore_clipboard_after_autofill;
-        let token = self.current_foreground_target();
-        self.paste_executor
-            .enqueue_vault_autofill(VaultAutofillRequest {
-                engine: self.engine.clone(),
-                platform: Arc::clone(&self.platform),
-                id,
-                token,
-                action,
-                restore,
-                toast_slot: Arc::clone(&self.pending_toast),
-                ui_tx: self.ui_tx.clone(),
-                ui_wakeup: Arc::clone(&self.ui_wakeup),
-            });
     }
 }
 

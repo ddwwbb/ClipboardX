@@ -36,19 +36,9 @@ pub fn estimate_image_memory_bytes(bytes: &[u8], fallback_w: u32, fallback_h: u3
     decoded_rgba.saturating_add(bytes.len()).max(bytes.len())
 }
 
-/// Releases a GPUI `Arc<Image>` from both the active GPU sprite atlas (`window.drop_image` /
-/// `cx.drop_image`) and GPUI's `ImageDecoder` asset cache (`image.remove_asset`).
-pub fn release_gpu_image(
-    image: Arc<Image>,
-    window: Option<&mut gpui_kit::Window>,
-    cx: &mut gpui_kit::App,
-) {
-    if let Some(win) = window
-        && let Some(render_img) = Arc::clone(&image).get_render_image(win, cx)
-    {
-        let _ = win.drop_image(Arc::clone(&render_img));
-        cx.drop_image(render_img, Some(win));
-    }
+/// Removes the decoded asset without requesting a decode for a cache miss. GPUI reaps
+/// atlas tiles after their decoded image is dropped and no frame references them.
+pub fn release_gpu_image(image: Arc<Image>, cx: &mut gpui_kit::App) {
     image.remove_asset(cx);
 }
 
@@ -63,7 +53,7 @@ pub struct CachedImageThumb {
 }
 
 /// Dual-bounded (entry count + decoded byte budget) LRU cache returning evicted `Arc<Image>`
-/// handles so the UI thread can explicitly release their GPU textures via `window.drop_image`.
+/// handles so the UI thread can release their decoded assets and unreferenced textures.
 pub struct BoundedImageLruCache {
     entries: HashMap<ClipItemId, CachedImageThumb>,
     order: VecDeque<ClipItemId>,
@@ -195,21 +185,16 @@ impl AppRuntime {
         self.evicted_gpu_images.borrow_mut().push(image);
     }
 
-    /// Takes any `Arc<Image>` handles evicted by the byte-bounded LRU so the UI thread can drop
-    /// their GPU textures explicitly via `window.drop_image`.
+    /// Takes handles evicted by the byte-bounded LRU for decoded-asset cleanup on the UI thread.
     pub fn take_evicted_gpu_images(&self) -> Vec<Arc<Image>> {
         let mut pending = self.evicted_gpu_images.borrow_mut();
         std::mem::take(&mut *pending)
     }
 
     /// Releases every LRU-evicted image from GPUI's GPU sprite atlas and asset cache.
-    pub fn flush_evicted_gpu_images(
-        &self,
-        mut window: Option<&mut gpui_kit::Window>,
-        cx: &mut gpui_kit::App,
-    ) {
+    pub fn flush_evicted_gpu_images(&self, cx: &mut gpui_kit::App) {
         for image in self.take_evicted_gpu_images() {
-            release_gpu_image(image, window.as_deref_mut(), cx);
+            release_gpu_image(image, cx);
         }
     }
 
@@ -318,6 +303,53 @@ impl AppRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::{
+        App, Context, ImageSource, ParentElement, Render, Styled, TestAppContext, Window, div, img,
+    };
+
+    struct ImageView(Option<Arc<Image>>);
+
+    impl Render for ImageView {
+        fn render(
+            &mut self,
+            _: &mut Window,
+            _: &mut Context<'_, Self>,
+        ) -> impl gpui_kit::IntoElement {
+            let mut view = div().size_full();
+            if let Some(image) = &self.0 {
+                view = view.child(img(ImageSource::Image(Arc::clone(image))).size_full());
+            }
+            view
+        }
+    }
+
+    #[gpui_kit::test]
+    fn releasing_decoded_image_reaps_its_inactive_texture(cx: &mut TestAppContext) {
+        let image = Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../../../assets/brand/tray_icon_64.png").to_vec(),
+        ));
+        let (view, cx) = cx.add_window_view(|_, _| ImageView(Some(image.clone())));
+        cx.run_until_parked();
+        let image_id = cx.update(|window, cx: &mut App| {
+            window.draw(cx).clear(cx);
+            let rendered = image
+                .clone()
+                .get_render_image(window, cx)
+                .expect("decoded image");
+            assert!(window.has_image_atlas_entry(&rendered));
+            rendered.id
+        });
+
+        view.update(cx, |view, cx| {
+            release_gpu_image(view.0.take().expect("shown image"), cx);
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(!cx.update(|window, cx| {
+            image.is_asset_cached(cx) || window.has_image_frame_atlas_entry(image_id, 0)
+        }));
+    }
 
     fn dummy_thumb(estimated_bytes: usize) -> CachedImageThumb {
         CachedImageThumb {

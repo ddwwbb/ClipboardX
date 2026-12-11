@@ -1,8 +1,7 @@
 //! Runtime facade methods for `.cbx` archives, Ditto migration, OCR plugin management,
-//! and background/manual self-update orchestration.
+//! and the optional OCR plugin.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -12,24 +11,18 @@ use cbx_engine::{
     PlannedStorageSwitch, merge_imported_config_for_os, stage_pending_storage_switch,
     take_last_migration_notice,
 };
-use cbx_model::{
-    ClipItemId, ClipboardXError, PlatformCapabilities, SelfUpdateStrategy, StorageError,
-    UpdateReleaseInfo,
-};
+use cbx_model::{ClipItemId, ClipboardXError, PlatformCapabilities, StorageError};
 use cbx_ocr::{
     ChildCommandConfigurator, InstalledOcrPlugin, resolve_active_provider_with_configurator,
     supports_automatic_rapidocr_download,
 };
-use cbx_updater::{UpdateApplyOutcome, detect_self_update_strategy};
 
 use super::background_workers::enqueue_ocr_request;
+use super::ocr_download::spawn_rapidocr_download;
 use super::storage_worker::{LoadedSyncCredentials, SyncCredentialsStore};
-use super::updater_worker::{
-    spawn_manual_update_check, spawn_rapidocr_download, spawn_update_download,
-};
 use super::{
     AppRuntime, OcrDownloadStatus, PendingToastSlot, StorageBreakdown, UiEvent, UiWakeupSlot,
-    UpdateStatus, dir_size, file_len, request_relaunch_on_exit, trigger_ui_wakeup,
+    dir_size, file_len, request_relaunch_on_exit, trigger_ui_wakeup,
 };
 
 /// `Send + Sync` event sink allowing background HTTP or sync workers to enqueue Toast banners
@@ -378,7 +371,7 @@ impl AppRuntime {
                 total_bytes: None,
             };
         }
-        self.notify_ui(UiEvent::UpdateStateChanged);
+        self.notify_ui(UiEvent::OcrDownloadStateChanged);
 
         spawn_rapidocr_download(
             self.ocr_plugins.clone(),
@@ -394,109 +387,5 @@ impl AppRuntime {
     /// Probes the live desktop capability matrix for the active OS session.
     pub fn capabilities(&self) -> PlatformCapabilities {
         self.platform.capabilities()
-    }
-
-    /// Detects the active cross-platform self-update strategy for the running executable.
-    pub fn self_update_strategy(&self) -> SelfUpdateStrategy {
-        detect_self_update_strategy()
-    }
-
-    pub fn update_status(&self) -> UpdateStatus {
-        self.update_status
-            .lock()
-            .map(|s| s.clone())
-            .unwrap_or_default()
-    }
-
-    pub fn is_update_banner_dismissed(&self) -> bool {
-        self.update_banner_dismissed.load(Ordering::Acquire)
-    }
-
-    pub fn dismiss_update_banner(&self) {
-        self.update_banner_dismissed.store(true, Ordering::Release);
-        self.notify_ui(UiEvent::UpdateStateChanged);
-    }
-
-    pub fn ignore_update_version(&self, version: &str) {
-        let normalized = version.trim().trim_start_matches(['v', 'V']).to_owned();
-        if !normalized.is_empty() {
-            self.update_config(|cfg| {
-                cfg.ignored_update_version = Some(normalized);
-            });
-        }
-        if let Ok(mut s) = self.update_status.lock() {
-            *s = UpdateStatus::Idle;
-        }
-        self.update_banner_dismissed.store(true, Ordering::Release);
-        self.notify_ui(UiEvent::UpdateStateChanged);
-    }
-
-    pub fn check_updates_manual(&self) {
-        if let Ok(mut s) = self.update_status.lock() {
-            if matches!(*s, UpdateStatus::Checking | UpdateStatus::Downloading(_)) {
-                return;
-            }
-            *s = UpdateStatus::Checking;
-        }
-        self.update_banner_dismissed.store(false, Ordering::Release);
-        self.notify_ui(UiEvent::UpdateStateChanged);
-
-        spawn_manual_update_check(
-            self.snapshot_config().update_channel,
-            Arc::clone(&self.update_status),
-            self.ui_tx.clone(),
-            Arc::clone(&self.ui_wakeup),
-        );
-    }
-
-    pub fn download_update_async(&self, info: UpdateReleaseInfo) {
-        if let Ok(mut s) = self.update_status.lock() {
-            if matches!(*s, UpdateStatus::Downloading(_)) {
-                return;
-            }
-            *s = UpdateStatus::Downloading(info.clone());
-        }
-        self.update_banner_dismissed.store(false, Ordering::Release);
-        self.notify_ui(UiEvent::UpdateStateChanged);
-
-        spawn_update_download(
-            info,
-            self.updates_dir.clone(),
-            Arc::clone(&self.update_status),
-            self.ui_tx.clone(),
-            Arc::clone(&self.ui_wakeup),
-        );
-    }
-
-    pub fn apply_staged_update(&self) -> Result<UpdateApplyOutcome, ClipboardXError> {
-        let (version, staged) = match self.update_status() {
-            UpdateStatus::ReadyToRestart { info, staged } => (info.version, staged),
-            _ => return Ok(UpdateApplyOutcome::AppliedManualRestartRequired),
-        };
-
-        let locale = self.snapshot_config().locale.code().to_owned();
-        let staged = staged.with_locale(locale);
-        match cbx_updater::apply_staged_update(
-            staged,
-            &self.data_dir,
-            self.platform.system.as_ref(),
-        ) {
-            Ok(outcome) => {
-                if !matches!(outcome, UpdateApplyOutcome::OpenedExternalDownload { .. })
-                    && let Ok(mut s) = self.update_status.lock()
-                {
-                    *s = UpdateStatus::AppliedPendingRelaunch(version);
-                }
-                self.notify_ui(UiEvent::UpdateStateChanged);
-                Ok(outcome)
-            }
-            Err(err) => {
-                if let Ok(mut s) = self.update_status.lock() {
-                    *s = UpdateStatus::Error(err.to_string());
-                }
-                self.notify_ui(UiEvent::UpdateStateChanged);
-                Err(ClipboardXError::Updater(err))
-            }
-        }
     }
 }

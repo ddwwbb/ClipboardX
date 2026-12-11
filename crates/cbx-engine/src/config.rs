@@ -340,7 +340,7 @@ mod tests {
     }
 
     #[test]
-    fn counterexample_partial_macos_config_without_toggle_hotkey_preserves_cmd_shift_v()
+    fn counterexample_partial_macos_config_without_toggle_hotkey_preserves_control_backquote()
     -> TestResult {
         let dir = std::env::temp_dir().join(format!(
             "cbx_cfg_macos_partial_{}_{}",
@@ -357,7 +357,7 @@ mod tests {
         let macos_defaults = AppConfig::default_for_os(OsKind::MacOs);
         let store = ConfigStore::new(config_path);
         let loaded = store.load_or_default_for_os(OsKind::MacOs)?;
-        assert_eq!(loaded.toggle_hotkey, "Cmd+Shift+V");
+        assert_eq!(loaded.toggle_hotkey, "Control+`");
         assert_eq!(loaded.queue_paste_hotkey, "Cmd+Shift+G");
         assert_eq!(loaded.compact_hotkey, macos_defaults.compact_hotkey);
         assert_eq!(loaded.pause_hotkey, macos_defaults.pause_hotkey);

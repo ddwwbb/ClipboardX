@@ -187,25 +187,14 @@ pub(super) fn render_image_main(
         .clamp(PREVIEW_IMAGE_ZOOM_MIN, PREVIEW_IMAGE_ZOOM_MAX);
     let (pan_x, pan_y) = props.image_pan;
     let is_panning = props.image_panning;
-    let copied_badge = props.copied_badge;
-    let native_ocr_tag = props.native_ocr_tag;
-    let ocr_enabled = props.ocr_enabled;
-    let ocr_engine_available = props.ocr_engine_available;
-    let ocr_running = props.ocr_running;
     let ui_scale = props.ui_scale;
     let zh = is_zh_locale();
     let (w, h) = prep.image_dims;
-    let ocr_cb = Rc::clone(&callbacks.on_run_ocr);
-    let copy_ocr_cb = Rc::clone(&callbacks.on_copy_snippet);
     let wheel_zoom_cb = Rc::clone(&callbacks.on_wheel_image_zoom);
     let toggle_scale_cb = Rc::clone(&callbacks.on_toggle_image_scale);
     let pan_start_cb = Rc::clone(&callbacks.on_image_pan_start);
     let pan_move_cb = Rc::clone(&callbacks.on_image_pan_move);
     let pan_end_cb = Rc::clone(&callbacks.on_image_pan_end);
-    let item_id = item.summary.id;
-    let ocr_text = item.summary.ocr_text.trim().to_owned();
-    let has_ocr = !ocr_text.is_empty();
-    let ocr_copied = copied_badge == Some("img-copy-ocr-btn");
     let zoom_pct = (zoom_factor * 100.0).round() as u32;
     let hud_badge = if actual_size {
         if zh {
@@ -217,17 +206,6 @@ pub(super) fn render_image_main(
         "滚轮放大 · 双击 1:1".to_owned()
     } else {
         "Wheel to zoom · Double-click 1:1".to_owned()
-    };
-
-    let engine_caption = if zh {
-        format!("{native_ocr_tag} · 本地引擎")
-    } else {
-        format!("{native_ocr_tag} · Local Engine")
-    };
-    let ocr_ready_pill = if zh {
-        "● 离线 OCR 已识别".to_owned()
-    } else {
-        "● Offline OCR Ready".to_owned()
     };
 
     div()
@@ -427,8 +405,29 @@ pub(super) fn render_image_main(
                         ),
                 ),
         )
-        .child(
+        .children(props.ocr_enabled.then(|| {
+            let ocr_engine_available = props.ocr_engine_available;
+            let ocr_running = props.ocr_running;
+            let ocr_cb = Rc::clone(&callbacks.on_run_ocr);
+            let copy_ocr_cb = Rc::clone(&callbacks.on_copy_snippet);
+            let item_id = item.summary.id;
+            let ocr_text = item.summary.ocr_text.trim().to_owned();
+            let has_ocr = !ocr_text.is_empty();
+            let ocr_copied = props.copied_badge == Some("img-copy-ocr-btn");
+            let native_ocr_tag = props.native_ocr_tag;
+            let engine_caption = if zh {
+                format!("{native_ocr_tag} · 本地引擎")
+            } else {
+                format!("{native_ocr_tag} · Local Engine")
+            };
+            let ocr_ready_pill = if zh {
+                "● 离线 OCR 已识别"
+            } else {
+                "● Offline OCR Ready"
+            };
+
             div()
+                .debug_selector(|| "preview-image-ocr-card".to_owned())
                 .w_full()
                 .flex_shrink_0()
                 .max_h(px(spx(ui_scale, 88.0)))
@@ -484,11 +483,7 @@ pub(super) fn render_image_main(
                                 .line_height(px(spx(ui_scale, 13.0)))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.accent_amber_ink)
-                                .child(if ocr_enabled {
-                                    crate::t!("preview.ocr_unavailable_badge").into_owned()
-                                } else {
-                                    crate::t!("preview.ocr_disabled_badge").into_owned()
-                                })
+                                .child(crate::t!("preview.ocr_unavailable_badge").into_owned())
                                 .into_any_element()
                         } else {
                             div()
@@ -576,15 +571,13 @@ pub(super) fn render_image_main(
                             ocr_text
                         } else if ocr_running {
                             crate::t!("preview.ocr_running").to_string()
-                        } else if !ocr_enabled {
-                            crate::t!("preview.ocr_disabled").into_owned()
                         } else if !ocr_engine_available {
                             crate::t!("preview.ocr_unavailable").to_string()
                         } else {
                             crate::t!("preview.ocr_empty").to_string()
                         }),
-                ),
-        )
+                )
+        }))
         .into_any_element()
 }
 

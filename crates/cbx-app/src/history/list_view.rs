@@ -1,5 +1,5 @@
-//! Virtualized clipboard and account-vault list rows (two-line seamless rows,
-//! compact single-line rows, vault category filter header, and slim inline vault expansion)
+//! Virtualized clipboard history list rows (two-line seamless rows,
+//! compact single-line rows)
 //! for [`HistoryPanel`].
 
 use std::rc::Rc;
@@ -9,7 +9,6 @@ use std::sync::atomic::Ordering;
 use cbx_model::{
     BadgeTone, ClipItemId, ClipKind, ClipRowMeta, LayoutSpec, ListItemStyle, SmartSubtype,
 };
-use cbx_platform::AutofillAction;
 use cbx_ui_primitives::{
     AppIcon, KeycapTone, KitIcon, SeamlessRowGeometry, ThemePalette, app_icon,
     extract_color_swatch_hsla, fpx, inter_font_family, is_blind_dragging, keycap_pill, kit_icon,
@@ -28,16 +27,12 @@ use crate::history::preview::{
     build_query_highlights, format_bytes, format_relative_time, slice_utf8_preview_window,
 };
 use crate::platform_bridge::{primary_modifier_is_command, ui_weight_bold};
-use crate::vault::{
-    VaultRowActions, VaultRowRenderSpec, render_vault_category_tabs, render_vault_list_row_v2,
-};
 
 use super::tag_editor::{RowTagClickCb, render_list_row_tag_pills};
 use super::{
     HistoryPanel, MAX_FETCH_LIMIT, PanelRequest, RowEntry, RowIconDragState, next_hover_state,
 };
 
-type RowIndexCb = Rc<dyn Fn(usize, &mut App)>;
 type RowHoverCb = Rc<dyn Fn(usize, bool, &mut App)>;
 type RowContextMenuCb = Rc<dyn Fn(usize, Point<Pixels>, &mut App)>;
 type ClipPressCb = Rc<dyn Fn(ClipItemId, usize, bool, bool, &mut App)>;
@@ -129,62 +124,25 @@ impl HistoryPanel {
         let font_scale = cfg.font_scale_factor();
         let ui_scale = ctx.ui_scale;
         let slim_visual = ctx.slim_visual;
-        let is_accounts = ctx.is_accounts;
-        let vault_unlocked = ctx.vault_unlocked;
         let use_cmd = primary_modifier_is_command();
-
-        let category_header = if is_accounts && !slim_visual {
-            let weak_cat = cx.weak_entity();
-            let on_select_cat: crate::vault::VaultFilterTabCb =
-                Rc::new(move |tab, cx: &mut App| {
-                    let _ = weak_cat.update(cx, |panel, cx| {
-                        if panel.vault_ui.active_category_tab != tab {
-                            panel.vault_ui.active_category_tab = tab;
-                            panel.refresh_items_with_scroll(cx, true);
-                        }
-                    });
-                });
-            Some(render_vault_category_tabs(
-                self.vault_ui.active_category_tab,
-                ui_scale,
-                ctx.palette,
-                on_select_cat,
-            ))
-        } else {
-            None
-        };
 
         let rows_snapshot = Rc::clone(&self.rows);
         if rows_snapshot.is_empty() {
-            let empty_view = render_list_empty_state(
-                is_accounts,
+            return render_list_empty_state(
                 self.has_scoped_clear_filter(),
                 ctx.is_paused,
                 ui_scale,
                 ctx.palette,
             );
-            return if let Some(header) = category_header {
-                div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .gap(px(spx(ui_scale, 5.0)))
-                    .child(header)
-                    .child(div().flex_1().min_h_0().w_full().child(empty_view))
-                    .into_any_element()
-            } else {
-                empty_view
-            };
         }
 
         let active_index = self.active_index;
         let pointer_hovered_index = self.pointer_hovered_index;
         let runtime_for_list = Rc::clone(&self.runtime);
-        let on_req_for_list = Rc::clone(&self.on_request);
         let groups_for_list = self.groups.clone();
         let search_query_for_list = self.search_query.clone();
         let mask_sensitive_for_list = ctx.mask_sensitive;
-        let batch_mode_for_list = !slim_visual && !is_accounts && self.is_dual_batch_mode();
+        let batch_mode_for_list = !slim_visual && self.is_dual_batch_mode();
         let active_row_drag = self.row_icon_drag;
         let multi_sel_snapshot = self.multi_selection.clone();
         let list_palette = ctx.palette.clone();
@@ -200,7 +158,7 @@ impl HistoryPanel {
         let clip_row_height = cfg.scaled_list_row_height_for(base_clip_h);
         let clip_row_gap = cfg.scaled_list_row_gap_for(LayoutSpec::LIST_ROW_GAP);
 
-        let virtual_list = list(self.list_state.clone(), move |ix, _window, cx| {
+        list(self.list_state.clone(), move |ix, _window, cx| {
             let Some(entry) = rows_snapshot.get(ix) else {
                 return div().into_any_element();
             };
@@ -224,7 +182,7 @@ impl HistoryPanel {
                 move |clip_id, row_ix, toggle_multi, shift_held, cx: &mut App| {
                     let _ = weak_press.update(cx, |panel, cx| {
                         // Single-column slim mode remains strictly 100% direct-paste only.
-                        if panel.is_slim || panel.active_tab == cbx_model::FilterTab::Accounts {
+                        if panel.is_slim {
                             panel.pressed_clip_id = Some(clip_id);
                             return;
                         }
@@ -455,176 +413,10 @@ impl HistoryPanel {
                         actions,
                     )
                 }
-                RowEntry::Vault(v_entry) => {
-                    let vault_actions =
-                        build_vault_row_actions(&list_weak, &runtime_for_list, &on_req_for_list);
-                    render_vault_list_row_v2(
-                        VaultRowRenderSpec {
-                            ix,
-                            is_active,
-                            is_pointer_hovered,
-                            is_slim: slim_visual,
-                            vault_unlocked,
-                            list_item_style,
-                            font_scale,
-                            ui_scale,
-                            primary_modifier_is_command: use_cmd,
-                        },
-                        v_entry,
-                        &list_palette,
-                        vault_actions,
-                    )
-                }
             }
         })
         .size_full()
-        .into_any_element();
-
-        if let Some(header) = category_header {
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .gap(px(spx(ui_scale, 5.0)))
-                .child(header)
-                .child(div().flex_1().min_h_0().w_full().child(virtual_list))
-                .into_any_element()
-        } else {
-            virtual_list
-        }
-    }
-}
-
-fn build_vault_row_actions(
-    list_weak: &gpui_kit::WeakEntity<HistoryPanel>,
-    runtime: &Rc<crate::runtime::AppRuntime>,
-    on_request: &Rc<dyn Fn(PanelRequest)>,
-) -> VaultRowActions {
-    let weak_act = list_weak.clone();
-    let on_activate: RowIndexCb = Rc::new(move |idx, cx: &mut App| {
-        let _ = weak_act.update(cx, |panel, cx| {
-            panel.select_index(idx, cx);
-            panel.activate_selected(false, cx);
-        });
-    });
-
-    let weak_hov = list_weak.clone();
-    let on_hover: RowHoverCb = Rc::new(move |idx, entered, cx: &mut App| {
-        let _ = weak_hov.update(cx, |panel, cx| {
-            if panel.context_menu.is_some() {
-                return;
-            }
-            if panel.is_slim && panel.external_context_anchor_row.is_some() {
-                let (_, next_pointer) = next_hover_state(
-                    panel.active_index,
-                    panel.pointer_hovered_index,
-                    idx,
-                    entered,
-                    !panel.dual_click_previews(),
-                );
-                if panel.pointer_hovered_index == next_pointer {
-                    return;
-                }
-                panel.pointer_hovered_index = next_pointer;
-                let hover_req =
-                    next_pointer.and_then(|ix| panel.hover_preview_request_for_index(ix, false));
-                (panel.on_request)(PanelRequest::HoverPreview(hover_req));
-                cx.notify();
-                return;
-            }
-            let (next_active, next_pointer) = next_hover_state(
-                panel.active_index,
-                panel.pointer_hovered_index,
-                idx,
-                entered,
-                !panel.dual_click_previews(),
-            );
-            let active_changed = panel.active_index != next_active;
-            let pointer_changed = panel.pointer_hovered_index != next_pointer;
-            if !active_changed && !pointer_changed {
-                return;
-            }
-            panel.active_index = next_active;
-            panel.pointer_hovered_index = next_pointer;
-
-            if !panel.is_slim && !panel.is_editing_inline() {
-                if active_changed {
-                    panel.load_preview_entry();
-                }
-            } else if panel.is_slim {
-                let hover_req =
-                    next_pointer.and_then(|ix| panel.hover_preview_request_for_index(ix, false));
-                (panel.on_request)(PanelRequest::HoverPreview(hover_req));
-            }
-            cx.notify();
-        });
-    });
-
-    let weak_ctx = list_weak.clone();
-    let on_context_menu: RowContextMenuCb = Rc::new(move |idx, _pos, cx: &mut App| {
-        let _ = weak_ctx.update(cx, |panel, cx| {
-            if !panel.is_slim {
-                return;
-            }
-            (panel.on_request)(PanelRequest::HoverPreview(None));
-            panel.select_index(idx, cx);
-            panel.pointer_hovered_index = None;
-            panel.context_menu = None;
-            panel.external_context_anchor_row = Some(idx);
-            let row_top_y = panel.row_visual_top_y(idx);
-            (panel.on_request)(PanelRequest::OpenExternalContextMenu {
-                row_index: idx,
-                row_top_logical_y: row_top_y,
-            });
-            cx.notify();
-        });
-    });
-
-    let weak_del = list_weak.clone();
-    let on_quick_delete = Rc::new(move |id, cx: &mut App| {
-        let _ = weak_del.update(cx, |panel, cx| {
-            let _ = panel.runtime.engine.delete_vault_entry(id);
-            if panel
-                .revealed_vault_secret
-                .as_ref()
-                .is_some_and(|(vid, _)| *vid == id)
-            {
-                panel.revealed_vault_secret = None;
-            }
-            panel.refresh_items(cx);
-        });
-    });
-
-    let rt_af = Rc::clone(runtime);
-    let req_af = Rc::clone(on_request);
-    let on_autofill_inline: Rc<dyn Fn(cbx_model::VaultEntryId, AutofillAction)> =
-        Rc::new(move |id, action| {
-            rt_af.execute_vault_autofill(id, action);
-            (req_af)(PanelRequest::AfterPaste);
-        });
-
-    let weak_cu = list_weak.clone();
-    let on_copy_username_inline = Rc::new(move |id, cx: &mut App| {
-        let _ = weak_cu.update(cx, |panel, cx| {
-            panel.copy_vault_username_by_id(id, cx);
-        });
-    });
-
-    let weak_cp = list_weak.clone();
-    let on_copy_password_inline = Rc::new(move |id, cx: &mut App| {
-        let _ = weak_cp.update(cx, |panel, cx| {
-            panel.copy_vault_password_by_id(id, cx);
-        });
-    });
-
-    VaultRowActions {
-        on_activate,
-        on_hover,
-        on_context_menu,
-        on_quick_delete,
-        on_autofill_inline: Some(on_autofill_inline),
-        on_copy_username_inline: Some(on_copy_username_inline),
-        on_copy_password_inline: Some(on_copy_password_inline),
+        .into_any_element()
     }
 }
 
@@ -1409,18 +1201,12 @@ fn render_clip_row_compact_single(
 }
 
 fn render_list_empty_state(
-    is_accounts: bool,
     is_filtered: bool,
     is_paused: bool,
     ui_scale: f32,
     palette: &ThemePalette,
 ) -> AnyElement {
-    let (title, hint) = if is_accounts {
-        (
-            crate::t!("vault.empty_title"),
-            crate::t!("vault.empty_hint"),
-        )
-    } else if is_filtered {
+    let (title, hint) = if is_filtered {
         (
             crate::t!("search.empty_title"),
             crate::t!("search.no_matches_hint"),

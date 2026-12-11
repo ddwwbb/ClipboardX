@@ -15,12 +15,10 @@ pub enum ShortcutAction {
     ToggleTopPin,
     ToggleFavorite,
     CopyOcrText,
-    PasteVaultUsername,
     EditContentOrVault,
     EditAlias,
     MoveToGroup,
     ToggleGroupFilter,
-    NewVaultEntry,
     FocusSearch,
     ToggleBatchSelectAll,
     UndoDelete,
@@ -82,8 +80,6 @@ impl ShortcutAction {
             (Self::ToggleFavorite, false) => "^S",
             (Self::CopyOcrText, true) => "⌘O",
             (Self::CopyOcrText, false) => "^O",
-            (Self::PasteVaultUsername, true) => "⌘U",
-            (Self::PasteVaultUsername, false) => "^U",
             (Self::EditContentOrVault, true) => "⌘E",
             (Self::EditContentOrVault, false) => "^E",
             (Self::EditAlias, _) => "F2",
@@ -91,8 +87,6 @@ impl ShortcutAction {
             (Self::MoveToGroup, false) => "^G",
             (Self::ToggleGroupFilter, true) => "⌘K",
             (Self::ToggleGroupFilter, false) => "^K",
-            (Self::NewVaultEntry, true) => "⌘N",
-            (Self::NewVaultEntry, false) => "^N",
             (Self::FocusSearch, true) => "⌘F",
             (Self::FocusSearch, false) => "^F",
             (Self::ToggleBatchSelectAll, true) => "⌘A",
@@ -171,7 +165,6 @@ impl ShortcutAction {
                 | Self::EditAlias
                 | Self::MoveToGroup
                 | Self::ToggleGroupFilter
-                | Self::NewVaultEntry
                 | Self::FocusSearch
                 | Self::ClearUnpinnedPrompt
         )
@@ -413,12 +406,10 @@ pub fn resolve_panel_shortcut(
             'p' => Some(ShortcutAction::ToggleTopPin),
             's' => Some(ShortcutAction::ToggleFavorite),
             'o' => Some(ShortcutAction::CopyOcrText),
-            'u' => Some(ShortcutAction::PasteVaultUsername),
             'e' => Some(ShortcutAction::EditContentOrVault),
             'm' => Some(ShortcutAction::EditAlias),
             'g' => Some(ShortcutAction::MoveToGroup),
             'k' => Some(ShortcutAction::ToggleGroupFilter),
-            'n' => Some(ShortcutAction::NewVaultEntry),
             'f' => Some(ShortcutAction::FocusSearch),
             'a' => Some(ShortcutAction::ToggleBatchSelectAll),
             'z' => Some(ShortcutAction::UndoDelete),
@@ -596,12 +587,10 @@ mod tests {
             ShortcutAction::ToggleTopPin,
             ShortcutAction::ToggleFavorite,
             ShortcutAction::CopyOcrText,
-            ShortcutAction::PasteVaultUsername,
             ShortcutAction::EditContentOrVault,
             ShortcutAction::EditAlias,
             ShortcutAction::MoveToGroup,
             ShortcutAction::ToggleGroupFilter,
-            ShortcutAction::NewVaultEntry,
             ShortcutAction::FocusSearch,
             ShortcutAction::ToggleBatchSelectAll,
             ShortcutAction::UndoDelete,
@@ -637,7 +626,7 @@ mod tests {
 
         // Reject extra Shift or Alt modifiers on primary-only letter chords.
         for key in [
-            "c", "t", "p", "s", "o", "u", "e", "m", "g", "k", "n", "f", "a", "z", "\\", "1", "9",
+            "c", "t", "p", "s", "o", "e", "m", "g", "k", "f", "a", "z", "\\", "1", "9",
         ] {
             assert_eq!(resolve_panel_shortcut(key, false, false, false), None);
             assert_eq!(resolve_panel_shortcut(key, true, true, false), None);
@@ -648,6 +637,9 @@ mod tests {
                 resolve_panel_shortcut(&key.to_ascii_uppercase(), true, false, false),
                 resolve_panel_shortcut(key, true, false, false)
             );
+        }
+        for key in ["u", "n"] {
+            assert_eq!(resolve_panel_shortcut(key, true, false, false), None);
         }
     }
 

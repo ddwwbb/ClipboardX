@@ -48,8 +48,7 @@ impl SettingsView {
                             let msg = crate::t!(
                                 key,
                                 clips = stats.history_exported,
-                                groups = stats.groups_exported,
-                                vault = stats.vault_exported
+                                groups = stats.groups_exported
                             )
                             .into_owned();
                             view.storage_status = Some((msg.clone(), false));
@@ -97,8 +96,7 @@ impl SettingsView {
                             let msg = crate::t!(
                                 key,
                                 imported = stats.history_imported,
-                                skipped = stats.history_skipped_duplicates,
-                                vault = stats.vault_imported
+                                skipped = stats.history_skipped_duplicates
                             )
                             .into_owned();
                             view.storage_status = Some((msg.clone(), false));

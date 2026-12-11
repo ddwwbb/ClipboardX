@@ -17,10 +17,25 @@ fn run_registered_macos_shutdown_flush() {
     MACOS_SHUTDOWN_SLOT.invoke_lock_free();
 }
 
+/// Embedded 64x64 monochrome alpha-mask template icon for the macOS menu bar (`NSImage.isTemplate`).
+const MACOS_TRAY_TEMPLATE_ICON_PNG: &[u8] =
+    include_bytes!("../../../../assets/brand/tray_icon_macos_template_64.png");
+
 /// Decodes the embedded 64x64 brand tray icon PNG into `(rgba_pixels, width, height)`.
 pub fn decode_brand_tray_icon_rgba() -> Result<(Vec<u8>, u32, u32), PlatformError> {
     let decoded = image::load_from_memory(BRAND_TRAY_ICON_PNG)
         .map_err(|err| PlatformError::Tray(format!("decode brand tray icon failed: {err}")))?
+        .to_rgba8();
+    let (width, height) = decoded.dimensions();
+    Ok((decoded.into_raw(), width, height))
+}
+
+/// Decodes the embedded 64x64 macOS menu bar monochrome template PNG into `(rgba_pixels, width, height)`.
+pub fn decode_macos_tray_template_icon_rgba() -> Result<(Vec<u8>, u32, u32), PlatformError> {
+    let decoded = image::load_from_memory(MACOS_TRAY_TEMPLATE_ICON_PNG)
+        .map_err(|err| {
+            PlatformError::Tray(format!("decode macOS tray template icon failed: {err}"))
+        })?
         .to_rgba8();
     let (width, height) = decoded.dimensions();
     Ok((decoded.into_raw(), width, height))
@@ -173,14 +188,14 @@ impl DesktopBackend for MacosDesktopBackend {
         let mut slot_guard = TraySlotGuard::acquire(&TRAY_DISPATCH_SLOT)?;
         while TrayIconEvent::receiver().try_recv().is_ok() {}
 
-        let (rgba, width, height) = decode_brand_tray_icon_rgba()?;
+        let (rgba, width, height) = decode_macos_tray_template_icon_rgba()?;
         let icon = Icon::from_rgba(rgba, width, height)
             .map_err(|err| PlatformError::Tray(format!("build tray icon pixels failed: {err}")))?;
 
         let tray = TrayIconBuilder::new()
             .with_id(TRAY_ICON_ID)
             .with_tooltip(TRAY_APP_TITLE)
-            .with_icon(icon)
+            .with_icon_templated(icon)
             .build()
             .map_err(|err| PlatformError::Tray(format!("create tray icon failed: {err}")))?;
 
@@ -194,7 +209,7 @@ impl DesktopBackend for MacosDesktopBackend {
         _initial_labels: &NativeTrayLabels,
     ) -> Result<Box<dyn TrayController>, PlatformError> {
         let _slot_guard = TraySlotGuard::acquire(&TRAY_DISPATCH_SLOT)?;
-        let _ = decode_brand_tray_icon_rgba()?;
+        let _ = decode_macos_tray_template_icon_rgba()?;
         Err(PlatformError::Unsupported(
             "macOS desktop tray requires macOS".to_owned(),
         ))
@@ -210,6 +225,33 @@ mod tests {
         let (rgba, width, height) = decode_brand_tray_icon_rgba()?;
         assert_eq!((width, height), (64, 64));
         assert_eq!(rgba.len(), 64 * 64 * 4);
+        Ok(())
+    }
+
+    #[test]
+    fn embedded_macos_tray_template_icon_decodes_to_64x64_monochrome_mask()
+    -> Result<(), PlatformError> {
+        let (rgba, width, height) = decode_macos_tray_template_icon_rgba()?;
+        assert_eq!((width, height), (64, 64));
+        assert_eq!(rgba.len(), 64 * 64 * 4);
+
+        let (pixels, remainder) = rgba.as_chunks::<4>();
+        assert!(remainder.is_empty());
+        let mut opaque_count = 0usize;
+        for &[r, g, b, a] in pixels {
+            if a > 0 {
+                opaque_count += 1;
+                assert_eq!(
+                    (r, g, b),
+                    (0, 0, 0),
+                    "macOS template icon visible pixels must be monochrome black for AppKit tinting"
+                );
+            }
+        }
+        assert!(
+            opaque_count > 200,
+            "macOS template icon must contain a visible clipboard-X glyph"
+        );
         Ok(())
     }
 

@@ -1,10 +1,9 @@
-//! Top search toolbar, unified 8-tab spring filter track, software update banner,
+//! Top search toolbar, unified filter track,
 //! status/keycap footer bar, and transient undoable Toast overlay for [`HistoryPanel`].
 
-use std::rc::Rc;
 use std::time::Duration;
 
-use cbx_model::{FilterTab, VaultUnlockPolicy};
+use cbx_model::FilterTab;
 use cbx_ui_primitives::{
     AppIcon, KeycapTone, KitIcon, ThemePalette, app_icon, brand_app_icon, damped_chrome_font_scale,
     fpx, input_shield, inter_font_family, is_blind_dragging, keycap_pill, kit_icon,
@@ -13,13 +12,12 @@ use cbx_ui_primitives::{
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, FontWeight, Hsla, MouseButton, SharedString, Window, div,
-    px, relative,
+    AnyElement, App, AvailableSpace, Bounds, ClickEvent, ContentMask, Context, Element, ElementId,
+    FontWeight, GlobalElementId, Hsla, InspectorElementId, LayoutId, MouseButton, Pixels,
+    SharedString, Size, Style, Window, div, point, px, relative, size,
 };
 
-use crate::focus_driver::focus_text_input;
 use crate::platform_bridge::{primary_modifier_is_command, ui_weight_bold};
-use crate::runtime::UpdateStatus;
 
 use super::{HistoryPanel, PanelRequest};
 
@@ -29,16 +27,98 @@ pub(super) struct PanelChromeCtx<'a> {
     pub(super) in_drawer_transition: bool,
     pub(super) extra_chrome_opacity: f32,
     pub(super) slim_visual: bool,
-    pub(super) is_accounts: bool,
-    pub(super) vault_unlocked: bool,
-    pub(super) vault_policy: VaultUnlockPolicy,
-    pub(super) vault_timeout_minutes: u32,
     pub(super) is_paused: bool,
     pub(super) mask_sensitive: bool,
     pub(super) is_compact_single_line: bool,
-    pub(super) has_update_badge: bool,
     pub(super) ui_scale: f32,
     pub(super) font_scale: f32,
+}
+
+fn drawer_chrome_slot(child: impl IntoElement, open: f32, opacity: f32) -> AnyElement {
+    if open == 1.0 {
+        return div().flex_shrink_0().child(child).into_any_element();
+    }
+
+    div()
+        .flex_shrink_0()
+        .opacity(opacity)
+        .child(DrawerChromeSlot {
+            child: child.into_any_element(),
+            open,
+        })
+        .into_any_element()
+}
+
+/// Reserves a fraction of the child's intrinsic width while keeping its controls at full size.
+struct DrawerChromeSlot {
+    child: AnyElement,
+    open: f32,
+}
+
+impl Element for DrawerChromeSlot {
+    type RequestLayoutState = Size<Pixels>;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let available = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
+        let intrinsic = self.child.layout_as_root(available, window, cx);
+        let style = Style {
+            size: size(
+                (intrinsic.width * self.open).into(),
+                intrinsic.height.into(),
+            ),
+            flex_shrink: 0.0,
+            ..Style::default()
+        };
+        (window.request_layout(style, [], cx), intrinsic)
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        intrinsic: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            self.child.prepaint_at(
+                point(bounds.right() - intrinsic.width, bounds.origin.y),
+                window,
+                cx,
+            );
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        _: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            self.child.paint(window, cx);
+        });
+    }
 }
 
 impl HistoryPanel {
@@ -49,16 +129,12 @@ impl HistoryPanel {
     ) -> AnyElement {
         let palette = ctx.palette;
         let drawer_open = ctx.drawer_open;
-        let in_transition = ctx.in_drawer_transition;
         let extra_opacity = ctx.extra_chrome_opacity;
         let slim_visual = ctx.slim_visual;
-        let is_accounts = ctx.is_accounts;
-        let vault_unlocked = ctx.vault_unlocked;
         let is_paused = ctx.is_paused;
         let ui_scale = ctx.ui_scale;
         let font_scale = ctx.font_scale;
         let chrome_font = damped_chrome_font_scale(font_scale);
-        let has_update_badge = ctx.has_update_badge;
 
         let bar_h = spx(ui_scale, (26.0 * chrome_font.max(1.0)).round());
         let bar_gap = spx(ui_scale, 5.5);
@@ -87,290 +163,145 @@ impl HistoryPanel {
 
         let group_active = self.active_group.is_some() || self.group_popover_open;
         let ctrl_box_sz = bar_h;
-        let show_dual_extras = (!slim_visual || in_transition) && drawer_open > 0.01;
-        let color_picker_btn = if show_dual_extras && !is_accounts {
-            self.render_topbar_color_picker_btn(ctrl_box_sz, false, ui_scale, palette, cx)
-        } else {
-            None
-        };
-        let has_color_picker = color_picker_btn.is_some();
-
+        let show_dual_extras = drawer_open > 0.0;
         let dual_left_tools: Option<AnyElement> = if show_dual_extras {
-            if !is_accounts {
-                let (pill_bg, pill_fg, status_text) = if is_paused {
-                    (
-                        palette.accent_amber_soft,
-                        palette.accent_amber_ink,
-                        crate::t!("footer.paused").to_string(),
-                    )
-                } else {
-                    (
-                        palette.accent_green_soft,
-                        palette.accent_green_ink,
-                        crate::t!("topbar.listening_active").to_string(),
-                    )
-                };
-                let q_snap = self.runtime.paste_queue_snapshot();
-                let recording = q_snap.capture_recording;
-                let (q_bg, q_fg) = if recording {
-                    (palette.accent_amber_soft, palette.accent_amber_ink)
-                } else if q_snap.has_pending_items() {
-                    (palette.accent_blue_soft, palette.accent_blue)
-                } else {
-                    (palette.bg_recessed, palette.text_secondary)
-                };
-                let icon_node = div()
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(app_icon(AppIcon::Paste, spx(ui_scale, 13.0), q_fg))
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(spx(ui_scale, -1.5)))
-                            .right(px(spx(ui_scale, -2.0)))
-                            .size(px(spx(ui_scale, 4.5)))
-                            .rounded(px(999.0))
-                            .bg(if recording {
-                                palette.accent_amber
-                            } else if q_snap.has_pending_items() {
-                                palette.accent_blue
-                            } else {
-                                palette.text_placeholder
-                            }),
-                    )
-                    .into_any_element();
-                let (g_bg, g_fg) = if group_active {
-                    (palette.accent_blue_soft, palette.accent_blue)
-                } else {
-                    (palette.bg_recessed, palette.text_secondary)
-                };
-                let batch_active = self.is_dual_batch_mode();
-                let (b_bg, b_fg) = if batch_active {
-                    (palette.accent_blue_soft, palette.accent_blue)
-                } else {
-                    (palette.bg_recessed, palette.text_secondary)
-                };
-                let cluster = div()
-                    .flex()
-                    .items_center()
-                    .gap(px(btn_gap))
-                    .flex_shrink_0()
-                    .child(
-                        div()
-                            .id("topbar-listening-status-pill")
-                            .cursor_pointer()
-                            .h(px(ctrl_box_sz))
-                            .px(px(spx(ui_scale, 8.5)))
-                            .rounded(px(ctrl_r))
-                            .bg(pill_bg)
-                            .hover(|s| s.opacity(0.88))
-                            .flex()
-                            .items_center()
-                            .gap(px(spx(ui_scale, 5.0)))
-                            .flex_shrink_0()
-                            .on_mouse_down(MouseButton::Left, |_, _, _| {
-                                reset_blind_drag_click_guard();
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if !was_blind_drag_consumed() {
-                                    let _ = this.runtime.toggle_pause();
-                                    cx.notify();
-                                }
-                            }))
-                            .child(
-                                div()
-                                    .size(px(spx(ui_scale, 6.0)))
-                                    .rounded(px(999.0))
-                                    .bg(pill_fg),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(spx(ui_scale, 10.5)))
-                                    .line_height(px(spx(ui_scale, 14.0)))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pill_fg)
-                                    .child(status_text),
-                            ),
-                    )
-                    .child(recessed_topbar_btn(
-                        "topbar-queue-record-btn",
-                        ctrl_box_sz,
-                        ctrl_r,
-                        q_bg,
-                        palette,
-                        icon_node,
-                        cx.listener(|this, _, _, cx| {
-                            let _ = this.runtime.toggle_sequential_queue_recording();
-                            cx.notify();
-                        }),
-                    ))
-                    .when_some(color_picker_btn, |row, cp_btn| row.child(cp_btn))
-                    .child(self.render_topbar_lan_drop_btn(
-                        ctrl_box_sz,
-                        false,
-                        ui_scale,
-                        palette,
-                        cx,
-                    ))
-                    .child(recessed_topbar_btn(
-                        "filter-group-dropdown-btn",
-                        ctrl_box_sz,
-                        ctrl_r,
-                        g_bg,
-                        palette,
-                        kit_icon(KitIcon::Folder, spx(ui_scale, 13.0), g_fg),
-                        cx.listener(|this, _, _, cx| {
-                            this.context_menu = None;
-                            this.group_popover_open = !this.group_popover_open;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(recessed_topbar_btn(
-                        "topbar-batch-manage-btn",
-                        ctrl_box_sz,
-                        ctrl_r,
-                        b_bg,
-                        palette,
-                        kit_icon(KitIcon::CircleCheck, spx(ui_scale, 13.5), b_fg),
-                        cx.listener(|this, _, _, cx| {
-                            if !was_blind_drag_consumed() {
-                                this.toggle_batch_manage_mode(cx);
-                            }
-                        }),
-                    ));
-                if in_transition {
-                    let est_w = spx(ui_scale, if has_color_picker { 226.5 } else { 196.0 });
-                    Some(
-                        div()
-                            .w(px(est_w * drawer_open))
-                            .h(px(ctrl_box_sz))
-                            .flex_shrink_0()
-                            .overflow_hidden()
-                            .opacity(extra_opacity)
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .child(cluster)
-                            .into_any_element(),
-                    )
-                } else {
-                    Some(cluster.into_any_element())
-                }
+            let (pill_bg, pill_fg, status_text) = if is_paused {
+                (
+                    palette.accent_amber_soft,
+                    palette.accent_amber_ink,
+                    crate::t!("footer.paused").to_string(),
+                )
             } else {
-                let (pill_bg, pill_fg, status_text) = if vault_unlocked {
-                    (
-                        palette.accent_green_soft,
-                        palette.accent_green_ink,
-                        crate::t!("vault.status_unlocked").to_string(),
-                    )
-                } else {
-                    (
-                        palette.accent_amber_soft,
-                        palette.accent_amber_ink,
-                        crate::t!("vault.status_locked_pill").to_string(),
-                    )
-                };
-                let cluster = div()
-                    .flex()
-                    .items_center()
-                    .gap(px(btn_gap))
-                    .flex_shrink_0()
-                    .child(
-                        div()
-                            .id("topbar-vault-status-pill")
-                            .when(vault_unlocked, |d| d.cursor_pointer())
-                            .h(px(ctrl_box_sz))
-                            .px(px(spx(ui_scale, 8.5)))
-                            .rounded(px(ctrl_r))
-                            .bg(pill_bg)
-                            .flex()
-                            .items_center()
-                            .gap(px(spx(ui_scale, 5.0)))
-                            .flex_shrink_0()
-                            .on_mouse_down(MouseButton::Left, |_, _, _| {
-                                reset_blind_drag_click_guard();
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if vault_unlocked && !was_blind_drag_consumed() {
-                                    this.lock_vault_now(window, cx);
-                                }
-                            }))
-                            .child(app_icon(AppIcon::Lock, spx(ui_scale, 11.0), pill_fg))
-                            .child(
-                                div()
-                                    .text_size(px(spx(ui_scale, 10.5)))
-                                    .line_height(px(spx(ui_scale, 14.0)))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pill_fg)
-                                    .child(status_text),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("btn-new-account")
-                            .cursor_pointer()
-                            .h(px(ctrl_box_sz))
-                            .px(px(spx(ui_scale, 10.0)))
-                            .rounded(px(ctrl_r))
-                            .bg(palette.accent_blue)
-                            .hover(|s| s.opacity(0.92))
-                            .flex()
-                            .items_center()
-                            .gap(px(spx(ui_scale, 5.0)))
-                            .flex_shrink_0()
-                            .on_mouse_down(MouseButton::Left, |_, _, _| {
-                                reset_blind_drag_click_guard();
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if !was_blind_drag_consumed() {
-                                    if this.runtime.render_snapshot().vault_unlocked {
-                                        this.vault_ui.open_new(window, cx);
-                                        cx.notify();
-                                    } else {
-                                        focus_text_input(
-                                            &this.vault_ui.passphrase_input,
-                                            None,
-                                            window,
-                                            cx,
-                                        );
-                                    }
-                                }
-                            }))
-                            .child(app_icon(
-                                AppIcon::Plus,
-                                spx(ui_scale, 12.0),
-                                palette.accent_on_primary,
-                            ))
-                            .child(
-                                div()
-                                    .text_size(px(spx(ui_scale, 11.0)))
-                                    .line_height(px(spx(ui_scale, 15.0)))
-                                    .font_weight(ui_weight_bold())
-                                    .text_color(palette.accent_on_primary)
-                                    .child(crate::t!("topbar.new_account").to_string()),
-                            ),
-                    );
-                if in_transition {
-                    let est_w = spx(ui_scale, 168.0);
-                    Some(
-                        div()
-                            .w(px(est_w * drawer_open))
-                            .h(px(ctrl_box_sz))
-                            .flex_shrink_0()
-                            .overflow_hidden()
-                            .opacity(extra_opacity)
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .child(cluster)
-                            .into_any_element(),
-                    )
-                } else {
-                    Some(cluster.into_any_element())
-                }
-            }
+                (
+                    palette.accent_green_soft,
+                    palette.accent_green_ink,
+                    crate::t!("topbar.listening_active").to_string(),
+                )
+            };
+            let q_snap = self.runtime.paste_queue_snapshot();
+            let recording = q_snap.capture_recording;
+            let (q_bg, q_fg) = if recording {
+                (palette.accent_amber_soft, palette.accent_amber_ink)
+            } else if q_snap.has_pending_items() {
+                (palette.accent_blue_soft, palette.accent_blue)
+            } else {
+                (palette.bg_recessed, palette.text_secondary)
+            };
+            let icon_node = div()
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(app_icon(AppIcon::Paste, spx(ui_scale, 13.0), q_fg))
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(spx(ui_scale, -1.5)))
+                        .right(px(spx(ui_scale, -2.0)))
+                        .size(px(spx(ui_scale, 4.5)))
+                        .rounded(px(999.0))
+                        .bg(if recording {
+                            palette.accent_amber
+                        } else if q_snap.has_pending_items() {
+                            palette.accent_blue
+                        } else {
+                            palette.text_placeholder
+                        }),
+                )
+                .into_any_element();
+            let (g_bg, g_fg) = if group_active {
+                (palette.accent_blue_soft, palette.accent_blue)
+            } else {
+                (palette.bg_recessed, palette.text_secondary)
+            };
+            let batch_active = self.is_dual_batch_mode();
+            let (b_bg, b_fg) = if batch_active {
+                (palette.accent_blue_soft, palette.accent_blue)
+            } else {
+                (palette.bg_recessed, palette.text_secondary)
+            };
+            let cluster = div()
+                .flex()
+                .items_center()
+                .gap(px(btn_gap))
+                .flex_shrink_0()
+                .child(
+                    div()
+                        .id("topbar-listening-status-pill")
+                        .cursor_pointer()
+                        .h(px(ctrl_box_sz))
+                        .px(px(spx(ui_scale, 8.5)))
+                        .rounded(px(ctrl_r))
+                        .bg(pill_bg)
+                        .hover(|s| s.opacity(0.88))
+                        .flex()
+                        .items_center()
+                        .gap(px(spx(ui_scale, 5.0)))
+                        .flex_shrink_0()
+                        .on_mouse_down(MouseButton::Left, |_, _, _| {
+                            reset_blind_drag_click_guard();
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if !was_blind_drag_consumed() {
+                                let _ = this.runtime.toggle_pause();
+                                cx.notify();
+                            }
+                        }))
+                        .child(
+                            div()
+                                .size(px(spx(ui_scale, 6.0)))
+                                .rounded(px(999.0))
+                                .bg(pill_fg),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(spx(ui_scale, 10.5)))
+                                .line_height(px(spx(ui_scale, 14.0)))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(pill_fg)
+                                .child(status_text),
+                        ),
+                )
+                .child(recessed_topbar_btn(
+                    "topbar-queue-record-btn",
+                    ctrl_box_sz,
+                    ctrl_r,
+                    q_bg,
+                    palette,
+                    icon_node,
+                    cx.listener(|this, _, _, cx| {
+                        let _ = this.runtime.toggle_sequential_queue_recording();
+                        cx.notify();
+                    }),
+                ))
+                .child(self.render_topbar_lan_drop_btn(ctrl_box_sz, false, ui_scale, palette, cx))
+                .child(recessed_topbar_btn(
+                    "filter-group-dropdown-btn",
+                    ctrl_box_sz,
+                    ctrl_r,
+                    g_bg,
+                    palette,
+                    kit_icon(KitIcon::Folder, spx(ui_scale, 13.0), g_fg),
+                    cx.listener(|this, _, _, cx| {
+                        this.context_menu = None;
+                        this.group_popover_open = !this.group_popover_open;
+                        cx.notify();
+                    }),
+                ))
+                .child(recessed_topbar_btn(
+                    "topbar-batch-manage-btn",
+                    ctrl_box_sz,
+                    ctrl_r,
+                    b_bg,
+                    palette,
+                    kit_icon(KitIcon::CircleCheck, spx(ui_scale, 13.5), b_fg),
+                    cx.listener(|this, _, _, cx| {
+                        if !was_blind_drag_consumed() {
+                            this.toggle_batch_manage_mode(cx);
+                        }
+                    }),
+                ));
+            Some(cluster.into_any_element())
         } else {
             None
         };
@@ -387,23 +318,7 @@ impl HistoryPanel {
                     this.request_hide_window(cx);
                 }),
             );
-            if in_transition {
-                Some(
-                    div()
-                        .w(px(ctrl_box_sz * drawer_open))
-                        .h(px(ctrl_box_sz))
-                        .flex_shrink_0()
-                        .overflow_hidden()
-                        .opacity(extra_opacity)
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .child(close_btn)
-                        .into_any_element(),
-                )
-            } else {
-                Some(close_btn)
-            }
+            Some(close_btn)
         } else {
             None
         };
@@ -496,7 +411,6 @@ impl HistoryPanel {
                     .pr(px(search_pr))
                     .flex()
                     .items_center()
-                    .gap(px(search_gap))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| {
@@ -508,9 +422,14 @@ impl HistoryPanel {
                             );
                         }),
                     )
-                    .child(app_icon(AppIcon::Search, search_icon_sz, search_icon_fg))
+                    .child(div().mr(px(search_gap)).flex_shrink_0().child(app_icon(
+                        AppIcon::Search,
+                        search_icon_sz,
+                        search_icon_fg,
+                    )))
                     .child(
                         div()
+                            .debug_selector(|| "topbar-search-input-slot".to_owned())
                             .flex_1()
                             .min_w_0()
                             .text_size(px(search_font_sz))
@@ -526,48 +445,33 @@ impl HistoryPanel {
                                     .into_any_element(),
                             )),
                     )
-                    .when(
-                        !has_query && (!slim_visual || in_transition) && drawer_open > 0.02,
-                        |el| {
-                            if in_transition {
-                                let slot_w = spx(ui_scale, 24.0) * drawer_open;
-                                el.child(
-                                    div()
-                                        .w(px(slot_w))
-                                        .flex_shrink_0()
-                                        .overflow_hidden()
-                                        .opacity(extra_opacity)
-                                        .flex()
-                                        .items_center()
-                                        .justify_end()
-                                        .child(keycap_pill(
-                                            search_keycap,
-                                            KeycapTone::Default,
-                                            9.5,
-                                            ui_scale,
-                                            palette,
-                                        )),
-                                )
-                            } else {
-                                el.child(div().flex_shrink_0().child(keycap_pill(
-                                    search_keycap,
-                                    KeycapTone::Default,
-                                    9.5,
-                                    ui_scale,
-                                    palette,
-                                )))
-                            }
-                        },
-                    ),
+                    .when(!has_query && show_dual_extras, |el| {
+                        el.child(drawer_chrome_slot(
+                            div().pl(px(search_gap)).child(keycap_pill(
+                                search_keycap,
+                                KeycapTone::Default,
+                                9.5,
+                                ui_scale,
+                                palette,
+                            )),
+                            drawer_open,
+                            extra_opacity,
+                        ))
+                    }),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(btn_gap))
                     .flex_shrink_0()
-                    .when_some(dual_left_tools, |el, tools| el.child(tools))
-                    .child(recessed_topbar_btn(
+                    .when_some(dual_left_tools, |el, tools| {
+                        el.child(drawer_chrome_slot(
+                            div().pr(px(btn_gap)).child(tools),
+                            drawer_open,
+                            extra_opacity,
+                        ))
+                    })
+                    .child(div().mr(px(btn_gap)).child(recessed_topbar_btn(
                         "btn-compact",
                         ctrl_box_sz,
                         ctrl_r,
@@ -585,23 +489,24 @@ impl HistoryPanel {
                         cx.listener(|this, _, window, cx| {
                             this.toggle_compact(window, cx);
                         }),
-                    ))
+                    )))
                     .child(settings_topbar_icon_btn(
                         "btn-settings",
                         ctrl_box_sz,
                         ctrl_r,
                         spx(ui_scale, 13.0),
-                        has_update_badge,
                         palette,
                         cx.listener(|this, _, _, _| {
-                            if this.runtime.update_status().has_actionable_update() {
-                                (this.on_request)(PanelRequest::OpenSettingsAbout);
-                            } else {
-                                (this.on_request)(PanelRequest::OpenSettings);
-                            }
+                            (this.on_request)(PanelRequest::OpenSettings);
                         }),
                     ))
-                    .when_some(dual_close_slot, |el, close_node| el.child(close_node)),
+                    .when_some(dual_close_slot, |el, close_node| {
+                        el.child(drawer_chrome_slot(
+                            div().pl(px(btn_gap)).child(close_node),
+                            drawer_open,
+                            extra_opacity,
+                        ))
+                    }),
             )
             .into_any_element()
     }
@@ -843,112 +748,6 @@ impl HistoryPanel {
         )
     }
 
-    pub(super) fn render_update_banner(
-        &self,
-        slim_visual: bool,
-        ui_scale: f32,
-        palette: &ThemePalette,
-    ) -> Option<AnyElement> {
-        let update_state = self.runtime.update_status();
-        if self.runtime.is_update_banner_dismissed() {
-            return None;
-        }
-        let info = update_state.release_info()?.clone();
-        let update_is_ready = matches!(update_state, UpdateStatus::ReadyToRestart { .. });
-        let update_is_downloading = matches!(update_state, UpdateStatus::Downloading(_));
-
-        let title_str = if update_is_ready {
-            crate::t!("settings.about.banner_ready", version = info.version).to_string()
-        } else if update_is_downloading {
-            crate::t!("settings.about.banner_downloading", version = info.version).to_string()
-        } else {
-            crate::t!("settings.about.banner_available", version = info.version).to_string()
-        };
-        let left_message = if !slim_visual
-            && !update_is_ready
-            && !update_is_downloading
-            && let Some(summary) = info.headline_note()
-        {
-            format!("{title_str} · {summary}")
-        } else {
-            title_str
-        };
-        let cta_label = if update_is_ready {
-            format!("{} →", crate::t!("settings.about.banner_restart_btn"))
-        } else {
-            format!("{} →", crate::t!("settings.about.banner_view_btn"))
-        };
-
-        let rt_apply = Rc::clone(&self.runtime);
-        let on_req_banner = Rc::clone(&self.on_request);
-        let on_req_cta = Rc::clone(&self.on_request);
-
-        Some(
-            div()
-                .id("main-update-banner")
-                .w_full()
-                .h(px(spx(ui_scale, 26.0)))
-                .flex_shrink_0()
-                .px(px(spx(ui_scale, 10.0)))
-                .rounded(px(spx(ui_scale, 8.0)))
-                .bg(palette.accent_green_soft)
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(spx(ui_scale, 8.0)))
-                .on_mouse_down(MouseButton::Left, |_, _, _| {
-                    reset_blind_drag_click_guard();
-                })
-                .on_click(move |_, _, _| {
-                    if !was_blind_drag_consumed() {
-                        (on_req_banner)(PanelRequest::OpenSettingsReleaseNotes);
-                    }
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(spx(ui_scale, 10.5)))
-                        .line_height(px(spx(ui_scale, 14.0)))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(palette.accent_green_ink)
-                        .child(left_message),
-                )
-                .child(
-                    div()
-                        .id("main-update-banner-cta")
-                        .cursor_pointer()
-                        .flex_shrink_0()
-                        .text_size(px(spx(ui_scale, 10.5)))
-                        .line_height(px(spx(ui_scale, 14.0)))
-                        .font_weight(ui_weight_bold())
-                        .text_color(palette.accent_green_ink)
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                            reset_blind_drag_click_guard();
-                            cx.stop_propagation();
-                        })
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            if !was_blind_drag_consumed() {
-                                if update_is_ready {
-                                    if let Ok(outcome) = rt_apply.apply_staged_update()
-                                        && outcome.should_exit_current_process()
-                                    {
-                                        cx.quit();
-                                    }
-                                } else {
-                                    (on_req_cta)(PanelRequest::OpenSettingsReleaseNotes);
-                                }
-                            }
-                        })
-                        .child(cta_label),
-                )
-                .into_any_element(),
-        )
-    }
-
     pub(super) fn render_footer_bar(
         &self,
         ctx: &PanelChromeCtx<'_>,
@@ -957,13 +756,11 @@ impl HistoryPanel {
     ) -> AnyElement {
         let palette = ctx.palette;
         let slim_visual = ctx.slim_visual;
-        let is_accounts = ctx.is_accounts;
-        let vault_unlocked = ctx.vault_unlocked;
         let is_paused = ctx.is_paused;
         let ui_scale = ctx.ui_scale;
         let use_cmd = primary_modifier_is_command();
 
-        let left_status_text = if !slim_visual && !is_accounts && self.is_dual_batch_mode() {
+        let left_status_text = if !slim_visual && self.is_dual_batch_mode() {
             let sel_n = self.multi_selection.len();
             format!(
                 "{} · {}",
@@ -980,21 +777,6 @@ impl HistoryPanel {
                 group.name,
                 crate::t!("groups.filter_active_hint")
             )
-        } else if is_accounts {
-            if vault_unlocked {
-                match ctx.vault_policy {
-                    VaultUnlockPolicy::PromptWithTimeout => {
-                        let mins = ctx.vault_timeout_minutes.max(1);
-                        crate::t!("footer.vault_unlocked_timeout", mins = mins).to_string()
-                    }
-                    VaultUnlockPolicy::OncePerSession
-                    | VaultUnlockPolicy::TrustedDeviceNoPrompt => {
-                        crate::t!("footer.vault_unlocked_session").to_string()
-                    }
-                }
-            } else {
-                crate::t!("footer.vault_hint").to_string()
-            }
         } else if self.dual_click_previews() {
             format!("{count_text} · {}", crate::t!("footer.dual_preview_hint"))
         } else if ctx.is_compact_single_line {
@@ -1010,7 +792,6 @@ impl HistoryPanel {
         };
 
         let can_activate = !slim_visual
-            && !is_accounts
             && !self.is_dual_batch_mode()
             && !self.is_editing_inline()
             && self
@@ -1066,13 +847,6 @@ impl HistoryPanel {
                                 .bg(palette.accent_amber)
                                 .flex_shrink_0(),
                         )
-                    })
-                    .when(!is_paused && is_accounts && vault_unlocked, |el| {
-                        el.child(app_icon(
-                            AppIcon::Lock,
-                            spx(ui_scale, 9.5),
-                            palette.accent_green_ink,
-                        ))
                     })
                     .child(
                         div()
@@ -1363,7 +1137,6 @@ fn settings_topbar_icon_btn(
     box_sz: f32,
     radius_px: f32,
     ic_sz: f32,
-    show_update_dot: bool,
     palette: &ThemePalette,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
@@ -1389,17 +1162,6 @@ fn settings_topbar_icon_btn(
             }
         })
         .child(app_icon(AppIcon::Settings, ic_sz, palette.text_secondary))
-        .when(show_update_dot, |el| {
-            el.child(
-                div()
-                    .absolute()
-                    .top(px(4.0))
-                    .right(px(4.0))
-                    .size(px(6.0))
-                    .rounded(px(999.0))
-                    .bg(palette.accent_green),
-            )
-        })
         .into_any_element()
 }
 

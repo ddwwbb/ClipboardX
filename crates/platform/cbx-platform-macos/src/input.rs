@@ -4,6 +4,8 @@
 
 #[cfg(target_os = "macos")]
 use std::sync::Mutex;
+#[cfg(target_os = "macos")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use cbx_model::{HotkeyEventKind, MouseTriggerButton, PlatformError, SimulatedKey};
@@ -158,6 +160,7 @@ impl Drop for DispatchSlotGuard {
 struct MacosHotkeySubscription {
     manager: GlobalHotKeyManager,
     toggle_id: Option<u32>,
+    toggle_pressed: AtomicBool,
     compact_id: Option<u32>,
     pause_id: Option<u32>,
     queue_id: Option<u32>,
@@ -168,11 +171,14 @@ struct MacosHotkeySubscription {
 impl HotkeySubscription for MacosHotkeySubscription {
     fn poll_event(&self) -> Option<HotkeyEventKind> {
         while let Ok(ev) = GlobalHotKeyEvent::receiver().try_recv() {
-            if ev.state != HotKeyState::Pressed {
+            if self.toggle_id == Some(ev.id) {
+                if let Some(event) = toggle_hotkey_edge(&self.toggle_pressed, ev.state) {
+                    return Some(event);
+                }
                 continue;
             }
-            if self.toggle_id == Some(ev.id) {
-                return Some(HotkeyEventKind::TogglePanelPressed);
+            if ev.state != HotKeyState::Pressed {
+                continue;
             }
             if self.compact_id == Some(ev.id) {
                 return Some(HotkeyEventKind::ToggleCompactPressed);
@@ -186,6 +192,18 @@ impl HotkeySubscription for MacosHotkeySubscription {
         }
         None
     }
+}
+
+#[cfg(target_os = "macos")]
+fn toggle_hotkey_edge(pressed: &AtomicBool, state: HotKeyState) -> Option<HotkeyEventKind> {
+    let down = state == HotKeyState::Pressed;
+    if pressed.swap(down, Ordering::Relaxed) == down {
+        return None;
+    }
+    Some(match state {
+        HotKeyState::Pressed => HotkeyEventKind::TogglePanelPressed,
+        HotKeyState::Released => HotkeyEventKind::TogglePanelReleased,
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -235,6 +253,7 @@ fn register_hotkey_slots(
     Ok(Box::new(MacosHotkeySubscription {
         manager,
         toggle_id: plan.toggle_id,
+        toggle_pressed: AtomicBool::new(false),
         compact_id: plan.compact_id,
         pause_id: plan.pause_id,
         queue_id: plan.queue_id,
@@ -567,6 +586,50 @@ mod tests {
             mouse_trigger_to_cg_button(MouseTriggerButton::SideForwardHold),
             Some(4)
         );
+    }
+
+    #[test]
+    fn toggle_edges_preserve_rapid_taps_and_ignore_repeat_presses() {
+        use cbx_model::HotkeyTriggerMode;
+        use cbx_platform_shared::{HotkeyTriggerStateMachine, TriggerOutcome};
+
+        let pressed = AtomicBool::new(false);
+        let mut trigger = HotkeyTriggerStateMachine::new();
+        let start = Instant::now();
+        for (index, expected) in [
+            TriggerOutcome::Show,
+            TriggerOutcome::Hide,
+            TriggerOutcome::Show,
+            TriggerOutcome::Hide,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let press_at = start + Duration::from_millis(index as u64 * 40);
+            assert_eq!(
+                toggle_hotkey_edge(&pressed, HotKeyState::Pressed),
+                Some(HotkeyEventKind::TogglePanelPressed)
+            );
+            assert_eq!(
+                trigger.on_hotkey_pressed(HotkeyTriggerMode::SmartHybrid, press_at),
+                expected
+            );
+            assert_eq!(toggle_hotkey_edge(&pressed, HotKeyState::Pressed), None);
+
+            assert_eq!(
+                toggle_hotkey_edge(&pressed, HotKeyState::Released),
+                Some(HotkeyEventKind::TogglePanelReleased)
+            );
+            assert_eq!(
+                trigger.on_modifier_tick(
+                    HotkeyTriggerMode::SmartHybrid,
+                    false,
+                    500,
+                    press_at + Duration::from_millis(20),
+                ),
+                TriggerOutcome::None
+            );
+        }
     }
 
     #[test]

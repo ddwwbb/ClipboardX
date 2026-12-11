@@ -70,6 +70,8 @@ unsafe extern "C" {
 
 unsafe extern "C" {
     fn renamex_np(from: *const c_char, to: *const c_char, flags: u32) -> i32;
+    fn mi_collect(force: bool);
+    fn malloc_zone_pressure_relief(zone: *mut c_void, goal: usize) -> usize;
     fn signal(sig: c_int, handler: usize) -> usize;
     fn raise(sig: c_int) -> c_int;
     fn pipe(fds: *mut c_int) -> c_int;
@@ -286,4 +288,25 @@ pub(crate) fn show_confirm_dialog(
     }
 
     run_osascript_confirm_fallback(title, message, confirm_label)
+}
+
+/// Reclaims idle allocator pages back to the macOS kernel without disturbing live allocations or
+/// warm GPU window state:
+/// 1. Forces `mimalloc` (`mi_collect(true)`) to sweep deferred frees and purge unused arena pages.
+/// 2. Advises Darwin `libmalloc` (`malloc_zone_pressure_relief(NULL, 0)`) to release free pages
+///    across all system malloc zones (AppKit, CoreGraphics, CoreText, SQLite).
+pub(crate) fn trim_macos_working_set() -> usize {
+    // Keep a direct reference to `mimalloc` so `libmimalloc.a` is always linked for `mi_collect`.
+    let _ = std::mem::size_of::<mimalloc::MiMalloc>();
+
+    // SAFETY: `mi_collect(true)` is a thread-safe mimalloc C API that collects retired pages and
+    // purges unused arena segments back to the OS without invalidating active allocations.
+    unsafe {
+        mi_collect(true);
+    }
+
+    // SAFETY: `malloc_zone_pressure_relief(NULL, 0)` is a thread-safe public macOS 10.7+ API
+    // (`<malloc/malloc.h>`). Passing `NULL` targets all registered system malloc zones and `goal = 0`
+    // releases as many unused pages as possible without affecting live allocations.
+    unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) }
 }

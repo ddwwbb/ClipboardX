@@ -145,7 +145,7 @@ fn render_transform_chip_row(
                 .text_color(palette.text_secondary)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, win, cx| {
-                    cb(ContextMenuAction::ClipCleanPaste { id, kind }, win, cx);
+                    cb(ContextMenuAction::CleanPaste { id, kind }, win, cx);
                 })
                 .child(div().truncate().child(label)),
         );

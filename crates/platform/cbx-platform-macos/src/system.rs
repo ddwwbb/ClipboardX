@@ -388,7 +388,12 @@ impl SystemBackend for MacosSystemBackend {
         query_unix_utc_offset_seconds()
     }
 
-    fn trim_process_working_set(&self) {}
+    fn trim_process_working_set(&self) {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = vision_sec::trim_macos_working_set();
+        }
+    }
 
     fn atomic_swap_directories(&self, a: &Path, b: &Path) -> io::Result<()> {
         if a == b {
@@ -673,5 +678,16 @@ mod tests {
             res,
             Err(OcrError::Inference(ref msg)) if msg == "macOS Vision OCR timed out"
         ));
+    }
+
+    #[test]
+    fn trim_process_working_set_invokes_mimalloc_and_darwin_malloc_relief_safely() {
+        let mut scratch: Vec<Vec<u8>> = (0..16).map(|i| vec![i as u8; 64 * 1024]).collect();
+        assert_eq!(scratch.len(), 16);
+        scratch.clear();
+        scratch.shrink_to_fit();
+
+        let backend = MacosSystemBackend::new();
+        backend.trim_process_working_set();
     }
 }

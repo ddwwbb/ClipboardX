@@ -306,12 +306,11 @@ impl HistoryPanel {
     pub(super) fn render_quick_tag_filter_strip(
         &self,
         slim_visual: bool,
-        is_accounts: bool,
         ui_scale: f32,
         palette: &ThemePalette,
         cx: &mut Context<'_, Self>,
     ) -> Option<AnyElement> {
-        if is_accounts || slim_visual {
+        if slim_visual {
             return None;
         }
         let snap = self.runtime.render_snapshot();

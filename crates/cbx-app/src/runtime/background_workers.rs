@@ -13,10 +13,8 @@ use cbx_engine::{
     ClipboardCoalescer, CoalesceDecision, CoreEngineActor, DEFAULT_IMAGE_STAGING_MAX_BYTES,
     DEFAULT_IMAGE_STAGING_MAX_FILES, DEFAULT_IMAGE_STAGING_MIN_AGE_SECS, ImagePasteStaging,
 };
-use cbx_model::UpdateClient;
 use cbx_model::{
     AppConfig, ClipItemId, ClipKind, ClipboardPayload, SingleInstanceWakeup, SoundCue,
-    UpdateChannel,
 };
 use cbx_ocr::{ChildCommandConfigurator, resolve_active_provider_with_configurator};
 use cbx_platform::{
@@ -24,15 +22,11 @@ use cbx_platform::{
     load_image_file_as_png_bytes, poll_single_instance_wakeup, single_image_file_path_from_payload,
 };
 use cbx_shell_fsm::SequentialPasteQueue;
-use cbx_updater::GitHubUpdateClient;
 
 use super::config_persister::should_skip_captured_payload;
-use super::{UiEvent, UiWakeupSlot, UpdateStatus, trigger_ui_wakeup};
+use super::{UiEvent, UiWakeupSlot, trigger_ui_wakeup};
 
 const NATIVE_OCR_WORKER_TIMEOUT: Duration = Duration::from_secs(30);
-const UPDATE_CHECK_STARTUP_DELAY: Duration = Duration::from_secs(15);
-const UPDATE_CHECK_RETRY_DELAY: Duration = Duration::from_secs(180);
-const UPDATE_CHECK_PERIODIC_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 pub(super) struct ClipboardWatcherDeps {
     pub(super) platform: Arc<PlatformBundle>,
@@ -178,90 +172,6 @@ fn payload_coalesce_fingerprint(payload: &ClipboardPayload) -> String {
             format!("f:{}:{hash:016x}", paths.len())
         }
     }
-}
-
-fn next_periodic_update_delay(is_first_attempt: bool, failed: bool) -> Duration {
-    if is_first_attempt && failed {
-        UPDATE_CHECK_RETRY_DELAY
-    } else {
-        UPDATE_CHECK_PERIODIC_INTERVAL
-    }
-}
-
-pub(super) fn spawn_periodic_update_check(
-    platform: Arc<PlatformBundle>,
-    config: Arc<Mutex<AppConfig>>,
-    status_arc: Arc<Mutex<UpdateStatus>>,
-    ui_tx: Sender<UiEvent>,
-    ui_wakeup: UiWakeupSlot,
-) {
-    thread::Builder::new()
-        .name("clipboardx-periodic-update".to_owned())
-        .spawn(move || {
-            let mut next_sleep = UPDATE_CHECK_STARTUP_DELAY;
-            let mut is_first_attempt = true;
-
-            loop {
-                thread::sleep(next_sleep);
-
-                let (enabled, channel, ignored_version) = config
-                    .lock()
-                    .map(|c| {
-                        (
-                            c.background_auto_update,
-                            c.update_channel,
-                            c.ignored_update_version.clone(),
-                        )
-                    })
-                    .unwrap_or((false, UpdateChannel::Stable, None));
-
-                let already_actionable = status_arc.lock().is_ok_and(|s| {
-                    matches!(
-                        *s,
-                        UpdateStatus::Checking
-                            | UpdateStatus::Available(_)
-                            | UpdateStatus::Downloading(_)
-                            | UpdateStatus::ReadyToRestart { .. }
-                    )
-                });
-
-                if !enabled || already_actionable {
-                    is_first_attempt = false;
-                    next_sleep = UPDATE_CHECK_PERIODIC_INTERVAL;
-                    continue;
-                }
-
-                let client = GitHubUpdateClient::new(env!("CARGO_PKG_VERSION"));
-                let failed = match client.check_latest(channel) {
-                    Ok(Some(info)) => {
-                        let clean_found = info.version.trim().trim_start_matches(['v', 'V']);
-                        let is_ignored = ignored_version.as_deref().is_some_and(|ign| {
-                            ign.trim()
-                                .trim_start_matches(['v', 'V'])
-                                .eq_ignore_ascii_case(clean_found)
-                        });
-                        if !is_ignored {
-                            if let Ok(mut s) = status_arc.lock() {
-                                *s = UpdateStatus::Available(info);
-                            }
-                            let _ = ui_tx.send(UiEvent::UpdateStateChanged);
-                            trigger_ui_wakeup(&ui_wakeup);
-                        }
-                        false
-                    }
-                    Ok(None) => false,
-                    Err(err) => {
-                        tracing::debug!(error = %err, "background update check skipped");
-                        true
-                    }
-                };
-
-                platform.system.trim_process_working_set();
-                next_sleep = next_periodic_update_delay(is_first_attempt, failed);
-                is_first_attempt = false;
-            }
-        })
-        .ok();
 }
 
 /// Prunes `data_dir/paste_staging` against the default file-count and total-byte budgets while
@@ -745,27 +655,6 @@ mod tests {
         ));
         let retry = rx.try_recv().expect("retried OCR request");
         assert!(queue.lock().expect("OCR queue").is_current(retry));
-    }
-
-    #[test]
-    fn periodic_update_check_delay_policy_retries_startup_failure_then_runs_every_six_hours() {
-        assert_eq!(UPDATE_CHECK_STARTUP_DELAY, Duration::from_secs(15));
-        assert_eq!(
-            next_periodic_update_delay(true, true),
-            Duration::from_secs(180)
-        );
-        assert_eq!(
-            next_periodic_update_delay(true, false),
-            Duration::from_secs(6 * 60 * 60)
-        );
-        assert_eq!(
-            next_periodic_update_delay(false, true),
-            Duration::from_secs(6 * 60 * 60)
-        );
-        assert_eq!(
-            next_periodic_update_delay(false, false),
-            Duration::from_secs(6 * 60 * 60)
-        );
     }
 
     #[test]

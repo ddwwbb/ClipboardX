@@ -294,7 +294,6 @@ impl ShellController {
     ) {
         self.close_hover_preview(cx);
         self.close_tray_menu(cx);
-        self.close_color_loupe_picker(cx);
         self.close_external_context_menu(cx);
 
         let Some((_, ws_view)) = self.active_window.as_ref().cloned() else {
@@ -317,8 +316,7 @@ impl ShellController {
             });
         });
 
-        let keep_no_activate = self.panel_focus_mode == PanelFocusMode::PassiveOverlay
-            || ws_view.read(cx).hover_expanded_panel;
+        let keep_no_activate = self.panel_focus_mode == PanelFocusMode::PassiveOverlay;
         let activate_popup = !keep_no_activate;
         self.context_popup_opening = true;
         self.context_popup_non_activating = keep_no_activate;

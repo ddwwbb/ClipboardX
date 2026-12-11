@@ -118,7 +118,6 @@ impl HistoryPanel {
         let _ = self.stop_lan_drop_server();
         self.group_popover_open = false;
         self.confirm_clear_open = false;
-        self.color_picker = None;
         self.context_menu = None;
         self.alias_editing_id = None;
         self.group_editing_id = None;
@@ -287,10 +286,7 @@ impl HistoryPanel {
         let summary = self
             .active_index
             .and_then(|ix| self.rows.get(ix))
-            .and_then(|row| match row {
-                RowEntry::Clip(s) => Some(s),
-                RowEntry::Vault(_) => None,
-            })?;
+            .map(|RowEntry::Clip(summary)| summary)?;
         let loaded = self.runtime.engine.load_cold_clip(summary.id).ok()?;
         self.clip_item_to_lan_shared(&loaded)
     }

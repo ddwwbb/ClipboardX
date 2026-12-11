@@ -1,10 +1,8 @@
-//! Headless GPUI regression tests for opt-in search input focus, hover-expanded capsule
-//! auto-collapse resilience under passive OS focus, and slim-mode external context menu
-//! row-anchor locking and dwell handover.
+//! Headless GPUI regression tests for opt-in search input focus, drawer layout transitions,
+//! and slim-mode external context menu row-anchor locking and dwell handover.
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
 
 use cbx_model::{PasteActionMode, SettingsTab};
 use cbx_shell_fsm::SearchFocusTrigger;
@@ -17,7 +15,7 @@ use crate::headless_ui_tests::{
 use crate::shell::AppWorkspaceView;
 
 #[gpui_kit::test]
-fn counterexample_headless_search_opt_in_focus_capsule_hover_collapse_and_slim_context_anchor_lock(
+fn counterexample_headless_search_opt_in_focus_and_slim_context_anchor_lock(
     cx: &mut TestAppContext,
 ) {
     let _serial_guard = acquire_headless_ui_test_lock();
@@ -30,7 +28,6 @@ fn counterexample_headless_search_opt_in_focus_capsule_hover_collapse_and_slim_c
         c.is_compact_mode = true;
         c.paste_mode = PasteActionMode::CopyOnly;
         c.smooth_collapse_animation = false;
-        c.capsule_collapse_delay_ms = 200;
     });
 
     ingest_text(&runtime, "row-zero-clip", "Notes", 1_700_000_001_000);
@@ -62,8 +59,8 @@ fn counterexample_headless_search_opt_in_focus_capsule_hover_collapse_and_slim_c
         "search input must not grab keyboard focus automatically on panel creation"
     );
 
-    // 2. Explicit left-click on `topbar-search-box` focuses search; collapsing into mini-capsule
-    //    immediately clears search focus so subsequent hover-expands have no residual blinking caret.
+    // 2. Explicit left-click on `topbar-search-box` focuses search; resetting host focus on hide
+    //    clears search focus so subsequent summons have no residual blinking caret.
     click_debug_selector(&mut vcx, "topbar-search-box", Modifiers::none());
     redraw_headless(&mut vcx);
     let focused_after_click =
@@ -74,22 +71,19 @@ fn counterexample_headless_search_opt_in_focus_capsule_hover_collapse_and_slim_c
     );
 
     vcx.update(|window, cx| {
-        workspace.update(cx, |ws, cx| ws.enter_mini_capsule_idle(window, cx));
+        history.update(cx, |h, cx| h.focus_panel_host(window, cx));
     });
     redraw_headless(&mut vcx);
-    let focused_after_collapse =
+    let focused_after_hide =
         vcx.update(|window, cx| history.read(cx).test_is_search_focused(window, cx));
     assert!(
-        !focused_after_collapse,
-        "collapsing into mini-capsule must blur search input back to panel root"
+        !focused_after_hide,
+        "hiding panel must blur search input back to panel root"
     );
 
     // 3. Explicit shortcut trigger (`Ctrl/Cmd+F`) focuses search, and pressing `Esc` to clear a
     //    non-empty search query clears both the query text and the search input focus.
     vcx.update(|window, cx| {
-        workspace.update(cx, |ws, cx| {
-            ws.test_simulate_hover_expanded_with_passive_focus(cx);
-        });
         history.update(cx, |h, cx| {
             h.focus_for_trigger(SearchFocusTrigger::ExplicitShortcut, window, cx);
         });
@@ -116,7 +110,6 @@ fn counterexample_headless_search_opt_in_focus_capsule_hover_collapse_and_slim_c
         workspace.update(cx, |ws, cx| {
             ws.open_settings(Some(SettingsTab::GeneralPaste), window, cx);
             ws.exit_settings(window, cx);
-            ws.test_simulate_hover_expanded_with_passive_focus(cx);
         });
     });
     redraw_headless(&mut vcx);
@@ -145,33 +138,9 @@ fn counterexample_headless_search_opt_in_focus_capsule_hover_collapse_and_slim_c
         );
     }
 
-    // 5. Capsule hover-expanded panel with passive OS focus (and unfocused search box) MUST still
-    //    collapse back to the mini-capsule once the pointer leaves for `capsule_collapse_delay_ms`.
-    let leave_t0 = Instant::now();
-    vcx.update(|window, cx| {
-        workspace.update(cx, |ws, cx| {
-            ws.test_simulate_hover_expanded_with_passive_focus(cx);
-            let _ = ws.tick_capsule_hover(leave_t0, Some(false), window, cx);
-            assert!(!ws.test_is_closing_to_capsule_idle());
-            let _ = ws.tick_capsule_hover(
-                leave_t0 + Duration::from_millis(220),
-                Some(false),
-                window,
-                cx,
-            );
-            assert!(
-                ws.test_is_closing_to_capsule_idle(),
-                "hover-expanded panel without explicit search focus must collapse on pointer leave"
-            );
-        });
-    });
-
-    // 6. Slim external context menu anchor locks row highlight until >= 200ms dwell switches row
+    // 5. Slim external context menu anchor locks row highlight until >= 200ms dwell switches row
     //    and emits the target row's hover preview request.
     vcx.update(|window, cx| {
-        workspace.update(cx, |ws, cx| {
-            ws.test_simulate_hover_expanded_with_passive_focus(cx);
-        });
         history.update(cx, |h, cx| {
             h.apply_slim_mode(true, window, cx);
             h.set_external_context_anchor_row(Some(0), cx);
@@ -193,98 +162,6 @@ fn counterexample_headless_search_opt_in_focus_capsule_hover_collapse_and_slim_c
     assert_eq!(
         vcx.read(|cx| history.read(cx).test_external_context_anchor_row()),
         None
-    );
-
-    if let Some(prev) = prior_clip {
-        let _ = runtime.platform.write_clipboard(&prev);
-    }
-    runtime.shutdown_gracefully();
-    runtime.engine.shutdown();
-}
-
-#[gpui_kit::test]
-fn counterexample_headless_fullscreen_screenshot_capsule_restore_and_in_flight_expand_abort(
-    cx: &mut TestAppContext,
-) {
-    let _serial_guard = acquire_headless_ui_test_lock();
-    let dir = IsolatedTestDir::new("fullscreen_screenshot_capsule_restore");
-    let Some(runtime) = build_test_runtime(&dir) else {
-        return;
-    };
-    let prior_clip = runtime.platform.read_clipboard_snapshot().ok().flatten();
-    runtime.update_config(|c| {
-        c.is_compact_mode = true;
-        c.paste_mode = PasteActionMode::CopyOnly;
-    });
-
-    ingest_text(
-        &runtime,
-        "screenshot-test-clip",
-        "WeChat",
-        1_700_000_010_000,
-    );
-
-    cx.update(gpui_kit::init);
-    let ws_slot: Rc<RefCell<Option<gpui_kit::Entity<AppWorkspaceView>>>> =
-        Rc::new(RefCell::new(None));
-    let ws_capture = Rc::clone(&ws_slot);
-    let rt = Rc::clone(&runtime);
-    let handle = cx.open_window(size(px(360.0), px(540.0)), move |window, cx| {
-        let view = cx.new(|cx| AppWorkspaceView::new_standalone(rt, window, cx));
-        *ws_capture.borrow_mut() = Some(view.clone());
-        gpui_kit::base::Root::new(view, window, cx).bg(gpui_kit::transparent_black())
-    });
-    let Some(workspace) = ws_slot.borrow_mut().take() else {
-        return;
-    };
-    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
-    redraw_headless(&mut vcx);
-
-    // 1. Reproduces the exact same-frame async race where `restore_full_panel` queued an async
-    //    `window_geom_task` from `MiniCapsuleIdle` followed immediately by `enter_mini_capsule_idle`:
-    //    `enter_mini_capsule_idle` MUST cancel the in-flight expansion so the capsule never pops open
-    //    into a slim panel on the next tick.
-    vcx.update(|window, cx| {
-        workspace.update(cx, |ws, cx| {
-            ws.test_enter_capsule_stage_immediate(cx);
-            ws.restore_full_panel(true, false, window, cx);
-            ws.enter_mini_capsule_idle(window, cx);
-        });
-    });
-    vcx.run_until_parked();
-    redraw_headless(&mut vcx);
-    assert!(
-        vcx.read(|cx| workspace.read(cx).test_is_mini_capsule_idle()),
-        "in-flight full-panel expansion must be aborted when capsule standby is requested immediately"
-    );
-
-    // 2. Verifies silent capsule restoration after a fullscreen / WeChat Alt+A screenshot overlay
-    //    exits keeps the workspace parked in `MiniCapsuleIdle` without expanding or focusing search.
-    vcx.update(|window, cx| {
-        workspace.update(cx, |ws, cx| {
-            ws.restore_full_panel(true, false, window, cx);
-        });
-    });
-    vcx.run_until_parked();
-    redraw_headless(&mut vcx);
-    assert!(!vcx.read(|cx| workspace.read(cx).test_is_mini_capsule_idle()));
-
-    vcx.update(|window, cx| {
-        workspace.update(cx, |ws, cx| {
-            ws.test_prepare_silent_capsule_restore(None, window, cx);
-        });
-    });
-    vcx.run_until_parked();
-    redraw_headless(&mut vcx);
-    assert!(
-        vcx.read(|cx| workspace.read(cx).test_is_mini_capsule_idle()),
-        "silent fullscreen/screenshot capsule restore must park directly in MiniCapsuleIdle"
-    );
-
-    let history = vcx.read(|cx| workspace.read(cx).test_history());
-    assert!(
-        !vcx.update(|window, cx| history.read(cx).test_is_search_focused(window, cx)),
-        "silent capsule restore must never focus the search input"
     );
 
     if let Some(prev) = prior_clip {
@@ -573,11 +450,11 @@ fn counterexample_headless_passive_overlay_active_input_promotion_and_type_to_se
 }
 
 #[gpui_kit::test]
-fn counterexample_headless_dual_to_slim_then_immediate_capsule_collapse_preserves_slim_on_reexpand(
+fn counterexample_headless_dual_to_slim_then_immediate_hide_preserves_slim_on_reopen(
     cx: &mut TestAppContext,
 ) {
     let _serial_guard = acquire_headless_ui_test_lock();
-    let dir = IsolatedTestDir::new("dual_to_slim_immediate_capsule_reexpand");
+    let dir = IsolatedTestDir::new("dual_to_slim_immediate_hide_reopen");
     let Some(runtime) = build_test_runtime(&dir) else {
         return;
     };
@@ -619,15 +496,11 @@ fn counterexample_headless_dual_to_slim_then_immediate_capsule_collapse_preserve
         });
     });
 
-    // 3. Reproduces the exact user flow: Dual -> collapse to Slim -> immediately collapse into
-    //    mini-capsule before the 180ms drawer spring settles -> hover/expand capsule again.
-    //    The re-expanded panel MUST remain in Slim mode rather than reverting to Dual-pane.
+    // 3. Collapsing Dual -> Slim commits compact mode immediately at frame 0 even if geometry is
+    //    cancelled before the 180ms drawer spring settles.
     vcx.update(|window, cx| {
         workspace.update(cx, |ws, cx| {
             ws.toggle_compact_animated(window, cx);
-            ws.enter_mini_capsule_idle(window, cx);
-            ws.test_enter_capsule_stage_immediate(cx);
-            ws.restore_full_panel(true, true, window, cx);
         });
     });
     vcx.run_until_parked();
@@ -635,7 +508,7 @@ fn counterexample_headless_dual_to_slim_then_immediate_capsule_collapse_preserve
 
     assert!(
         vcx.read(|cx| history.read(cx).is_slim()),
-        "collapsing dual-pane to slim and immediately parking in capsule must stay slim on re-expand"
+        "collapsing dual-pane to slim must commit slim state immediately at frame 0"
     );
     assert!(
         runtime.snapshot_config().is_compact_mode,
@@ -644,6 +517,61 @@ fn counterexample_headless_dual_to_slim_then_immediate_capsule_collapse_preserve
 
     runtime.shutdown_gracefully();
     runtime.engine.shutdown();
+}
+
+#[gpui_kit::test]
+fn search_box_width_is_continuous_during_drawer_collapse(cx: &mut TestAppContext) {
+    let _serial_guard = acquire_headless_ui_test_lock();
+    let dir = IsolatedTestDir::new("search_box_drawer_collapse");
+    let runtime = build_test_runtime(&dir).expect("test runtime");
+    runtime.update_config(|c| c.is_compact_mode = false);
+    cx.update(gpui_kit::init);
+    let ws_slot = Rc::new(RefCell::new(None));
+    let ws_capture = Rc::clone(&ws_slot);
+    let rt = Rc::clone(&runtime);
+    let handle = cx.open_window(size(px(796.0), px(540.0)), move |window, cx| {
+        let view = cx.new(|cx| AppWorkspaceView::new_standalone(rt, window, cx));
+        *ws_capture.borrow_mut() = Some(view.clone());
+        gpui_kit::base::Root::new(view, window, cx).bg(gpui_kit::transparent_black())
+    });
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+    let workspace = ws_slot.borrow_mut().take().expect("workspace view");
+    let history = vcx.read(|cx| workspace.read(cx).test_history());
+
+    // Freeze the viewport to isolate discrete reflows from the shell's continuous resize.
+    let mut widths_at = |open: Option<f32>| {
+        vcx.update(|_, cx| {
+            history.update(cx, |panel, cx| {
+                panel.set_drawer_transition(
+                    open.map(|open| crate::history::DrawerTransitionVisual {
+                        open,
+                        current_w: 768.0,
+                        slim_w: 336.0,
+                        dual_w: 768.0,
+                    }),
+                    cx,
+                );
+            });
+        });
+        redraw_headless(&mut vcx);
+        ["topbar-search-box", "topbar-search-input-slot"]
+            .map(|selector| f32::from(vcx.debug_bounds(selector).expect(selector).size.width))
+    };
+    let settled_dual = widths_at(None);
+    let last_frame = widths_at(Some(0.0));
+    let frames = [1.0, 0.9999, 0.5, 0.0201, 0.02, 0.0101, 0.01, 0.0001]
+        .map(|open| (open, widths_at(Some(open))));
+    runtime.shutdown_gracefully();
+    runtime.engine.shutdown();
+
+    for (open, [box_width, input_width]) in frames {
+        let [expected_box, expected_input] =
+            std::array::from_fn(|i| last_frame[i] + (settled_dual[i] - last_frame[i]) * open);
+        assert!(
+            (box_width - expected_box).abs() <= 2.0 && (input_width - expected_input).abs() <= 2.0,
+            "search widths at openness {open}: box {box_width} vs {expected_box}, input {input_width} vs {expected_input}",
+        );
+    }
 }
 
 #[gpui_kit::test]
@@ -657,7 +585,6 @@ fn counterexample_headless_brand_pin_slot_hovers_pins_unpins_and_resets_on_escap
     };
     runtime.update_config(|c| {
         c.is_compact_mode = true;
-        c.blur_behavior = cbx_model::WindowBlurBehavior::DockRightCapsule;
         c.smooth_collapse_animation = false;
     });
 
@@ -736,7 +663,7 @@ fn counterexample_headless_brand_pin_slot_hovers_pins_unpins_and_resets_on_escap
     );
     assert!(vcx.debug_bounds("topbar-brand-logo-icon").is_some());
 
-    // 6. Settings -> Window & Sticker retains strictly 2 blur behavior options (no permanent KeepOpen).
+    // 6. Settings -> Window & Sticker keeps popup positioning and omits retired floating-capsule controls.
     vcx.update(|window, cx| {
         workspace.update(cx, |ws, cx| {
             ws.open_settings(Some(SettingsTab::WindowSticker), window, cx);
@@ -744,11 +671,26 @@ fn counterexample_headless_brand_pin_slot_hovers_pins_unpins_and_resets_on_escap
     });
     vcx.run_until_parked();
     redraw_headless(&mut vcx);
-    assert!(vcx.debug_bounds("win-blur-seg-0").is_some());
-    assert!(vcx.debug_bounds("win-blur-seg-1").is_some());
+    assert!(vcx.debug_bounds("popup-pos-seg-0").is_some());
     assert!(
-        vcx.debug_bounds("win-blur-seg-2").is_none(),
-        "permanent KeepOpen option must not appear in Settings"
+        vcx.debug_bounds("win-blur-seg-0").is_none(),
+        "retired floating-capsule blur behavior selector must not appear in Settings"
+    );
+    assert!(
+        vcx.debug_bounds("capsule-expand-seg-0").is_none(),
+        "retired floating-capsule expand trigger selector must not appear in Settings"
+    );
+    assert!(
+        vcx.debug_bounds("capsule-delay-seg-0").is_none(),
+        "retired floating-capsule collapse delay selector must not appear in Settings"
+    );
+    assert!(
+        vcx.debug_bounds("toggle-edge-snap").is_none(),
+        "retired floating-capsule edge snap toggle must not appear in Settings"
+    );
+    assert!(
+        vcx.debug_bounds("toggle-hide-capsule-fullscreen").is_none(),
+        "retired fullscreen capsule toggle must not appear in Settings"
     );
 
     // 7. Settings -> General & Paste exposes opt-in copy & paste sound cue switches (off by default).
@@ -852,9 +794,6 @@ fn counterexample_headless_passive_overlay_batch_mode_never_flashes_away_and_cle
     assert!(vcx.read(|cx| history.read(cx).test_is_batch_manage_mode()));
 
     let passive_poll = cbx_shell_fsm::TransientPopoverPollInput {
-        in_capsule: false,
-        closing_to_idle: false,
-        hover_expanded: false,
         focus_mode: cbx_shell_fsm::PanelFocusMode::PassiveOverlay,
         passive_hook_supported: true,
         now_focused: false,
@@ -903,311 +842,6 @@ fn counterexample_headless_passive_overlay_batch_mode_never_flashes_away_and_cle
     assert!(!vcx.read(|cx| history.read(cx).test_is_batch_manage_mode()));
     assert_eq!(vcx.read(|cx| history.read(cx).test_visible_clip_count()), 2);
     assert!(runtime.render_snapshot().revision > rev_before);
-
-    runtime.shutdown_gracefully();
-    runtime.engine.shutdown();
-}
-
-#[gpui_kit::test]
-fn counterexample_headless_capsule_hover_scale_persists_and_mid_close_reverses_continuously(
-    cx: &mut TestAppContext,
-) {
-    let _serial_guard = acquire_headless_ui_test_lock();
-    let dir = IsolatedTestDir::new("capsule_hover_scale_and_reversal");
-    let Some(runtime) = build_test_runtime(&dir) else {
-        return;
-    };
-    runtime.update_config(|c| {
-        c.is_compact_mode = true;
-        c.capsule_expand_trigger = cbx_model::CapsuleExpandTrigger::Click;
-        c.capsule_collapse_delay_ms = 0;
-    });
-
-    cx.update(gpui_kit::init);
-    let ws_slot: Rc<RefCell<Option<gpui_kit::Entity<AppWorkspaceView>>>> =
-        Rc::new(RefCell::new(None));
-    let ws_capture = Rc::clone(&ws_slot);
-    let rt = Rc::clone(&runtime);
-    let handle = cx.open_window(size(px(360.0), px(540.0)), move |window, cx| {
-        let view = cx.new(|cx| AppWorkspaceView::new_standalone(rt, window, cx));
-        *ws_capture.borrow_mut() = Some(view.clone());
-        gpui_kit::base::Root::new(view, window, cx).bg(gpui_kit::transparent_black())
-    });
-    let Some(workspace) = ws_slot.borrow_mut().take() else {
-        return;
-    };
-    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
-    redraw_headless(&mut vcx);
-
-    // 1. In `MiniCapsuleIdle` (Click trigger), hovering over the capsule must target the hovered
-    //    scale (`CAPSULE_HOVER_ICON_SCALE`) and hold it across repeated ticks rather than snapping
-    //    back to `1.0` once `CAPSULE_HOVER_SPRING_MS` elapses; leaving must retarget `1.0`.
-    let t0 = Instant::now();
-    vcx.update(|window, cx| {
-        workspace.update(cx, |ws, cx| {
-            ws.test_enter_capsule_stage_immediate(cx);
-            let _ = ws.tick_capsule_hover(t0, Some(true), window, cx);
-        });
-    });
-    assert!(
-        (vcx.read(|cx| workspace.read(cx).test_capsule_scale_target())
-            - cbx_ui_primitives::MotionSpec::CAPSULE_HOVER_ICON_SCALE)
-            .abs()
-            < 1e-4,
-        "hovering idle capsule must retarget continuous hover scale"
-    );
-    vcx.update(|window, cx| {
-        workspace.update(cx, |ws, cx| {
-            let _ = ws.tick_capsule_hover(t0 + Duration::from_millis(300), Some(true), window, cx);
-        });
-    });
-    assert!(
-        (vcx.read(|cx| workspace.read(cx).test_capsule_scale_target())
-            - cbx_ui_primitives::MotionSpec::CAPSULE_HOVER_ICON_SCALE)
-            .abs()
-            < 1e-4,
-        "hover scale target must remain hovered past 180ms without snapping back to 1.0"
-    );
-    vcx.update(|window, cx| {
-        workspace.update(cx, |ws, cx| {
-            let _ = ws.tick_capsule_hover(t0 + Duration::from_millis(340), Some(false), window, cx);
-        });
-    });
-    assert!(
-        (vcx.read(|cx| workspace.read(cx).test_capsule_scale_target()) - 1.0).abs() < 1e-4,
-        "leaving idle capsule must smoothly retarget scale back to 1.0"
-    );
-
-    // 2. Switch to Hover trigger, start collapsing a hover-expanded panel, and immediately
-    //    re-enter the shrinking panel: collapse must reverse into an active expand morph with
-    //    continuous `capsule_openness` rather than continuing to shrink into a stuck-closed capsule.
-    runtime.update_config(|c| {
-        c.capsule_expand_trigger = cbx_model::CapsuleExpandTrigger::Hover;
-    });
-    let t1 = Instant::now();
-    vcx.update(|window, cx| {
-        workspace.update(cx, |ws, cx| {
-            ws.refresh_events(false, true, false, false, window, cx);
-            ws.test_simulate_hover_expanded_with_passive_focus(cx);
-            let _ = ws.tick_capsule_hover(t1, Some(false), window, cx);
-        });
-    });
-    assert!(
-        vcx.read(|cx| workspace.read(cx).test_is_closing_to_capsule_idle()),
-        "leaving hover-expanded panel with 0ms delay must start closing morph"
-    );
-    let openness_before = vcx
-        .read(|cx| workspace.read(cx).test_morph_openness())
-        .unwrap_or(0.0);
-    assert!(
-        openness_before > 0.0,
-        "closing morph must expose continuous openness"
-    );
-
-    vcx.update(|window, cx| {
-        workspace.update(cx, |ws, cx| {
-            let _ = ws.tick_capsule_hover(t1 + Duration::from_millis(40), Some(true), window, cx);
-        });
-    });
-    assert!(
-        !vcx.read(|cx| workspace.read(cx).test_is_closing_to_capsule_idle()),
-        "re-entering a closing panel must immediately reverse collapse into expansion"
-    );
-    assert!(
-        vcx.read(|cx| workspace.read(cx).test_morph_openness())
-            .is_some(),
-        "mid-close reversal must keep continuous capsule_openness instead of snapping blend"
-    );
-
-    runtime.shutdown_gracefully();
-    runtime.engine.shutdown();
-}
-
-#[gpui_kit::test]
-fn hotkey_triple_press_reexpands_during_collapse_handoff_and_settled_capsule(
-    cx: &mut TestAppContext,
-) {
-    use cbx_model::HotkeyTriggerMode;
-    use cbx_platform::{HotkeyTriggerStateMachine, TriggerOutcome};
-
-    use crate::runtime::sync_trigger_visibility;
-
-    let _serial_guard = acquire_headless_ui_test_lock();
-    let dir = IsolatedTestDir::new("hotkey_triple_press_reexpand");
-    let Some(runtime) = build_test_runtime(&dir) else {
-        return;
-    };
-    runtime.update_config(|c| {
-        c.blur_behavior = cbx_model::WindowBlurBehavior::DockRightCapsule;
-        c.popup_position = cbx_model::WindowPopupPosition::FollowCursor;
-        c.hotkey_trigger_mode = HotkeyTriggerMode::SmartHybrid;
-        c.capsule_expand_trigger = cbx_model::CapsuleExpandTrigger::Hover;
-        c.capsule_collapse_delay_ms = 0;
-    });
-
-    cx.update(gpui_kit::init);
-    let ws_slot: Rc<RefCell<Option<gpui_kit::Entity<AppWorkspaceView>>>> =
-        Rc::new(RefCell::new(None));
-    let ws_capture = Rc::clone(&ws_slot);
-    let rt = Rc::clone(&runtime);
-    let handle = cx.open_window(size(px(720.0), px(520.0)), move |window, cx| {
-        let view = cx.new(|cx| AppWorkspaceView::new_standalone(rt, window, cx));
-        *ws_capture.borrow_mut() = Some(view.clone());
-        gpui_kit::base::Root::new(view, window, cx).bg(gpui_kit::transparent_black())
-    });
-    let Some(workspace) = ws_slot.borrow_mut().take() else {
-        return;
-    };
-    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
-    redraw_headless(&mut vcx);
-
-    let mut sm = HotkeyTriggerStateMachine::new();
-    let t0 = Instant::now();
-
-    let press_toggle = |sm: &mut HotkeyTriggerStateMachine,
-                        vcx: &mut VisualTestContext,
-                        workspace: &gpui_kit::Entity<AppWorkspaceView>,
-                        at: Instant| {
-        let panel_visible = vcx.read(|cx| workspace.read(cx).is_panel_open_or_expanding());
-        sync_trigger_visibility(sm, panel_visible);
-        let outcome = sm.on_hotkey_pressed(HotkeyTriggerMode::SmartHybrid, at);
-        match outcome {
-            TriggerOutcome::Show => {
-                vcx.update(|window, cx| {
-                    workspace.update(cx, |ws, cx| ws.restore_full_panel(true, false, window, cx));
-                });
-                sm.mark_shown();
-                let _ = sm.on_modifier_tick(
-                    HotkeyTriggerMode::SmartHybrid,
-                    false,
-                    500,
-                    at + Duration::from_millis(60),
-                );
-            }
-            TriggerOutcome::Hide => {
-                vcx.update(|window, cx| {
-                    workspace.update(cx, |ws, cx| ws.enter_mini_capsule_idle(window, cx));
-                });
-                sm.mark_hidden();
-            }
-            TriggerOutcome::None => {}
-        }
-        outcome
-    };
-
-    // Start in settled mini-capsule standby.
-    vcx.update(|_, cx| {
-        workspace.update(cx, |ws, cx| ws.test_enter_capsule_stage_immediate(cx));
-    });
-    assert!(!vcx.read(|cx| workspace.read(cx).is_panel_open_or_expanding()));
-
-    // Cycle A: Press 1 expands -> Press 2 collapses -> Press 3 mid-collapse MUST reverse and expand.
-    assert_eq!(
-        press_toggle(&mut sm, &mut vcx, &workspace, t0),
-        TriggerOutcome::Show
-    );
-    vcx.run_until_parked();
-    redraw_headless(&mut vcx);
-    assert!(
-        vcx.read(|cx| workspace.read(cx).is_panel_open_or_expanding()),
-        "1st hotkey press must expand from mini-capsule"
-    );
-
-    assert_eq!(
-        press_toggle(
-            &mut sm,
-            &mut vcx,
-            &workspace,
-            t0 + Duration::from_millis(400)
-        ),
-        TriggerOutcome::Hide
-    );
-    assert!(
-        vcx.read(|cx| workspace.read(cx).test_is_closing_to_capsule_idle()),
-        "2nd hotkey press must start collapse morph"
-    );
-    assert!(
-        !vcx.read(|cx| workspace.read(cx).is_panel_open_or_expanding()),
-        "collapsing panel must report closed so 3rd press expands instead of swallowing Hide"
-    );
-
-    assert_eq!(
-        press_toggle(
-            &mut sm,
-            &mut vcx,
-            &workspace,
-            t0 + Duration::from_millis(620)
-        ),
-        TriggerOutcome::Show
-    );
-    assert!(
-        vcx.read(|cx| workspace.read(cx).is_panel_open_or_expanding()),
-        "3rd hotkey press during collapse morph must immediately reverse into expansion"
-    );
-    assert!(
-        !vcx.read(|cx| workspace.read(cx).test_is_closing_to_capsule_idle()),
-        "3rd hotkey press must clear closing_to_idle morph"
-    );
-
-    // Cycle B: Collapse reaches `ShrinkingToCapsule` async OS resize handoff -> next press MUST
-    // cancel the shrink handoff and expand instead of returning early on `pending_stage_transition`.
-    vcx.update(|_, cx| {
-        workspace.update(cx, |ws, cx| {
-            ws.test_simulate_shrinking_to_capsule_handoff(cx)
-        });
-    });
-    assert!(
-        !vcx.read(|cx| workspace.read(cx).is_panel_open_or_expanding()),
-        "ShrinkingToCapsule handoff must report panel closed"
-    );
-    assert_eq!(
-        press_toggle(
-            &mut sm,
-            &mut vcx,
-            &workspace,
-            t0 + Duration::from_millis(950)
-        ),
-        TriggerOutcome::Show
-    );
-    vcx.run_until_parked();
-    redraw_headless(&mut vcx);
-    assert!(
-        vcx.read(|cx| workspace.read(cx).is_panel_open_or_expanding()),
-        "hotkey press during ShrinkingToCapsule handoff must cancel shrink and expand"
-    );
-    assert!(
-        !vcx.read(|cx| workspace.read(cx).test_is_mini_capsule_idle()),
-        "expanded panel must leave MiniCapsuleIdle after cancelling ShrinkingToCapsule"
-    );
-
-    // Cycle C: Press 4 collapses -> settle to MiniCapsuleIdle -> Press 5 expands cleanly.
-    assert_eq!(
-        press_toggle(
-            &mut sm,
-            &mut vcx,
-            &workspace,
-            t0 + Duration::from_millis(1400)
-        ),
-        TriggerOutcome::Hide
-    );
-    vcx.update(|_, cx| {
-        workspace.update(cx, |ws, cx| ws.test_enter_capsule_stage_immediate(cx));
-    });
-    assert_eq!(
-        press_toggle(
-            &mut sm,
-            &mut vcx,
-            &workspace,
-            t0 + Duration::from_millis(2000)
-        ),
-        TriggerOutcome::Show
-    );
-    vcx.run_until_parked();
-    redraw_headless(&mut vcx);
-    assert!(
-        vcx.read(|cx| workspace.read(cx).is_panel_open_or_expanding()),
-        "subsequent hotkey press after settled collapse must expand cleanly"
-    );
 
     runtime.shutdown_gracefully();
     runtime.engine.shutdown();

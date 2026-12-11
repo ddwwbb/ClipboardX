@@ -606,7 +606,10 @@ mod tests {
         assert!(is_reserved_system_hotkey("Win+L"));
         assert!(is_reserved_system_hotkey("Ctrl+Alt+Delete"));
         assert!(!is_reserved_system_hotkey("Win+V"));
+        assert!(!is_reserved_system_hotkey("Ctrl+`"));
+        assert!(!is_reserved_system_hotkey("Control+`"));
         assert!(parse_hotkey("Alt+V").is_ok());
+        assert_eq!(parse_hotkey("Ctrl+`")?, parse_hotkey("Control+`")?);
 
         let mut sm = HotkeyTriggerStateMachine::new();
         let t0 = Instant::now();

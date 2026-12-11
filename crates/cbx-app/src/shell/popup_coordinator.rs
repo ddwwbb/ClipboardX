@@ -1,6 +1,6 @@
 //! Pooled hover-preview popup positioning, Safe Hover Triangle corridor coordination,
-//! custom GPUI tray menu lifecycle, tray backoff recovery, fullscreen capsule auto-hide,
-//! and independent desktop pin-sticker windows.
+//! custom GPUI tray menu lifecycle, tray backoff recovery, and independent desktop
+//! pin-sticker windows.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -8,13 +8,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cbx_model::{
-    AppConfig, AppWindowRole, ClipItemId, ClipKind, HoverPopupPlacement, SmartSubtype, TrayAction,
-    WindowBlurBehavior,
+    AppWindowRole, ClipItemId, ClipKind, HoverPopupPlacement, SmartSubtype, TrayAction,
 };
 use cbx_shell_fsm::{
-    FullscreenCapsuleAction, HoverBridgeAction, HoverPopupLayoutInput, PanelFocusMode,
-    compute_hover_card_screen_rect, estimate_hover_popup_on_left,
-    evaluate_fullscreen_capsule_action, next_hover_bridge_action,
+    HoverBridgeAction, HoverPopupLayoutInput, compute_hover_card_screen_rect,
+    estimate_hover_popup_on_left, next_hover_bridge_action,
 };
 use cbx_ui_primitives::is_blind_dragging;
 use gpui_kit::prelude::*;
@@ -31,9 +29,9 @@ use crate::platform_bridge::{
 };
 use crate::runtime::UiEvent;
 use crate::shell::effect_executor::{
-    MainWindowShowAction, bump_effect_gen, compute_initial_tray_menu_bounds,
-    compute_logical_popup_bounds, schedule_hover_popup_hide, schedule_main_window_placement,
-    schedule_pin_sticker_window_config, schedule_transient_tray_popup_config,
+    bump_effect_gen, compute_initial_tray_menu_bounds, compute_logical_popup_bounds,
+    schedule_hover_popup_hide, schedule_pin_sticker_window_config,
+    schedule_transient_tray_popup_config,
 };
 use crate::shell::hover_preview::{
     HOVER_CARD_GAP, HOVER_POPUP_CANVAS_HEIGHT, HOVER_POPUP_CANVAS_WIDTH, HoverPreviewPopupView,
@@ -44,13 +42,8 @@ use crate::shell::pin_sticker::{
     next_cascade_offset, pin_window_total_size,
 };
 use crate::shell::tray_menu::{TRAY_MENU_HEIGHT, TRAY_MENU_WIDTH, TrayMenuCommand, TrayMenuView};
-use crate::shell::{
-    FloatingStage, HOVER_OPEN_DEBOUNCE_MS, HOVER_SCRUB_COALESCE_MS, ShellController,
-};
+use crate::shell::{HOVER_OPEN_DEBOUNCE_MS, HOVER_SCRUB_COALESCE_MS, ShellController};
 use crate::t;
-
-/// Minimum interval between `is_fullscreen_app_active()` probes to keep standby polling cheap.
-const FULLSCREEN_CHECK_INTERVAL_MS: u64 = 500;
 
 impl ShellController {
     /// Reconciles `cfg.show_tray_icon` and runs bounded exponential-backoff recovery when startup
@@ -89,119 +82,6 @@ impl ShellController {
         }
     }
 
-    /// Automatically hides the docked mini-capsule while a fullscreen game or video owns the
-    /// screen and restores it once the fullscreen session ends.
-    pub(super) fn sync_fullscreen_capsule_visibility(
-        &mut self,
-        cfg: &AppConfig,
-        now: Instant,
-        cx: &mut App,
-    ) {
-        let is_capsule_idle = !self.main_window_hidden
-            && self
-                .active_window
-                .as_ref()
-                .is_some_and(|(_, view)| view.read(cx).is_quiet_capsule_idle());
-
-        let effective_blur = crate::platform_bridge::effective_blur_behavior(cfg);
-        if !self.capsule_hidden_for_fullscreen
-            && (!cfg.hide_capsule_in_fullscreen
-                || effective_blur != WindowBlurBehavior::DockRightCapsule
-                || !is_capsule_idle)
-        {
-            return;
-        }
-
-        if self.last_fullscreen_check_at.is_some_and(|last| {
-            now.saturating_duration_since(last)
-                < Duration::from_millis(FULLSCREEN_CHECK_INTERVAL_MS)
-        }) {
-            return;
-        }
-        self.last_fullscreen_check_at = Some(now);
-
-        let fullscreen_active = if cfg.hide_capsule_in_fullscreen
-            && effective_blur == WindowBlurBehavior::DockRightCapsule
-        {
-            self.runtime
-                .platform
-                .window_focus
-                .is_fullscreen_app_active()
-        } else {
-            false
-        };
-
-        match evaluate_fullscreen_capsule_action(
-            cfg.hide_capsule_in_fullscreen,
-            effective_blur,
-            is_capsule_idle,
-            self.capsule_hidden_for_fullscreen,
-            fullscreen_active,
-        ) {
-            FullscreenCapsuleAction::None => {}
-            FullscreenCapsuleAction::HideCapsule => {
-                self.hide_panel(cx);
-                self.capsule_hidden_for_fullscreen = true;
-            }
-            FullscreenCapsuleAction::RestoreCapsule => {
-                self.restore_capsule_from_fullscreen(cx);
-            }
-        }
-    }
-
-    /// Silently restores the docked mini-capsule in-place without expanding to `FullPanel` or
-    /// stealing OS foreground focus after a fullscreen session or screen-capture overlay exits.
-    pub(super) fn restore_capsule_from_fullscreen(&mut self, cx: &mut App) {
-        self.capsule_hidden_for_fullscreen = false;
-        self.close_hover_preview(cx);
-        self.close_external_context_menu(cx);
-        self.runtime
-            .platform
-            .input
-            .set_passive_overlay_key_capture(false);
-        self.panel_focus_mode = PanelFocusMode::PassiveOverlay;
-        self.passive_anchor_target = None;
-        self.last_window_focused = false;
-        self.awaiting_initial_focus = false;
-        self.panel_opened_at = None;
-        self.blur_started_at = None;
-        self.suppress_focus_expand_until = Some(Instant::now() + Duration::from_millis(600));
-
-        if let Some((handle, view)) = self.active_window.as_ref().cloned() {
-            let cursor_pos = self.runtime.platform.display.cursor_screen_pos();
-            let hide_capture = self.runtime.snapshot_config().hide_from_screen_capture;
-            let platform = Arc::clone(&self.runtime.platform);
-            let mut capsule_bounds = None;
-            let alive = handle
-                .update(cx, |_, window, cx| {
-                    platform.window_frame.remember_main_window();
-                    let _ = platform
-                        .window_frame
-                        .set_main_window_capture_protection(hide_capture);
-                    capsule_bounds = view.update(cx, |ws, cx| {
-                        ws.prepare_silent_capsule_restore(cursor_pos, window, cx)
-                    });
-                })
-                .is_ok();
-            if alive {
-                self.main_window_hidden = false;
-                self.pending_open_standby = false;
-                schedule_main_window_placement(
-                    &self.window_placement_gen,
-                    capsule_bounds,
-                    Some(MainWindowShowAction::ShowNoActivate { keep_topmost: true }),
-                    cx,
-                );
-                return;
-            }
-            self.active_window = None;
-            self.main_window_hidden = false;
-            self.runtime.platform.window_frame.reset_main_window();
-        }
-
-        self.park_initial_capsule_standby(cx);
-    }
-
     pub(super) fn close_tray_menu(&mut self, cx: &mut App) {
         let _ = bump_effect_gen(&self.tray_menu_gen);
         self.tray_menu_opening = false;
@@ -227,29 +107,13 @@ impl ShellController {
             TrayAction::ShowOrHide => {
                 self.close_tray_menu(cx);
                 let now = Instant::now();
-                let (is_full_open, is_closing_to_idle) = if self.main_window_hidden {
-                    (false, false)
-                } else {
-                    self.active_window
-                        .as_ref()
-                        .map_or((false, false), |(_, view)| {
-                            let ws = view.read(cx);
-                            (
-                                ws.is_panel_open_or_expanding(),
-                                ws.is_closing_to_capsule_idle(),
-                            )
-                        })
-                };
+                let is_full_open = self.is_full_panel_visible(cx);
                 let dismissed_by_click_down = self.last_blur_dismiss_at.is_some_and(|at| {
                     now.saturating_duration_since(at) < Duration::from_millis(320)
                 });
-                match resolve_tray_toggle_decision(
-                    is_full_open,
-                    is_closing_to_idle,
-                    dismissed_by_click_down,
-                ) {
+                match resolve_tray_toggle_decision(is_full_open, dismissed_by_click_down) {
                     TrayToggleDecision::Dismiss => {
-                        self.dismiss_panel_explicitly(360, cx);
+                        self.dismiss_panel_explicitly(cx);
                     }
                     TrayToggleDecision::AbsorbRecentDismiss => {
                         self.last_blur_dismiss_at = None;
@@ -543,7 +407,6 @@ impl ShellController {
                 ws_entity.update(cx, |ws, cx| {
                     if ws.is_morphing_or_locked()
                         || ws.is_on_settings()
-                        || ws.stage != FloatingStage::FullPanel
                         || !ws.history.read(cx).is_slim()
                     {
                         blocked = true;
@@ -625,7 +488,7 @@ impl ShellController {
                     .unwrap_or(true)
             };
             let spec = HoverPreviewSpec {
-                content: content.clone(),
+                content: Some(content.clone()),
                 geometry: geom,
                 opened_on_left: on_left,
                 anchor_row_center_y: row_center_y,
@@ -746,7 +609,7 @@ impl ShellController {
             Rc::new(RefCell::new(None));
         let built_view_capture = Rc::clone(&built_view_slot);
         let initial_spec = HoverPreviewSpec {
-            content,
+            content: Some(content),
             geometry: geom,
             opened_on_left: initial_on_left,
             anchor_row_center_y: row_center_y,
@@ -1107,7 +970,7 @@ impl ShellController {
     pub(super) fn close_all_pin_stickers(&mut self, cx: &mut App) {
         for (_, handle, view) in self.pin_stickers.drain(..) {
             let _ = handle.update(cx, |_, window, cx| {
-                view.update(cx, |v, cx| v.release_gpu_resources(Some(window), cx));
+                view.update(cx, |v, cx| v.release_gpu_resources(cx));
                 window.remove_window();
             });
         }
@@ -1123,12 +986,11 @@ enum TrayToggleDecision {
 
 const fn resolve_tray_toggle_decision(
     is_full_open: bool,
-    is_closing_to_idle: bool,
     dismissed_by_click_down: bool,
 ) -> TrayToggleDecision {
     if is_full_open {
         TrayToggleDecision::Dismiss
-    } else if is_closing_to_idle || dismissed_by_click_down {
+    } else if dismissed_by_click_down {
         TrayToggleDecision::AbsorbRecentDismiss
     } else {
         TrayToggleDecision::Show
@@ -1142,19 +1004,15 @@ mod tests {
     #[test]
     fn tray_toggle_decision_handles_open_hidden_and_mousedown_dismiss_race() {
         assert_eq!(
-            resolve_tray_toggle_decision(false, false, false),
+            resolve_tray_toggle_decision(false, false),
             TrayToggleDecision::Show
         );
         assert_eq!(
-            resolve_tray_toggle_decision(true, false, false),
+            resolve_tray_toggle_decision(true, false),
             TrayToggleDecision::Dismiss
         );
         assert_eq!(
-            resolve_tray_toggle_decision(false, true, false),
-            TrayToggleDecision::AbsorbRecentDismiss
-        );
-        assert_eq!(
-            resolve_tray_toggle_decision(false, false, true),
+            resolve_tray_toggle_decision(false, true),
             TrayToggleDecision::AbsorbRecentDismiss
         );
     }

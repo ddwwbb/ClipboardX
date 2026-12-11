@@ -3,10 +3,9 @@
 use std::time::{Duration, Instant};
 
 use cbx_model::{
-    AppConfig, ClipItemId, ClipKind, ClipboardPayload, FilterTab, HotkeyKeyDecision,
-    PinMoveDirection, ShortcutAction, resolve_panel_shortcut,
+    AppConfig, ClipItemId, ClipKind, ClipboardPayload, HotkeyKeyDecision, PinMoveDirection,
+    ShortcutAction, resolve_panel_shortcut,
 };
-use cbx_platform::AutofillAction;
 use cbx_shell_fsm::SearchFocusTrigger;
 use cbx_ui_primitives::handle_hotkey_key_down;
 use gpui_kit::{App, Context, Focusable, KeyDownEvent, Window};
@@ -27,7 +26,7 @@ pub(crate) fn search_debounce_delay_ms(query: &str) -> u64 {
 }
 
 /// Decides whether `Ctrl/Cmd+Z` should trigger deleted-clip undo rather than native text-input undo:
-/// - Never intercepts while an inline subform (alias/group/content/vault editor) is active.
+/// - Never intercepts while an inline subform (alias/group/content editor) is active.
 /// - Never intercepts while the user is actively typing a non-empty search query in the search box.
 /// - Triggers undo when a valid non-expired undo batch exists and the search box is either unfocused or empty.
 pub(crate) fn should_handle_undo_shortcut(
@@ -178,15 +177,6 @@ impl HistoryPanel {
                 }
                 (self.on_request)(PanelRequest::AfterPaste);
             }
-            RowEntry::Vault(entry) => {
-                let action = if shift {
-                    AutofillAction::PasswordOnly
-                } else {
-                    AutofillAction::FullSequence
-                };
-                self.runtime.execute_vault_autofill(entry.id, action);
-                (self.on_request)(PanelRequest::AfterPaste);
-            }
         }
     }
 
@@ -217,7 +207,7 @@ impl HistoryPanel {
     ) {
         self.context_menu = None;
         match action {
-            ContextMenuAction::ClipPaste { id, plain } => {
+            ContextMenuAction::Paste { id, plain } => {
                 if plain {
                     let _ = self.runtime.execute_paste_with_mode(id, true, false);
                 } else {
@@ -225,93 +215,55 @@ impl HistoryPanel {
                 }
                 (self.on_request)(PanelRequest::AfterPaste);
             }
-            ContextMenuAction::ClipCopyOnly(id) => {
+            ContextMenuAction::CopyOnly(id) => {
                 let _ = self.runtime.execute_paste_with_mode(id, false, true);
                 cx.notify();
             }
-            ContextMenuAction::ClipCopyFilePaths(id) => {
+            ContextMenuAction::CopyFilePaths(id) => {
                 self.copy_file_paths_for_clip(id, cx);
             }
-            ContextMenuAction::ClipCleanPaste { id, kind } => {
+            ContextMenuAction::CleanPaste { id, kind } => {
                 self.clean_paste_text_clip(id, kind, cx);
             }
-            ContextMenuAction::ClipPinToScreen(id) => {
+            ContextMenuAction::PinToScreen(id) => {
                 (self.on_request)(PanelRequest::PinToScreen(id));
                 cx.notify();
             }
-            ContextMenuAction::ClipToggleTopPin { id, is_top_pinned } => {
+            ContextMenuAction::ToggleTopPin { id, is_top_pinned } => {
                 self.toggle_top_pin_and_follow(id, is_top_pinned, cx);
             }
-            ContextMenuAction::ClipMovePinned { id, direction } => {
+            ContextMenuAction::MovePinned { id, direction } => {
                 self.move_pinned_and_follow(id, direction, cx);
             }
-            ContextMenuAction::ClipCopyOcr(ocr_text) => {
+            ContextMenuAction::CopyOcr(ocr_text) => {
                 let payload = ClipboardPayload::Text { plain: ocr_text };
                 let _ = self.runtime.write_clipboard_with_copy_cue(&payload);
                 self.record_copied_feedback("ocr".to_owned(), cx);
             }
-            ContextMenuAction::ClipToggleFavorite(id) => {
+            ContextMenuAction::ToggleFavorite(id) => {
                 self.toggle_favorite_and_notify(id, cx);
             }
-            ContextMenuAction::ClipEditAlias => {
+            ContextMenuAction::EditAlias => {
                 self.begin_alias_edit(window, cx);
             }
-            ContextMenuAction::ClipAssignGroup => {
+            ContextMenuAction::AssignGroup => {
                 self.begin_group_edit(window, cx);
             }
-            ContextMenuAction::ClipEditContent => {
+            ContextMenuAction::EditContent => {
                 self.begin_content_edit(window, cx);
             }
-            ContextMenuAction::ClipDelete(id) => {
+            ContextMenuAction::Delete(id) => {
                 self.delete_clip_with_undo(id, cx);
-            }
-            ContextMenuAction::VaultAutofill { id, action } => {
-                self.runtime.execute_vault_autofill(id, action);
-                (self.on_request)(PanelRequest::AfterPaste);
-            }
-            ContextMenuAction::VaultEdit(row_meta) => {
-                if self.is_slim {
-                    self.toggle_compact(window, cx);
-                }
-                match self.runtime.engine.load_vault_secret(row_meta.id) {
-                    Ok(secret) => {
-                        self.vault_ui.open_edit(&row_meta, &secret, window, cx);
-                        cx.notify();
-                    }
-                    Err(err) => {
-                        tracing::warn!(error = %err, "load vault secret for context edit failed");
-                        self.revealed_vault_secret = None;
-                        self.refresh_items(cx);
-                    }
-                }
-            }
-            ContextMenuAction::VaultDelete(id) => {
-                let _ = self.runtime.engine.delete_vault_entry(id);
-                if self
-                    .revealed_vault_secret
-                    .as_ref()
-                    .is_some_and(|(vid, _)| *vid == id)
-                {
-                    self.revealed_vault_secret = None;
-                }
-                self.refresh_items(cx);
             }
         }
     }
 
-    pub(super) fn is_subform_focused(&self, window: &Window, cx: &App) -> bool {
-        if self.vault_ui.editor_open
-            || self.alias_editing_id.is_some()
+    pub(super) fn is_subform_focused(&self) -> bool {
+        self.alias_editing_id.is_some()
             || self.group_editing_id.is_some()
             || self.content_editing_id.is_some()
             || self.confirm_clear_open
-            || self.is_color_picker_open()
             || self.is_lan_drop_open()
-        {
-            return true;
-        }
-        let pass_focus = self.vault_ui.passphrase_input.read(cx).focus_handle(cx);
-        pass_focus.is_focused(window)
     }
 
     pub(super) fn has_active_ime_composition(&self, cx: &App) -> bool {
@@ -329,7 +281,7 @@ impl HistoryPanel {
         if self.content_editing_id.is_some() && self.content_input.read(cx).is_composing() {
             return true;
         }
-        self.vault_ui.has_ime_composition(cx)
+        false
     }
 
     pub(super) fn handle_capture_key_down(
@@ -363,11 +315,6 @@ impl HistoryPanel {
                 cx.stop_propagation();
                 return;
             }
-            if self.is_color_picker_open() {
-                self.close_color_picker(window, cx);
-                cx.stop_propagation();
-                return;
-            }
             if self.batch_group_modal_open {
                 self.close_batch_group_modal(window, cx);
                 cx.stop_propagation();
@@ -393,13 +340,6 @@ impl HistoryPanel {
                 cx.stop_propagation();
                 return;
             }
-            if self.vault_ui.editor_open {
-                self.vault_ui.editor_open = false;
-                self.focus_for_trigger(SearchFocusTrigger::SubmodalDismissed, window, cx);
-                cx.notify();
-                cx.stop_propagation();
-                return;
-            }
             if self.content_editing_id.is_some() {
                 self.close_content_editor(window, cx);
                 cx.stop_propagation();
@@ -407,28 +347,6 @@ impl HistoryPanel {
             }
             if self.alias_editing_id.is_some() || self.group_editing_id.is_some() {
                 self.close_note_and_group_editor(window, cx);
-                cx.stop_propagation();
-                return;
-            }
-            let pass_focused = self
-                .vault_ui
-                .passphrase_input
-                .read(cx)
-                .focus_handle(cx)
-                .is_focused(window);
-            if pass_focused {
-                let has_val = !self.vault_ui.passphrase_input.read(cx).value().is_empty();
-                if has_val {
-                    self.vault_ui
-                        .passphrase_input
-                        .update(cx, |s, cx| s.set_value("", window, cx));
-                } else {
-                    self.active_tab = FilterTab::All;
-                    self.retarget_tab_spring(FilterTab::All);
-                    self.revealed_vault_secret = None;
-                    self.focus_for_trigger(SearchFocusTrigger::SubmodalDismissed, window, cx);
-                    self.refresh_items_with_scroll(cx, true);
-                }
                 cx.stop_propagation();
                 return;
             }
@@ -452,7 +370,7 @@ impl HistoryPanel {
             .focus_handle(cx)
             .is_focused(window);
         let search_empty = self.search_input.read(cx).value().is_empty();
-        let in_subform = self.is_subform_focused(window, cx);
+        let in_subform = self.is_subform_focused();
 
         if key == "z" && secondary && !mods.shift && !mods.alt {
             let has_undo = self.undo_stack.has_valid_at(Instant::now());
@@ -461,33 +379,6 @@ impl HistoryPanel {
                 cx.stop_propagation();
                 return;
             }
-        }
-
-        if self.is_color_picker_open() {
-            match key {
-                "enter" => {
-                    self.commit_active_color_picker(window, cx);
-                    cx.stop_propagation();
-                }
-                "up" => {
-                    self.nudge_color_picker(0, -1, cx);
-                    cx.stop_propagation();
-                }
-                "down" => {
-                    self.nudge_color_picker(0, 1, cx);
-                    cx.stop_propagation();
-                }
-                "left" => {
-                    self.nudge_color_picker(-1, 0, cx);
-                    cx.stop_propagation();
-                }
-                "right" => {
-                    self.nudge_color_picker(1, 0, cx);
-                    cx.stop_propagation();
-                }
-                _ => {}
-            }
-            return;
         }
 
         if in_subform {
@@ -567,8 +458,7 @@ impl HistoryPanel {
                 true
             }
             ShortcutAction::ExtendSelectionUp => {
-                if !self.is_slim && !self.rows.is_empty() && self.active_tab != FilterTab::Accounts
-                {
+                if !self.is_slim && !self.rows.is_empty() {
                     self.batch_manage_mode = true;
                     let cur = self.active_index.unwrap_or(0);
                     let next = cur.saturating_sub(1);
@@ -578,8 +468,7 @@ impl HistoryPanel {
                 true
             }
             ShortcutAction::ExtendSelectionDown => {
-                if !self.is_slim && !self.rows.is_empty() && self.active_tab != FilterTab::Accounts
-                {
+                if !self.is_slim && !self.rows.is_empty() {
                     self.batch_manage_mode = true;
                     if self
                         .active_index
@@ -736,14 +625,12 @@ impl HistoryPanel {
                 true
             }
             ShortcutAction::ToggleGroupFilter => {
-                if self.active_tab != FilterTab::Accounts {
-                    if self.is_slim {
-                        self.begin_group_edit(window, cx);
-                    } else {
-                        self.context_menu = None;
-                        self.group_popover_open = !self.group_popover_open;
-                        cx.notify();
-                    }
+                if self.is_slim {
+                    self.begin_group_edit(window, cx);
+                } else {
+                    self.context_menu = None;
+                    self.group_popover_open = !self.group_popover_open;
+                    cx.notify();
                 }
                 true
             }
@@ -785,28 +672,9 @@ impl HistoryPanel {
                 }
                 true
             }
-            ShortcutAction::PasteVaultUsername => {
-                if let Some(idx) = self.active_index
-                    && let Some(RowEntry::Vault(entry)) = self.rows.get(idx)
-                {
-                    self.runtime
-                        .execute_vault_autofill(entry.id, AutofillAction::UsernameOnly);
-                    (self.on_request)(PanelRequest::AfterPaste);
-                }
-                true
-            }
             ShortcutAction::EditContentOrVault => {
                 if let Some(idx) = self.active_index {
                     match self.rows.get(idx).cloned() {
-                        Some(RowEntry::Vault(row_meta)) => {
-                            if self.is_slim {
-                                self.toggle_compact(window, cx);
-                            }
-                            if let Ok(secret) = self.runtime.engine.load_vault_secret(row_meta.id) {
-                                self.vault_ui.open_edit(&row_meta, &secret, window, cx);
-                                cx.notify();
-                            }
-                        }
                         Some(RowEntry::Clip(summary)) => {
                             if matches!(summary.kind, ClipKind::Text | ClipKind::RichText) {
                                 self.begin_content_edit(window, cx);
@@ -827,22 +695,8 @@ impl HistoryPanel {
                 self.begin_group_edit(window, cx);
                 true
             }
-            ShortcutAction::NewVaultEntry => {
-                self.active_tab = FilterTab::Accounts;
-                self.retarget_tab_spring(FilterTab::Accounts);
-                self.revealed_vault_secret = None;
-                self.refresh_items_with_scroll(cx, true);
-                if self.runtime.render_snapshot().vault_unlocked {
-                    if self.is_slim {
-                        self.toggle_compact(window, cx);
-                    }
-                    self.vault_ui.open_new(window, cx);
-                }
-                true
-            }
             ShortcutAction::ToggleBatchSelectAll => {
-                if !self.is_slim && self.active_tab != FilterTab::Accounts && !self.rows.is_empty()
-                {
+                if !self.is_slim && !self.rows.is_empty() {
                     self.batch_manage_mode = true;
                     let _ = self.multi_selection.toggle_all_unprotected(&self.rows);
                     cx.notify();
@@ -862,7 +716,7 @@ impl HistoryPanel {
                 false
             }
             ShortcutAction::ClearUnpinnedPrompt => {
-                if self.active_tab != FilterTab::Accounts && !self.is_slim {
+                if !self.is_slim {
                     self.open_clear_unpinned_prompt(cx);
                 } else {
                     self.delete_selected(cx);

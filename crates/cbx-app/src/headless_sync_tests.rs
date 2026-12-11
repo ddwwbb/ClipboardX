@@ -507,7 +507,9 @@ fn headless_lan_drop_modal_lifecycle_http_ingest_and_immediate_port_release(
     assert!(hide_port.is_some());
 
     vcx.update(|window, cx| {
-        workspace.update(cx, |ws, cx| ws.test_enter_capsule_stage_immediate(cx));
+        workspace.update(cx, |ws, cx| {
+            let _ = ws.dismiss_transient_popovers(cx);
+        });
         let _ = window.draw(cx);
     });
     vcx.run_until_parked();

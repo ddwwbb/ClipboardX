@@ -655,10 +655,6 @@ const KIT_SVG_ASSETS: &[(&str, &[u8])] = &[
 ];
 
 const BRAND_APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/brand/app_icon_256.png");
-const BRAND_CAPSULE_LIGHT_PNG: &[u8] =
-    include_bytes!("../../../assets/brand/capsule_mark_light_128.png");
-const BRAND_CAPSULE_NIGHT_PNG: &[u8] =
-    include_bytes!("../../../assets/brand/capsule_mark_night_128.png");
 
 fn brand_app_icon_image() -> Arc<Image> {
     static ICON: OnceLock<Arc<Image>> = OnceLock::new();
@@ -668,26 +664,6 @@ fn brand_app_icon_image() -> Arc<Image> {
             BRAND_APP_ICON_PNG.to_vec(),
         ))
     }))
-}
-
-fn brand_capsule_mark_image(is_dark: bool) -> Arc<Image> {
-    static LIGHT_ICON: OnceLock<Arc<Image>> = OnceLock::new();
-    static NIGHT_ICON: OnceLock<Arc<Image>> = OnceLock::new();
-    if is_dark {
-        Arc::clone(NIGHT_ICON.get_or_init(|| {
-            Arc::new(Image::from_bytes(
-                ImageFormat::Png,
-                BRAND_CAPSULE_NIGHT_PNG.to_vec(),
-            ))
-        }))
-    } else {
-        Arc::clone(LIGHT_ICON.get_or_init(|| {
-            Arc::new(Image::from_bytes(
-                ImageFormat::Png,
-                BRAND_CAPSULE_LIGHT_PNG.to_vec(),
-            ))
-        }))
-    }
 }
 
 /// Lean static asset source serving bundled ClipboardX and curated component SVGs without
@@ -732,15 +708,6 @@ pub fn kit_icon(icon: KitIcon, size_px: f32, color: Hsla) -> AnyElement {
     Icon::new(icon)
         .with_size(px(size_px))
         .text_color(color)
-        .into_any_element()
-}
-
-/// Renders the frameless glass-embedded ClipboardX sapphire-X mark inside the floating capsule.
-pub fn brand_capsule_mark(size_px: f32, is_dark: bool) -> AnyElement {
-    img(ImageSource::Image(brand_capsule_mark_image(is_dark)))
-        .size(px(size_px))
-        .object_fit(ObjectFit::Contain)
-        .flex_shrink_0()
         .into_any_element()
 }
 

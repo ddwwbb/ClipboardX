@@ -1,10 +1,7 @@
 //! Top-level window shell coordinator (`ShellController`) orchestrating the resident
-//! floating panel, docked mini-capsule standby, pooled hover preview popup, custom GPUI
-//! tray menu, desktop pin stickers, dual-mode global hotkeys, and two-tier standby reclamation.
+//! floating panel, pooled hover preview popup, custom GPUI tray menu, desktop pin stickers,
+//! dual-mode global hotkeys, and two-tier standby memory reclamation.
 
-pub mod capsule;
-mod capsule_morph;
-pub mod color_loupe;
 pub mod context_popup;
 mod effect_executor;
 mod focus_controller;
@@ -26,8 +23,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use cbx_model::{
-    AppWindowRole, ForegroundWindowToken, HotkeyEventKind, LayoutSpec, SettingsTab,
-    WindowBlurBehavior, WindowPopupPosition,
+    AppConfig, AppWindowRole, ForegroundWindowToken, HotkeyEventKind, LayoutSpec, SettingsTab,
 };
 use cbx_platform::TriggerOutcome;
 use cbx_shell_fsm::{
@@ -47,13 +43,12 @@ use gpui_kit::{
 use crate::history::{HoverPreviewRequest, HoverPreviewTarget, PanelRequest};
 use crate::image_registry::release_gpu_image;
 use crate::platform_bridge::{
-    apply_borderless_window_chrome, effective_blur_behavior, is_panel_initially_focused,
-    resolve_window_role_app_id, restore_borderless_window_decorations, static_capabilities,
+    apply_borderless_window_chrome, is_panel_initially_focused, resolve_window_role_app_id,
+    restore_borderless_window_decorations, static_capabilities,
 };
 use crate::runtime::{AppRuntime, UiEvent};
-use crate::shell::capsule::CAPSULE_IDLE_WIDTH;
 use crate::shell::effect_executor::{
-    MainWindowPlacement, MainWindowShowAction, bump_effect_gen,
+    MainWindowPlacement, MainWindowShowAction, PanelPopupAnchor, bump_effect_gen,
     compute_initial_popup_window_bounds, passive_panel_show_action,
     resolve_panel_placement_with_platform, schedule_main_window_hide,
     schedule_main_window_placement, sync_native_shadow_region,
@@ -66,10 +61,6 @@ use crate::shell::tray_menu::TrayMenuCommand;
 /// programmatic stage transitions never overwrite persisted custom panel dimensions.
 pub(super) static USER_RESIZE_ARMED: AtomicBool = AtomicBool::new(false);
 
-pub(super) const CAPSULE_DOCK_MARGIN_LOGICAL: f32 = cbx_shell_fsm::DOCK_MARGIN_LOGICAL;
-pub(super) const CAPSULE_SNAP_THRESHOLD_LOGICAL: f32 = 42.0;
-pub(super) const CAPSULE_OVERHANG_ALLOWANCE_LOGICAL: f32 = 16.0;
-pub(super) const CAPSULE_IDLE_RADIUS: f32 = CAPSULE_IDLE_WIDTH * 0.5;
 pub(super) const HOVER_OPEN_DEBOUNCE_MS: u64 = MotionSpec::IMAGE_HOVER_DELAY_MS;
 pub(super) const HOVER_SCRUB_COALESCE_MS: u64 = 20;
 
@@ -77,7 +68,6 @@ pub(super) const HOVER_SCRUB_COALESCE_MS: u64 = 20;
 pub(super) enum SettingsOpenTarget {
     Default,
     Tab(SettingsTab),
-    ReleaseNotesExpanded,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,16 +77,8 @@ pub(super) enum ActivePage {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum FloatingStage {
-    FullPanel,
-    MiniCapsuleIdle,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PendingStageTransition {
     None,
-    ExpandingToPanel,
-    ShrinkingToCapsule,
     ShrinkingToPanel,
 }
 
@@ -108,16 +90,14 @@ impl PendingStageTransition {
 
 pub(super) enum ShellAction {
     Panel(PanelRequest),
-    CapsuleExpandFull,
     WakeStandby,
     ContextPopupAction(crate::history::ContextMenuAction),
     ContextPopupDismissed,
-    ColorLoupeFinished(crate::shell::color_loupe::ColorLoupeOutcome),
 }
 
 /// Coordinates the single resident borderless floating window, custom shadow hit-test passthrough,
-/// docked capsule hover/expand lifecycle, non-activating pooled smart hover preview popup,
-/// custom GPUI tray context menu, dual-mode hotkeys, and progressive standby reclamation.
+/// non-activating pooled smart hover preview popup, custom GPUI tray context menu, dual-mode
+/// hotkeys, and progressive standby reclamation.
 pub struct ShellController {
     pub(super) weak_self: Weak<RefCell<Self>>,
     pub(super) runtime: Rc<AppRuntime>,
@@ -125,6 +105,7 @@ pub struct ShellController {
     pub(super) main_window_hidden: bool,
     pub(super) main_window_opening: bool,
     pub(super) pending_open_settings: Option<SettingsOpenTarget>,
+    pending_popup_anchor: Option<PanelPopupAnchor>,
     pub(super) pending_open_standby: bool,
     pub(super) tray_menu_window: Option<(AnyWindowHandle, Instant)>,
     pub(super) tray_menu_opening: bool,
@@ -135,9 +116,6 @@ pub struct ShellController {
     pub(super) context_popup_gen: Rc<Cell<u64>>,
     pub(super) context_hover_tracker: ExternalContextHoverTracker,
     pub(super) context_hovered_preview_req: Option<HoverPreviewRequest>,
-    pub(super) color_loupe_window: Option<AnyWindowHandle>,
-    pub(super) color_loupe_opening: bool,
-    pub(super) color_loupe_gen: Rc<Cell<u64>>,
     pub(super) hover_preview_window: Option<(AnyWindowHandle, Entity<HoverPreviewPopupView>)>,
     pub(super) hover_preview_opening: bool,
     pub(super) hover_preview_visible: bool,
@@ -166,15 +144,12 @@ pub struct ShellController {
     pub(super) panel_opened_at: Option<Instant>,
     pub(super) blur_started_at: Option<Instant>,
     pub(super) last_blur_dismiss_at: Option<Instant>,
-    pub(super) suppress_focus_expand_until: Option<Instant>,
     pub(super) suppress_blur_until: Option<Instant>,
     pub(super) quiet_idle_since: Option<Instant>,
     pub(super) idle_reclaim_tier: IdleReclaimTier,
     startup_trim_at: Option<Instant>,
     pub(super) tray_retry: TrayRetryState,
     pub(super) last_tray_ignore_next_armed: bool,
-    pub(super) capsule_hidden_for_fullscreen: bool,
-    pub(super) last_fullscreen_check_at: Option<Instant>,
     pub(super) last_applied_topmost: Option<bool>,
     window_placement_gen: Rc<Cell<u64>>,
     pub(super) hover_op_gen: Rc<Cell<u64>>,
@@ -184,20 +159,18 @@ pub struct ShellController {
 }
 
 impl ShellController {
-    /// Launches the background adaptive event pump and opens the initial floating panel
-    /// (or parks quietly in capsule/tray standby when `--minimized` is requested at OS login).
-    pub fn start(runtime: Rc<AppRuntime>, start_minimized: bool, cx: &mut App) {
+    fn new(runtime: Rc<AppRuntime>) -> Self {
         let (action_tx, action_rx) = mpsc::channel();
         let (tray_menu_tx, tray_menu_rx) = mpsc::channel();
         let (pin_close_tx, pin_close_rx) = mpsc::channel();
-        let runtime_for_wake = Rc::clone(&runtime);
-        let controller = Rc::new(RefCell::new(Self {
+        Self {
             weak_self: Weak::new(),
             runtime,
             active_window: None,
             main_window_hidden: false,
             main_window_opening: false,
             pending_open_settings: None,
+            pending_popup_anchor: None,
             pending_open_standby: false,
             tray_menu_window: None,
             tray_menu_opening: false,
@@ -208,9 +181,6 @@ impl ShellController {
             context_popup_gen: Rc::new(Cell::new(0)),
             context_hover_tracker: ExternalContextHoverTracker::new(),
             context_hovered_preview_req: None,
-            color_loupe_window: None,
-            color_loupe_opening: false,
-            color_loupe_gen: Rc::new(Cell::new(0)),
             hover_preview_window: None,
             hover_preview_opening: false,
             hover_preview_visible: false,
@@ -239,22 +209,26 @@ impl ShellController {
             panel_opened_at: None,
             blur_started_at: None,
             last_blur_dismiss_at: None,
-            suppress_focus_expand_until: None,
             suppress_blur_until: Some(Instant::now() + Duration::from_millis(400)),
             quiet_idle_since: None,
             idle_reclaim_tier: IdleReclaimTier::Active,
             startup_trim_at: Some(Instant::now() + Duration::from_millis(450)),
             tray_retry: TrayRetryState::new(),
             last_tray_ignore_next_armed: false,
-            capsule_hidden_for_fullscreen: false,
-            last_fullscreen_check_at: None,
             last_applied_topmost: None,
             window_placement_gen: Rc::new(Cell::new(0)),
             hover_op_gen: Rc::new(Cell::new(0)),
             mouse_hold_fsm: MouseHoldTriggerFsm::new(),
             mouse_hold_epoch: Instant::now(),
             mouse_hold_active: false,
-        }));
+        }
+    }
+
+    /// Launches the background adaptive event pump and opens the initial floating panel
+    /// (or stays quietly in zero-window tray standby when `--minimized` is requested at OS login).
+    pub fn start(runtime: Rc<AppRuntime>, start_minimized: bool, cx: &mut App) {
+        let runtime_for_wake = Rc::clone(&runtime);
+        let controller = Rc::new(RefCell::new(Self::new(runtime)));
         controller.borrow_mut().weak_self = Rc::downgrade(&controller);
 
         let async_app = cx.to_async();
@@ -312,12 +286,7 @@ impl ShellController {
         .detach();
         controller.borrow_mut().weak_self = Rc::downgrade(&controller);
 
-        if start_minimized {
-            let blur_mode = effective_blur_behavior(&controller.borrow().runtime.snapshot_config());
-            if blur_mode == WindowBlurBehavior::DockRightCapsule {
-                controller.borrow_mut().park_initial_capsule_standby(cx);
-            }
-        } else {
+        if !start_minimized {
             controller.borrow_mut().show_panel(cx);
         }
 
@@ -335,12 +304,8 @@ impl ShellController {
         .detach();
     }
 
-    pub(super) fn is_full_panel_visible(&self, cx: &App) -> bool {
-        !self.main_window_hidden
-            && self
-                .active_window
-                .as_ref()
-                .is_some_and(|(_, view)| view.read(cx).is_panel_open_or_expanding())
+    pub(super) fn is_full_panel_visible(&self, _cx: &App) -> bool {
+        !self.main_window_hidden && self.active_window.is_some()
     }
 
     pub(super) fn estimated_target_scale(
@@ -376,7 +341,6 @@ impl ShellController {
     ) {
         let open_settings_immediately = settings_target.is_some();
         self.runtime.remember_foreground_window();
-        self.capsule_hidden_for_fullscreen = false;
         self.quiet_idle_since = None;
         self.idle_reclaim_tier = IdleReclaimTier::Active;
         self.close_hover_preview(cx);
@@ -387,22 +351,18 @@ impl ShellController {
         self.last_blur_dismiss_at = None;
 
         let cfg = self.runtime.snapshot_config();
-        let effective_popup_mode = if cursor_summon_override.is_some() {
-            WindowPopupPosition::FollowCursor
-        } else {
-            cfg.popup_position
-        };
         let platform = Arc::clone(&self.runtime.platform);
+        let popup_anchor =
+            PanelPopupAnchor::capture(&platform, cfg.popup_position, cursor_summon_override);
         let caps = static_capabilities();
 
         if let Some((handle, view)) = &self.active_window {
             let was_hidden = self.main_window_hidden;
-            let reposition_to_cursor = cursor_summon_override.is_some();
+            let reposition_panel = was_hidden || cursor_summon_override.is_some();
             self.main_window_hidden = false;
             self.pending_open_standby = false;
             let view = view.clone();
             let mut is_pinned = false;
-            let mut was_capsule_standby = false;
             let mut live_scale = 1.0_f32;
             let plat_in_win = Arc::clone(&platform);
             let hide_capture = cfg.hide_from_screen_capture;
@@ -442,50 +402,35 @@ impl ShellController {
                 live_scale = window.scale_factor().max(0.5);
                 view.update(cx, |ws, cx| {
                     is_pinned = ws.is_window_pinned();
-                    if reposition_to_cursor && ws.stage != FloatingStage::FullPanel {
+                    if reposition_panel {
                         let _ = ws.cancel_pending_geometry();
-                        ws.stage = FloatingStage::FullPanel;
+                        ws.effective_popup_position = popup_anchor.mode;
                     }
-                    was_capsule_standby = !was_hidden
-                        && !reposition_to_cursor
-                        && ws.stage != FloatingStage::FullPanel;
-                    if was_capsule_standby && let Some(target) = settings_target {
-                        ws.prepare_settings_target_for_capsule_expand(target, window, cx);
-                        ws.restore_full_panel(true, false, window, cx);
+                    ws.is_focused = !use_passive_key_hook;
+                    if let Some(target) = settings_target {
+                        ws.open_settings_target(target, window, cx);
                     } else {
-                        ws.restore_full_panel(true, false, window, cx);
-                        if let Some(target) = settings_target {
-                            ws.open_settings_target(target, window, cx);
-                        } else {
-                            if ws.history_snapshot_dirty && !was_capsule_standby {
-                                ws.history_snapshot_dirty = false;
-                                ws.history.update(cx, |h, cx| h.refresh_items(cx));
-                            }
-                            if (was_hidden || reposition_to_cursor)
-                                && !ws.is_on_settings()
-                                && !use_passive_key_hook
-                            {
-                                ws.history.update(cx, |h, cx| {
-                                    h.focus_for_trigger(
-                                        SearchFocusTrigger::PanelSummonOrRestore,
-                                        window,
-                                        cx,
-                                    )
-                                });
-                            }
+                        if ws.history_snapshot_dirty {
+                            ws.history_snapshot_dirty = false;
+                            ws.history.update(cx, |h, cx| h.refresh_items(cx));
+                        }
+                        if reposition_panel && !ws.is_on_settings() && !use_passive_key_hook {
+                            ws.history.update(cx, |h, cx| {
+                                h.focus_for_trigger(
+                                    SearchFocusTrigger::PanelSummonOrRestore,
+                                    window,
+                                    cx,
+                                )
+                            });
                         }
                     }
-                    if use_passive_key_hook {
-                        ws.is_focused = false;
-                    }
+                    cx.notify();
                 });
                 plat_in_win.window_frame.remember_main_window();
                 let _ = plat_in_win
                     .window_frame
                     .set_main_window_capture_protection(hide_capture);
-                if !was_capsule_standby {
-                    sync_native_shadow_region(window, LayoutSpec::WINDOW_RADIUS);
-                }
+                sync_native_shadow_region(window, LayoutSpec::WINDOW_RADIUS);
             });
             if res.is_ok() {
                 let target_on_settings = open_settings_immediately || currently_on_settings;
@@ -497,18 +442,15 @@ impl ShellController {
                 self.last_applied_topmost = Some(keep_topmost);
                 let show_act = match focus_mode {
                     PanelFocusMode::ActiveInput => MainWindowShowAction::Activate { keep_topmost },
-                    PanelFocusMode::PassiveOverlay => {
-                        passive_panel_show_action(keep_topmost, false)
-                    }
+                    PanelFocusMode::PassiveOverlay => passive_panel_show_action(keep_topmost),
                 };
-                if was_hidden || reposition_to_cursor {
+                if reposition_panel {
                     let placement = resolve_panel_placement_with_platform(
                         platform.as_ref(),
-                        effective_popup_mode,
+                        popup_anchor,
                         cfg.remembered_window_origin,
                         desired_visual_w,
                         cfg.effective_window_height(),
-                        cursor_summon_override,
                         live_scale,
                         primary_logical,
                     );
@@ -532,18 +474,11 @@ impl ShellController {
                         Some(show_act),
                         cx,
                     );
-                } else if !was_capsule_standby {
-                    schedule_main_window_placement(
-                        &self.window_placement_gen,
-                        None,
-                        Some(show_act),
-                        cx,
-                    );
                 } else {
                     schedule_main_window_placement(
                         &self.window_placement_gen,
                         None,
-                        Some(MainWindowShowAction::TopmostOnly(keep_topmost)),
+                        Some(show_act),
                         cx,
                     );
                 }
@@ -574,6 +509,7 @@ impl ShellController {
 
         if self.main_window_opening {
             self.pending_open_settings = settings_target;
+            self.pending_popup_anchor = Some(popup_anchor);
             self.pending_open_standby = false;
             return;
         }
@@ -596,6 +532,7 @@ impl ShellController {
             .set_passive_overlay_key_capture(initial_passive_key_hook);
         self.main_window_opening = true;
         self.pending_open_settings = settings_target;
+        self.pending_popup_anchor = Some(popup_anchor);
         self.pending_open_standby = false;
 
         let visual_w = if open_settings_immediately || !cfg.is_compact_mode {
@@ -609,11 +546,10 @@ impl ShellController {
         });
         let initial_placement = resolve_panel_placement_with_platform(
             platform.as_ref(),
-            effective_popup_mode,
+            popup_anchor,
             cfg.remembered_window_origin,
             visual_w,
             cfg.effective_window_height(),
-            cursor_summon_override,
             1.0,
             primary_logical,
         );
@@ -645,8 +581,8 @@ impl ShellController {
                 is_minimizable: false,
                 inactive_frame_interval: None,
                 window_min_size: Some(size(
-                    px(CAPSULE_IDLE_WIDTH + pad),
-                    px(CAPSULE_IDLE_WIDTH + pad),
+                    px(AppConfig::SLIM_WIDTH_MIN + pad),
+                    px(AppConfig::WINDOW_HEIGHT_MIN + pad),
                 )),
                 ..Default::default()
             },
@@ -678,6 +614,7 @@ impl ShellController {
                     window,
                     cx,
                 );
+                ws.effective_popup_position = popup_anchor.mode;
                 if let Some(target) = settings_target {
                     ws.open_settings_target(target, window, cx);
                 }
@@ -706,6 +643,7 @@ impl ShellController {
                 let mut shell = ctrl.borrow_mut();
                 shell.main_window_opening = false;
                 let latest_settings = shell.pending_open_settings.take();
+                let settled_anchor = shell.pending_popup_anchor.take().unwrap_or(popup_anchor);
                 let should_standby = shell.pending_open_standby;
                 shell.pending_open_standby = false;
 
@@ -737,32 +675,28 @@ impl ShellController {
                         let _ = any_handle.update(cx, |_, window, cx| {
                             scale = window.scale_factor().max(0.5);
                             sync_native_shadow_region(window, LayoutSpec::WINDOW_RADIUS);
-                            if let Some(target) = latest_settings {
-                                view.update(cx, |ws, cx| {
-                                    ws.open_settings_target(target, window, cx)
-                                });
-                            } else {
-                                view.update(cx, |ws, cx| {
+                            view.update(cx, |ws, cx| {
+                                if ws.effective_popup_position != settled_anchor.mode {
+                                    ws.effective_popup_position = settled_anchor.mode;
+                                    cx.notify();
+                                }
+                                if let Some(target) = latest_settings {
+                                    ws.open_settings_target(target, window, cx);
+                                } else {
                                     if settled_passive_key_hook {
                                         ws.is_focused = false;
                                     }
                                     ws.history
                                         .update(cx, |h, cx| h.focus_panel_host(window, cx));
-                                });
-                            }
+                                }
+                            });
                         });
                         shell.active_window = Some((any_handle, view));
                         shell.main_window_hidden = false;
 
                         if should_standby {
                             platform.input.set_passive_overlay_key_capture(false);
-                            if effective_blur_behavior(&latest_cfg)
-                                == WindowBlurBehavior::DockRightCapsule
-                            {
-                                shell.restore_capsule_from_fullscreen(cx);
-                            } else {
-                                shell.hide_panel(cx);
-                            }
+                            shell.hide_panel(cx);
                             return;
                         }
 
@@ -774,18 +708,12 @@ impl ShellController {
                         } else {
                             latest_cfg.effective_slim_width()
                         };
-                        let post_open_mode = if cursor_summon_override.is_some() {
-                            WindowPopupPosition::FollowCursor
-                        } else {
-                            latest_cfg.popup_position
-                        };
                         let settled_placement = resolve_panel_placement_with_platform(
                             platform.as_ref(),
-                            post_open_mode,
+                            settled_anchor,
                             latest_cfg.remembered_window_origin,
                             effective_w,
                             latest_cfg.effective_window_height(),
-                            cursor_summon_override,
                             scale,
                             primary_logical,
                         );
@@ -802,7 +730,7 @@ impl ShellController {
                                 MainWindowShowAction::Activate { keep_topmost }
                             }
                             PanelFocusMode::PassiveOverlay => {
-                                passive_panel_show_action(keep_topmost, false)
+                                passive_panel_show_action(keep_topmost)
                             }
                         };
                         let target_bounds = settled_placement.visual_origin.map(|(px_x, px_y)| {
@@ -864,36 +792,12 @@ impl ShellController {
         self.ensure_window(None, None, cx);
     }
 
-    /// Creates the resident floating window directly parked in non-activating `MiniCapsuleIdle`
-    /// standby (used for `--minimized` login autostart and Wayland fullscreen capsule remapping).
-    pub(super) fn park_initial_capsule_standby(&mut self, cx: &mut App) {
-        self.last_window_focused = false;
-        self.last_applied_topmost = None;
-        self.awaiting_initial_focus = false;
-        self.panel_opened_at = None;
-        self.suppress_focus_expand_until = Some(Instant::now() + Duration::from_millis(800));
-        if self.active_window.is_some() {
-            self.restore_capsule_from_fullscreen(cx);
-            return;
-        }
-        self.show_panel(cx);
-        self.pending_open_standby = true;
-    }
-
     pub(super) fn summon_panel_at_cursor(&mut self, cursor_pos: (i32, i32), cx: &mut App) {
         self.ensure_window(None, Some(cursor_pos), cx);
     }
 
     pub(super) fn show_settings_inline(&mut self, cx: &mut App) {
         self.ensure_window(Some(SettingsOpenTarget::Default), None, cx);
-    }
-
-    pub(super) fn show_settings_tab_inline(&mut self, tab: SettingsTab, cx: &mut App) {
-        self.ensure_window(Some(SettingsOpenTarget::Tab(tab)), None, cx);
-    }
-
-    pub(super) fn show_settings_release_notes_inline(&mut self, cx: &mut App) {
-        self.ensure_window(Some(SettingsOpenTarget::ReleaseNotesExpanded), None, cx);
     }
 
     fn trigger_advance_paste_queue(&mut self, cx: &mut App) {
@@ -906,7 +810,7 @@ impl ShellController {
                     .as_ref()
                     .is_some_and(|(_, view)| view.read(cx).is_window_pinned());
             if !is_pinned {
-                self.dismiss_panel_explicitly(420, cx);
+                self.dismiss_panel_explicitly(cx);
             } else {
                 self.runtime
                     .platform
@@ -964,7 +868,7 @@ impl ShellController {
                         full_images.push(extra);
                     }
                     for image in full_images.drain(..) {
-                        release_gpu_image(image, Some(window), cx);
+                        release_gpu_image(image, cx);
                     }
                 })
                 .is_ok();
@@ -980,7 +884,7 @@ impl ShellController {
             let _ = bump_effect_gen(&self.window_placement_gen);
         }
         for image in full_images {
-            release_gpu_image(image, None, cx);
+            release_gpu_image(image, cx);
         }
         if fallback_handle.is_some() {
             schedule_main_window_hide(
@@ -1016,6 +920,7 @@ impl ShellController {
     fn destroy_main_window(&mut self, cx: &mut App) {
         let _ = bump_effect_gen(&self.window_placement_gen);
         self.main_window_opening = false;
+        self.pending_popup_anchor = None;
         self.pending_open_standby = false;
         self.main_window_hidden = false;
         reset_window_input_arbiter();
@@ -1027,13 +932,13 @@ impl ShellController {
                     full_images.push(extra);
                 }
                 for image in full_images.drain(..) {
-                    release_gpu_image(image, Some(window), cx);
+                    release_gpu_image(image, cx);
                 }
                 window.remove_window();
             });
         }
         for image in full_images {
-            release_gpu_image(image, None, cx);
+            release_gpu_image(image, cx);
         }
         self.runtime.platform.window_frame.reset_main_window();
         self.panel_focus_mode = PanelFocusMode::PassiveOverlay;
@@ -1064,7 +969,6 @@ impl ShellController {
         self.destroy_hover_preview(cx);
         self.close_tray_menu(cx);
         self.close_external_context_menu(cx);
-        self.close_color_loupe_picker(cx);
         self.destroy_main_window(cx);
         self.runtime.shutdown_gracefully();
         cx.quit();
@@ -1086,16 +990,10 @@ impl ShellController {
                     // Restore foreground focus to the target external window BEFORE hiding the
                     // resident panel while ClipboardX still owns foreground focus rights.
                     self.runtime.restore_foreground_now();
-                    self.dismiss_panel_explicitly(520, cx);
+                    self.dismiss_panel_explicitly(cx);
                 }
                 ShellAction::Panel(PanelRequest::AfterPaste) => self.handle_after_paste(cx),
                 ShellAction::Panel(PanelRequest::OpenSettings) => self.show_settings_inline(cx),
-                ShellAction::Panel(PanelRequest::OpenSettingsAbout) => {
-                    self.show_settings_tab_inline(SettingsTab::AboutUpdates, cx)
-                }
-                ShellAction::Panel(PanelRequest::OpenSettingsReleaseNotes) => {
-                    self.show_settings_release_notes_inline(cx)
-                }
                 ShellAction::Panel(PanelRequest::ToggleCompact) => {
                     self.close_hover_preview(cx);
                     if let Some((handle, view)) = &self.active_window {
@@ -1153,9 +1051,6 @@ impl ShellController {
                 ShellAction::Panel(PanelRequest::CloseExternalContextMenu) => {
                     self.close_external_context_menu(cx);
                 }
-                ShellAction::Panel(PanelRequest::StartScreenColorPick) => {
-                    self.start_color_loupe_picker(cx);
-                }
                 ShellAction::ContextPopupAction(ctx_act) => {
                     self.close_external_context_menu(cx);
                     if let Some((handle, view)) = self.active_window.as_ref().cloned() {
@@ -1171,13 +1066,6 @@ impl ShellController {
                 ShellAction::ContextPopupDismissed => {
                     self.close_external_context_menu(cx);
                 }
-                ShellAction::ColorLoupeFinished(outcome) => {
-                    self.handle_color_loupe_finished(outcome, cx);
-                }
-                ShellAction::CapsuleExpandFull => {
-                    self.close_hover_preview(cx);
-                    self.show_panel(cx);
-                }
                 ShellAction::WakeStandby => {
                     self.quiet_idle_since = None;
                 }
@@ -1192,14 +1080,12 @@ impl ShellController {
         let now = Instant::now();
         let cfg = self.runtime.snapshot_config();
         self.sync_tray_visibility_and_retry(cfg.show_tray_icon, now, cx);
-        self.sync_fullscreen_capsule_visibility(&cfg, now, cx);
         self.poll_mouse_hold_trigger(&cfg, now, cx);
 
         let skip_window_polling = self.is_quiet_standby(cx)
             && self.idle_reclaim_tier != IdleReclaimTier::Active
             && self.tray_menu_window.is_none()
             && self.context_popup_window.is_none()
-            && self.color_loupe_window.is_none()
             && !self.hover_preview_visible
             && self.hover_preview_pending.is_none()
             && !is_blind_dragging();
@@ -1213,11 +1099,18 @@ impl ShellController {
             self.runtime.remember_foreground_window();
         }
 
-        let (hk_event, toggle_outcome) = self
-            .runtime
-            .handle_hotkey_tick(self.is_full_panel_visible(cx));
-
-        if let Some(ev) = hk_event {
+        // Process queued press/release pairs in order while bounding work per tick.
+        for _ in 0..16 {
+            let panel_requested_visible = if self.main_window_opening {
+                !self.pending_open_standby
+            } else {
+                self.is_full_panel_visible(cx)
+            };
+            let (hk_event, toggle_outcome) =
+                self.runtime.handle_hotkey_tick(panel_requested_visible);
+            let Some(ev) = hk_event else {
+                break;
+            };
             match ev {
                 HotkeyEventKind::TogglePanelPressed => match toggle_outcome {
                     TriggerOutcome::Show => {
@@ -1241,13 +1134,13 @@ impl ShellController {
                         }
                     }
                     TriggerOutcome::Hide => {
-                        self.dismiss_panel_explicitly(360, cx);
+                        self.dismiss_panel_from_hotkey(cx);
                     }
                     TriggerOutcome::None => {}
                 },
                 HotkeyEventKind::TogglePanelReleased => {
                     if toggle_outcome == TriggerOutcome::Hide {
-                        self.dismiss_panel_explicitly(360, cx);
+                        self.dismiss_panel_from_hotkey(cx);
                     }
                 }
                 HotkeyEventKind::ToggleCompactPressed => {
@@ -1293,7 +1186,7 @@ impl ShellController {
                 })
                 .unwrap_or(TriggerOutcome::None);
             if outcome == TriggerOutcome::Hide {
-                self.dismiss_panel_explicitly(360, cx);
+                self.dismiss_panel_from_hotkey(cx);
             }
         }
 
@@ -1327,7 +1220,7 @@ impl ShellController {
             }
             if updates.contains(&UiEvent::TogglePanelFromCli) {
                 if self.is_full_panel_visible(cx) {
-                    self.dismiss_panel_explicitly(360, cx);
+                    self.dismiss_panel_explicitly(cx);
                 } else {
                     self.show_panel(cx);
                 }
@@ -1336,7 +1229,7 @@ impl ShellController {
             }
             let config_changed = updates.contains(&UiEvent::ConfigUpdated);
             let history_changed = updates.contains(&UiEvent::HistoryUpdated);
-            let update_changed = updates.contains(&UiEvent::UpdateStateChanged);
+            let ocr_download_changed = updates.contains(&UiEvent::OcrDownloadStateChanged);
             let toast_changed = updates.contains(&UiEvent::ToastUpdated);
             if config_changed {
                 let latest_cfg = self.runtime.snapshot_config();
@@ -1355,13 +1248,15 @@ impl ShellController {
                         self.runtime.has_active_modal_dialog(),
                         is_pinned,
                     );
-                    self.last_applied_topmost = Some(topmost);
-                    schedule_main_window_placement(
-                        &self.window_placement_gen,
-                        None,
-                        Some(MainWindowShowAction::TopmostOnly(topmost)),
-                        cx,
-                    );
+                    if self.last_applied_topmost != Some(topmost) {
+                        self.last_applied_topmost = Some(topmost);
+                        schedule_main_window_placement(
+                            &self.window_placement_gen,
+                            None,
+                            Some(MainWindowShowAction::TopmostOnly(topmost)),
+                            cx,
+                        );
+                    }
                 }
                 let _ = self
                     .runtime
@@ -1377,13 +1272,8 @@ impl ShellController {
                 let res = handle.update(cx, |_, window, cx| {
                     if is_hidden && !config_changed {
                         if history_changed {
-                            view.update(cx, |ws, cx| {
+                            view.update(cx, |ws, _| {
                                 ws.history_snapshot_dirty = true;
-                                if !ws.runtime.render_snapshot().vault_unlocked {
-                                    ws.history.update(cx, |h, cx| {
-                                        h.clear_vault_editor_if_locked(window, cx);
-                                    });
-                                }
                             });
                         }
                     } else {
@@ -1391,7 +1281,7 @@ impl ShellController {
                             ws.refresh_events(
                                 history_changed,
                                 config_changed,
-                                update_changed,
+                                ocr_download_changed,
                                 toast_changed,
                                 window,
                                 cx,

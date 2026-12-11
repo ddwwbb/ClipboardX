@@ -3,8 +3,7 @@
 use std::collections::HashMap;
 
 use cbx_model::{
-    ClipItemId, ClipboardWatchMode, FilterTab, PlatformCapabilities, WindowBlurBehavior,
-    WindowPopupPosition,
+    ClipItemId, ClipboardWatchMode, FilterTab, PlatformCapabilities, WindowPopupPosition,
 };
 use cbx_shell_fsm::{
     EscResolution, FocusStack, FocusTarget, ListSelectionState, PanelLifecycle, PanelSurfaceMode,
@@ -64,13 +63,6 @@ fn arb_surface_mode() -> impl Strategy<Value = PanelSurfaceMode> {
     ]
 }
 
-fn arb_blur_behavior() -> impl Strategy<Value = WindowBlurBehavior> {
-    prop_oneof![
-        Just(WindowBlurBehavior::DockRightCapsule),
-        Just(WindowBlurBehavior::AutoHide),
-    ]
-}
-
 #[derive(Debug, Clone)]
 enum RawEventRecipe {
     TogglePanel {
@@ -101,10 +93,6 @@ enum RawEventRecipe {
     SetPinnedOnTop(bool),
     EnterModalDialog,
     ExitModalDialog,
-    SetBlurBehavior {
-        blur_behavior: WindowBlurBehavior,
-        hide_capsule_in_fullscreen: bool,
-    },
     FocusPollTick {
         dt_ms: u64,
         os_fg: bool,
@@ -114,16 +102,7 @@ enum RawEventRecipe {
         mouse_just_pressed: bool,
         has_visual_rect: bool,
     },
-    CapsuleExpandRequested {
-        active_tab: FilterTab,
-        vault_unlocked: bool,
-        dt_ms: u64,
-    },
     PasteCompleted {
-        dt_ms: u64,
-    },
-    FullscreenPollTick {
-        fullscreen_active: bool,
         dt_ms: u64,
     },
     PushFocus(FocusTarget),
@@ -184,12 +163,6 @@ fn arb_event_recipe() -> impl Strategy<Value = RawEventRecipe> {
         any::<bool>().prop_map(RawEventRecipe::SetPinnedOnTop),
         Just(RawEventRecipe::EnterModalDialog),
         Just(RawEventRecipe::ExitModalDialog),
-        (arb_blur_behavior(), any::<bool>()).prop_map(
-            |(blur_behavior, hide_capsule_in_fullscreen)| RawEventRecipe::SetBlurBehavior {
-                blur_behavior,
-                hide_capsule_in_fullscreen,
-            }
-        ),
         (
             0_u64..=900,
             any::<bool>(),
@@ -218,20 +191,7 @@ fn arb_event_recipe() -> impl Strategy<Value = RawEventRecipe> {
                     has_visual_rect,
                 }
             ),
-        (arb_filter_tab(), any::<bool>(), 0_u64..=500).prop_map(
-            |(active_tab, vault_unlocked, dt_ms)| RawEventRecipe::CapsuleExpandRequested {
-                active_tab,
-                vault_unlocked,
-                dt_ms,
-            }
-        ),
         (0_u64..=500).prop_map(|dt_ms| RawEventRecipe::PasteCompleted { dt_ms }),
-        (any::<bool>(), 0_u64..=900).prop_map(|(fullscreen_active, dt_ms)| {
-            RawEventRecipe::FullscreenPollTick {
-                fullscreen_active,
-                dt_ms,
-            }
-        }),
         arb_focus_target().prop_map(RawEventRecipe::PushFocus),
         arb_focus_target().prop_map(RawEventRecipe::RemoveFocus),
         (any::<bool>(), 0_u64..=400).prop_map(|(has_search_query, dt_ms)| {
@@ -316,13 +276,6 @@ fn materialize_event(recipe: &RawEventRecipe, clock_ms: &mut u64) -> ShellEvent 
         RawEventRecipe::SetPinnedOnTop(pinned) => ShellEvent::SetPinnedOnTop(pinned),
         RawEventRecipe::EnterModalDialog => ShellEvent::EnterModalDialog,
         RawEventRecipe::ExitModalDialog => ShellEvent::ExitModalDialog,
-        RawEventRecipe::SetBlurBehavior {
-            blur_behavior,
-            hide_capsule_in_fullscreen,
-        } => ShellEvent::SetBlurBehavior {
-            blur_behavior,
-            hide_capsule_in_fullscreen,
-        },
         RawEventRecipe::FocusPollTick {
             dt_ms,
             os_fg,
@@ -343,31 +296,9 @@ fn materialize_event(recipe: &RawEventRecipe, clock_ms: &mut u64) -> ShellEvent 
                 has_visual_rect,
             }
         }
-        RawEventRecipe::CapsuleExpandRequested {
-            active_tab,
-            vault_unlocked,
-            dt_ms,
-        } => {
-            *clock_ms = clock_ms.saturating_add(dt_ms);
-            ShellEvent::CapsuleExpandRequested {
-                active_tab,
-                vault_unlocked,
-                now_ms: *clock_ms,
-            }
-        }
         RawEventRecipe::PasteCompleted { dt_ms } => {
             *clock_ms = clock_ms.saturating_add(dt_ms);
             ShellEvent::PasteCompleted { now_ms: *clock_ms }
-        }
-        RawEventRecipe::FullscreenPollTick {
-            fullscreen_active,
-            dt_ms,
-        } => {
-            *clock_ms = clock_ms.saturating_add(dt_ms);
-            ShellEvent::FullscreenPollTick {
-                fullscreen_active,
-                now_ms: *clock_ms,
-            }
         }
         RawEventRecipe::PushFocus(target) => ShellEvent::PushFocus(target),
         RawEventRecipe::RemoveFocus(target) => ShellEvent::RemoveFocus(target),
@@ -416,13 +347,10 @@ fn verify_unpin_unmodal_close_settings_and_blur_convergence(
         has_visual_rect,
     });
 
-    let converged = matches!(
-        fsm.lifecycle(),
-        PanelLifecycle::Hidden | PanelLifecycle::DockedCapsuleIdle { .. }
-    );
+    let converged = matches!(fsm.lifecycle(), PanelLifecycle::Hidden);
     prop_assert!(
         converged,
-        "expected standby convergence after blur tick, found {:?}",
+        "expected hidden standby convergence after blur tick, found {:?}",
         fsm.lifecycle()
     );
     Ok(())
@@ -436,8 +364,6 @@ fn proptest_shell_fsm_never_deadlocks_across_capabilities_and_random_sequences()
     });
     let strategy = (
         arb_capabilities(),
-        arb_blur_behavior(),
-        any::<bool>(),
         any::<bool>(),
         any::<bool>(),
         proptest::collection::vec(arb_event_recipe(), 1..=80),
@@ -445,8 +371,8 @@ fn proptest_shell_fsm_never_deadlocks_across_capabilities_and_random_sequences()
 
     let outcome = runner.run(
         &strategy,
-        |(caps, blur_behavior, hide_fs, default_slim, has_visual_rect, recipes)| {
-            let mut fsm = ShellFsm::new(caps, blur_behavior, hide_fs, default_slim);
+        |(caps, default_slim, has_visual_rect, recipes)| {
+            let mut fsm = ShellFsm::new(caps, default_slim);
             let mut clock_ms = 1_000_u64;
 
             for recipe in &recipes {
