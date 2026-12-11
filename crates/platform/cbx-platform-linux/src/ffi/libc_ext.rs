@@ -1,10 +1,13 @@
-//! Linux C runtime, kernel filesystem, cold `RssFile` mapping eviction, and async-signal-safe
+//! Linux C runtime, kernel filesystem, Fail-Closed `/proc/self/smaps` dual-tier working-set
+//! eviction (`MADV_DONTNEED` strictly for kernel-verified zero-dirty file mappings and lossless
+//! `MADV_PAGEOUT` for idle private writable and RELRO copy-on-write pages), and async-signal-safe
 //! `SIGTERM` shutdown helpers.
 
 #[cfg(target_os = "linux")]
 use std::ffi::{CString, c_char, c_int, c_uint, c_void};
 #[cfg(target_os = "linux")]
-use std::io::{self, BufRead};
+use std::io;
+use std::io::BufRead;
 #[cfg(target_os = "linux")]
 use std::path::Path;
 #[cfg(target_os = "linux")]
@@ -17,44 +20,127 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::thread;
 
 const PAGE_ALIGN_BYTES: usize = 4_096;
-const MIN_COLD_MAPPING_RECLAIM_BYTES: usize = 16 * 1_024;
+const MIN_RECLAIM_SPAN_BYTES: usize = 16 * 1_024;
 
-/// Classifies whether an absolute file path from `/proc/self/maps` belongs to a cold read-only
-/// asset (system font tables mapped by `fontdb`, Fontconfig/icon/shader caches, or CAS `.blob`
-/// payloads) that can safely release clean `RssFile` page-cache residency via `MADV_DONTNEED`.
-pub(crate) fn is_cold_readonly_asset_path(pathname: &str) -> bool {
-    let path = pathname.trim();
-    if !path.starts_with('/')
-        || path.starts_with("/dev/")
-        || path.starts_with("/proc/")
-        || path.starts_with("/sys/")
-        || path.ends_with(" (deleted)")
-    {
-        return false;
-    }
-
-    let lower = path.to_ascii_lowercase();
-    if lower.ends_with(".so") || lower.contains(".so.") {
-        return false;
-    }
-
-    const COLD_EXTENSIONS: &[&str] = &[
-        ".ttf", ".ttc", ".otf", ".otc", ".woff", ".woff2", ".pfb", ".pfa", ".pcf", ".bdf", ".blob",
-    ];
-    if COLD_EXTENSIONS.iter().any(|ext| lower.ends_with(ext)) {
-        return true;
-    }
-
-    lower.contains("/fonts/")
-        || lower.contains("/fontconfig/")
-        || lower.contains("/mesa_shader_cache")
-        || lower.ends_with("/icon-theme.cache")
-        || lower.ends_with("/mime.cache")
+/// Kernel `madvise(2)` action classified for a single `/proc/self/maps` VMA entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VmaReclaimAdvice {
+    /// Drops clean file-backed `RssFile` page-table entries without mutating backing files.
+    DontNeed,
+    /// Losslessly ages idle private writable `RssAnon` pages into `zram`/swap when available.
+    PageOut,
 }
 
-/// Parses a single `/proc/self/maps` record and returns the page-aligned `(addr, len)` span when
-/// the VMA is a strictly read-only, non-executable, file-backed cold asset mapping (`>= 16 KiB`).
-pub(crate) fn parse_reclaimable_readonly_file_mapping(line: &str) -> Option<(usize, usize)> {
+/// Page-aligned VMA span eligible for working-set reclamation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct VmaReclaimSpan {
+    pub(crate) addr: usize,
+    pub(crate) len: usize,
+    pub(crate) advice: VmaReclaimAdvice,
+}
+
+fn is_pseudo_or_device_path(path: &str) -> bool {
+    path.starts_with("/dev/")
+        || path.starts_with("/proc/")
+        || path.starts_with("/sys/")
+        || path.starts_with("/memfd:")
+        || path.ends_with(" (deleted)")
+}
+
+fn is_ephemeral_runtime_path(path: &str) -> bool {
+    path.starts_with("/run/") || path.starts_with("/var/run/") || path.starts_with("/tmp/")
+}
+
+/// Returns `true` when a `/proc/self/maps` entry represents a clean, non-writable, regular
+/// disk-backed mapping (executable code, shared library text/rodata, system fonts, or caches)
+/// whose resident `RssFile` pages can be safely dropped via `MADV_DONTNEED`.
+pub(crate) fn is_reclaimable_clean_file_mapping(perms: &str, inode: u64, pathname: &str) -> bool {
+    if inode == 0 {
+        return false;
+    }
+    let path = pathname.trim();
+    if !path.starts_with('/') || is_pseudo_or_device_path(path) {
+        return false;
+    }
+    match perms {
+        "r--p" | "r-xp" => true,
+        "r--s" => !is_ephemeral_runtime_path(path),
+        _ => false,
+    }
+}
+
+/// Returns `true` when a `/proc/self/maps` entry represents an idle private writable non-executable
+/// mapping (`rw-p` anonymous heaps, allocator segments, or copy-on-write library data sections) that
+/// can be losslessly paged out via `MADV_PAGEOUT`.
+pub(crate) fn is_reclaimable_private_writable_mapping(
+    perms: &str,
+    inode: u64,
+    pathname: &str,
+) -> bool {
+    if perms != "rw-p" {
+        return false;
+    }
+    let path = pathname.trim();
+    if path.is_empty() || path == "[heap]" || path.starts_with("[anon:") {
+        return true;
+    }
+    inode > 0
+        && path.starts_with('/')
+        && !is_pseudo_or_device_path(path)
+        && !is_ephemeral_runtime_path(path)
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) const fn span_contains_any_addr(
+    start: usize,
+    len: usize,
+    excluded_addrs: &[usize],
+) -> bool {
+    let end = start.saturating_add(len);
+    let mut i = 0;
+    while i < excluded_addrs.len() {
+        let addr = excluded_addrs[i];
+        if addr >= start && addr < end {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedVmaHeader {
+    addr: usize,
+    len: usize,
+    perms: String,
+    inode: u64,
+    pathname: String,
+}
+
+/// Per-VMA resident and copy-on-write dirty counters parsed from `/proc/self/smaps`.
+///
+/// Missing counters stay `None` (fail-closed) so destructive `MADV_DONTNEED` is never issued unless
+/// the kernel explicitly proves `Private_Dirty == 0` and `Anonymous == 0` (excluding ELF Full RELRO
+/// `.data.rel.ro` `r--p` mappings that contain linker-written GOT/vtable relocations).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SmapsVmaCounters {
+    pub(crate) rss_kb: Option<u64>,
+    pub(crate) private_dirty_kb: Option<u64>,
+    pub(crate) anonymous_kb: Option<u64>,
+    pub(crate) locked_kb: Option<u64>,
+    pub(crate) has_unsafe_vm_flags: bool,
+}
+
+fn parse_smaps_kb_value(rest: &str) -> Option<u64> {
+    rest.split_ascii_whitespace().next()?.parse::<u64>().ok()
+}
+
+fn has_unsafe_smaps_vm_flags(rest: &str) -> bool {
+    rest.split_ascii_whitespace()
+        .any(|flag| matches!(flag, "lo" | "io" | "pf" | "ht"))
+}
+
+fn parse_vma_header_line(line: &str) -> Option<ParsedVmaHeader> {
     let trimmed = line.trim();
     if trimmed.is_empty() {
         return None;
@@ -62,41 +148,17 @@ pub(crate) fn parse_reclaimable_readonly_file_mapping(line: &str) -> Option<(usi
 
     let mut fields = trimmed.split_ascii_whitespace();
     let range = fields.next()?;
-    let perms = fields.next()?;
-    let _offset = fields.next()?;
-    let _dev = fields.next()?;
-    let inode_str = fields.next()?;
-
-    if perms != "r--p" && perms != "r--s" {
-        return None;
-    }
-    let inode = inode_str.parse::<u64>().ok()?;
-    if inode == 0 {
-        return None;
-    }
-
-    // Extract the remainder of the line after the 5th whitespace-delimited token so font paths
-    // containing spaces (e.g. `/usr/share/fonts/Noto Sans CJK.ttc`) remain intact.
-    let mut cursor = trimmed;
-    for _ in 0..5 {
-        cursor = cursor.trim_start_matches(|c: char| c.is_ascii_whitespace());
-        let tok_len = cursor
-            .find(|c: char| c.is_ascii_whitespace())
-            .unwrap_or(cursor.len());
-        cursor = &cursor[tok_len..];
-    }
-    let pathname = cursor.trim();
-    if !is_cold_readonly_asset_path(pathname) {
-        return None;
-    }
-
     let (start_hex, end_hex) = range.split_once('-')?;
     let raw_start = usize::from_str_radix(start_hex, 16).ok()?;
     let raw_end = usize::from_str_radix(end_hex, 16).ok()?;
+    let perms = fields.next()?;
+    let _offset = fields.next()?;
+    let _dev = fields.next()?;
+    let inode = fields.next()?.parse::<u64>().ok()?;
+
     if raw_end <= raw_start {
         return None;
     }
-
     let rem = raw_start % PAGE_ALIGN_BYTES;
     let aligned_start = if rem == 0 {
         raw_start
@@ -107,11 +169,126 @@ pub(crate) fn parse_reclaimable_readonly_file_mapping(line: &str) -> Option<(usi
     if aligned_end <= aligned_start {
         return None;
     }
-    let len = aligned_end - aligned_start;
-    if len < MIN_COLD_MAPPING_RECLAIM_BYTES {
+
+    // Extract the remainder after the 5th whitespace-delimited token so file paths containing
+    // spaces (e.g. `/usr/share/fonts/Noto Sans CJK.ttc`) remain intact.
+    let mut cursor = trimmed;
+    for _ in 0..5 {
+        cursor = cursor.trim_start_matches(|c: char| c.is_ascii_whitespace());
+        let tok_len = cursor
+            .find(|c: char| c.is_ascii_whitespace())
+            .unwrap_or(cursor.len());
+        cursor = &cursor[tok_len..];
+    }
+
+    Some(ParsedVmaHeader {
+        addr: aligned_start,
+        len: aligned_end - aligned_start,
+        perms: perms.to_owned(),
+        inode,
+        pathname: cursor.trim().to_owned(),
+    })
+}
+
+fn is_dirty_private_relro_mapping(
+    perms: &str,
+    inode: u64,
+    pathname: &str,
+    counters: &SmapsVmaCounters,
+) -> bool {
+    perms == "r--p"
+        && inode > 0
+        && pathname.starts_with('/')
+        && !is_pseudo_or_device_path(pathname)
+        && !is_ephemeral_runtime_path(pathname)
+        && (counters.private_dirty_kb.unwrap_or(0) > 0 || counters.anonymous_kb.unwrap_or(0) > 0)
+}
+
+fn classify_smaps_vma(
+    header: &ParsedVmaHeader,
+    counters: &SmapsVmaCounters,
+    excluded_pageout_addrs: &[usize],
+) -> Option<VmaReclaimSpan> {
+    if header.len < MIN_RECLAIM_SPAN_BYTES
+        || counters.has_unsafe_vm_flags
+        || counters.locked_kb.unwrap_or(0) > 0
+        || counters.rss_kb == Some(0)
+    {
         return None;
     }
-    Some((aligned_start, len))
+
+    let path = header.pathname.as_str();
+    let perms = header.perms.as_str();
+    let kernel_verified_zero_dirty =
+        counters.private_dirty_kb == Some(0) && counters.anonymous_kb == Some(0);
+
+    if kernel_verified_zero_dirty && is_reclaimable_clean_file_mapping(perms, header.inode, path) {
+        return Some(VmaReclaimSpan {
+            addr: header.addr,
+            len: header.len,
+            advice: VmaReclaimAdvice::DontNeed,
+        });
+    }
+
+    if (is_reclaimable_private_writable_mapping(perms, header.inode, path)
+        || is_dirty_private_relro_mapping(perms, header.inode, path, counters))
+        && !span_contains_any_addr(header.addr, header.len, excluded_pageout_addrs)
+    {
+        return Some(VmaReclaimSpan {
+            addr: header.addr,
+            len: header.len,
+            advice: VmaReclaimAdvice::PageOut,
+        });
+    }
+
+    None
+}
+
+/// Streams `/proc/self/smaps` content and classifies page-aligned spans safe for lossless
+/// working-set reclamation.
+pub(crate) fn collect_smaps_reclaim_spans<R: BufRead>(
+    mut reader: R,
+    excluded_pageout_addrs: &[usize],
+) -> Vec<VmaReclaimSpan> {
+    let mut line = String::with_capacity(256);
+    let mut spans = Vec::with_capacity(256);
+    let mut current: Option<(ParsedVmaHeader, SmapsVmaCounters)> = None;
+
+    while reader.read_line(&mut line).unwrap_or(0) > 0 {
+        let trimmed = line.trim();
+        if let Some(header) = parse_vma_header_line(trimmed) {
+            if let Some((prev_header, prev_counters)) = current.take()
+                && let Some(span) =
+                    classify_smaps_vma(&prev_header, &prev_counters, excluded_pageout_addrs)
+            {
+                spans.push(span);
+            }
+            current = Some((header, SmapsVmaCounters::default()));
+        } else if let Some((_, ref mut counters)) = current {
+            if let Some(rest) = trimmed.strip_prefix("Rss:") {
+                counters.rss_kb = parse_smaps_kb_value(rest);
+            } else if let Some(rest) = trimmed.strip_prefix("Private_Dirty:") {
+                counters.private_dirty_kb = parse_smaps_kb_value(rest);
+            } else if let Some(rest) = trimmed.strip_prefix("Anonymous:") {
+                counters.anonymous_kb = parse_smaps_kb_value(rest);
+            } else if let Some(rest) = trimmed.strip_prefix("Locked:") {
+                counters.locked_kb = parse_smaps_kb_value(rest);
+            } else if let Some(rest) = trimmed.strip_prefix("VmFlags:")
+                && has_unsafe_smaps_vm_flags(rest)
+            {
+                counters.has_unsafe_vm_flags = true;
+            }
+        }
+        line.clear();
+    }
+
+    if let Some((prev_header, prev_counters)) = current
+        && let Some(span) = classify_smaps_vma(&prev_header, &prev_counters, excluded_pageout_addrs)
+    {
+        spans.push(span);
+    }
+
+    spans
 }
 
 #[cfg(target_os = "linux")]
@@ -151,6 +328,18 @@ const LINUX_EINTR: i32 = 4;
     )
 ))]
 const LINUX_MADV_DONTNEED: c_int = 4;
+#[cfg(all(
+    target_os = "linux",
+    any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "x86",
+        target_arch = "arm",
+        target_arch = "riscv64",
+        target_arch = "loongarch64"
+    )
+))]
+const LINUX_MADV_PAGEOUT: c_int = 21;
 
 #[cfg(target_os = "linux")]
 static SIGTERM_RECEIVED: AtomicBool = AtomicBool::new(false);
@@ -231,8 +420,8 @@ pub(crate) fn install_sigterm_flush_watcher(on_sigterm: fn()) {
     });
 }
 
-/// Evicts clean read-only file-backed page-cache residency (`RssFile`) accumulated during startup
-/// system-font scanning (`fontdb`) and shader/fontconfig cache reads without unmapping the VMAs.
+/// Evicts clean file/code `RssFile` residency via `MADV_DONTNEED` and losslessly ages idle
+/// private writable `RssAnon` pages into `zram`/swap via `MADV_PAGEOUT` without unmapping VMAs.
 #[cfg(all(
     target_os = "linux",
     any(
@@ -244,28 +433,35 @@ pub(crate) fn install_sigterm_flush_watcher(on_sigterm: fn()) {
         target_arch = "loongarch64"
     )
 ))]
-fn evict_cold_readonly_file_mappings() {
-    let Ok(file) = std::fs::File::open("/proc/self/maps") else {
+fn evict_cold_working_set_mappings() {
+    let stack_anchor: usize = 0;
+    let stack_addr = (&stack_anchor as *const usize) as usize;
+    let Ok(file) = std::fs::File::open("/proc/self/smaps") else {
         return;
     };
-    let mut reader = io::BufReader::new(file);
-    let mut line = String::with_capacity(256);
-    let mut spans = Vec::with_capacity(64);
-    while reader.read_line(&mut line).unwrap_or(0) > 0 {
-        if let Some(span) = parse_reclaimable_readonly_file_mapping(&line) {
-            spans.push(span);
-        }
-        line.clear();
-    }
-    drop(reader);
+    let reader = io::BufReader::new(file);
+    let spans = collect_smaps_reclaim_spans(reader, &[stack_addr]);
 
-    for (addr, len) in spans {
-        // SAFETY: `(addr, len)` is page-aligned and strictly limited to read-only, non-executable,
-        // file-backed cold asset mappings (`r--p`/`r--s`). `MADV_DONTNEED` on file-backed read-only
-        // mappings releases clean resident pages back to the kernel and transparently faults back
-        // from disk on any future glyph or cache access without mutating process memory contents.
+    let spans_buf_addr = spans.as_ptr() as usize;
+    let active_addrs = [stack_addr, spans_buf_addr];
+
+    for span in spans {
+        let advice = match span.advice {
+            VmaReclaimAdvice::DontNeed => LINUX_MADV_DONTNEED,
+            VmaReclaimAdvice::PageOut => {
+                if span_contains_any_addr(span.addr, span.len, &active_addrs) {
+                    continue;
+                }
+                LINUX_MADV_PAGEOUT
+            }
+        };
+        // SAFETY: `span` is page-aligned from `/proc/self/smaps`. `MADV_DONTNEED` is issued only on
+        // non-writable regular disk mappings where the kernel explicitly reported `Private_Dirty: 0`
+        // and `Anonymous: 0`, guaranteeing zero linker RELRO/GOT/TEXTREL CoW data loss.
+        // `MADV_PAGEOUT` is lossless on private writable and RELRO CoW pages outside the active
+        // stack and span buffer; kernels older than Linux 5.4 safely ignore it with `EINVAL`.
         unsafe {
-            let _ = madvise(addr as *mut c_void, len, LINUX_MADV_DONTNEED);
+            let _ = madvise(span.addr as *mut c_void, span.len, advice);
         }
     }
 }
@@ -281,13 +477,12 @@ fn evict_cold_readonly_file_mappings() {
         target_arch = "loongarch64"
     ))
 ))]
-fn evict_cold_readonly_file_mappings() {}
+fn evict_cold_working_set_mappings() {}
 
-/// Reclaims unused memory pages from `mimalloc`, GNU `libc` (`malloc_trim(0)`), and cold read-only
-/// font/cache `mmap` segments (`MADV_DONTNEED`) back to the Linux kernel after startup font
-/// discovery or when entering standby.
+/// Releases unused heap arenas from `mimalloc` and GNU `libc` (`malloc_trim(0)`) without paging
+/// out active UI working-set mappings.
 #[cfg(target_os = "linux")]
-pub(crate) fn trim_glibc_working_set() {
+pub(crate) fn trim_allocator_only() {
     type MiCollectFn = unsafe extern "C" fn(bool);
     static MI_COLLECT: OnceLock<Option<MiCollectFn>> = OnceLock::new();
 
@@ -320,8 +515,14 @@ pub(crate) fn trim_glibc_working_set() {
             let _ = malloc_trim(0);
         }
     }
+}
 
-    evict_cold_readonly_file_mappings();
+/// Reclaims unused allocator arenas and unconditionally evicts cold file/code and idle private
+/// writable VMA mappings back to the Linux kernel during startup trim or standby.
+#[cfg(target_os = "linux")]
+pub(crate) fn trim_glibc_working_set() {
+    trim_allocator_only();
+    evict_cold_working_set_mappings();
 }
 
 /// Attempts a kernel-atomic directory swap via `renameat2(..., RENAME_EXCHANGE)`.
@@ -379,65 +580,191 @@ pub(crate) fn try_renameat2_exchange(a: &Path, b: &Path) -> io::Result<bool> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Cursor;
+
     use super::*;
 
-    #[test]
-    fn counterexample_niri_wayland_cjk_font_and_spaced_font_mappings_are_selected_for_dontneed() {
-        // Real-world 18.5 MiB read-only Noto Sans CJK TTC mapping created by `fontdb` at startup.
-        let cjk_line = "7f8a10000000-7f8a11280000 r--p 00000000 103:02 1842901                   /usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc";
-        assert_eq!(
-            parse_reclaimable_readonly_file_mapping(cjk_line),
-            Some((0x7f8a_1000_0000, 0x0128_0000))
-        );
-
-        // User font path containing spaces and uppercase extension.
-        let spaced_font = "7f8a20000000-7f8a20040000 r--s 00000000 103:02 99210 /home/alice/.local/share/fonts/JetBrains Mono Bold.TTF";
-        assert_eq!(
-            parse_reclaimable_readonly_file_mapping(spaced_font),
-            Some((0x7f8a_2000_0000, 0x0004_0000))
-        );
-
-        // Fontconfig and Mesa shader cache read-only mappings.
-        let fc_cache = "7f8a30000000-7f8a30010000 r--s 00000000 103:02 51022 /var/cache/fontconfig/3830d5c3ddfd5cd38a049b759396e72e-le64.cache-9";
-        assert_eq!(
-            parse_reclaimable_readonly_file_mapping(fc_cache),
-            Some((0x7f8a_3000_0000, 0x0001_0000))
-        );
-
-        // Executable `.so`, writable data segments, anonymous heap, DRM GPU buffers, and tiny `< 16 KiB`
-        // mappings must never be touched.
-        let libc_text = "7f8a40000000-7f8a40180000 r-xp 00028000 103:02 131120 /usr/lib/libc.so.6";
-        let libc_rodata =
-            "7f8a40180000-7f8a401d0000 r--p 001a8000 103:02 131120 /usr/lib/libc.so.6";
-        let font_rw = "7f8a50000000-7f8a50040000 rw-p 00000000 103:02 1842901 /usr/share/fonts/noto/NotoSans.ttf";
-        let anon_ro = "7f8a60000000-7f8a60040000 r--p 00000000 00:00 0";
-        let dri_dev = "7f8a70000000-7f8a71000000 r--s 100000000 00:06 412 /dev/dri/renderD128";
-        let tiny_font =
-            "7f8a80000000-7f8a80002000 r--p 00000000 103:02 1842902 /usr/share/fonts/tiny.pcf";
-
-        for rejected in [libc_text, libc_rodata, font_rw, anon_ro, dri_dev, tiny_font] {
-            assert_eq!(parse_reclaimable_readonly_file_mapping(rejected), None);
+    fn format_smaps_entry(
+        header: &str,
+        rss_kb: Option<u64>,
+        private_dirty_kb: Option<u64>,
+        anonymous_kb: Option<u64>,
+        locked_kb: Option<u64>,
+        vm_flags: Option<&str>,
+    ) -> String {
+        let mut out = format!("{header}\nSize:               1024 kB\n");
+        if let Some(v) = rss_kb {
+            out.push_str(&format!("Rss:                {v} kB\n"));
         }
+        if let Some(v) = private_dirty_kb {
+            out.push_str(&format!("Private_Dirty:      {v} kB\n"));
+        }
+        if let Some(v) = anonymous_kb {
+            out.push_str(&format!("Anonymous:          {v} kB\n"));
+        }
+        if let Some(v) = locked_kb {
+            out.push_str(&format!("Locked:             {v} kB\n"));
+        }
+        if let Some(flags) = vm_flags {
+            out.push_str(&format!("VmFlags: {flags}\n"));
+        }
+        out
     }
 
     #[test]
-    fn property_proc_maps_readonly_filter_never_selects_writable_executable_or_shared_libs() {
+    fn counterexample_elf_full_relro_readonly_dirty_vma_never_receives_madv_dontneed() {
+        let active_stack_ptr: usize = 0x7fff_1001_2340;
+        let excluded = [active_stack_ptr];
+
+        let mut smaps = String::new();
+        // Clean `libLLVM.so` `.text` (`r-xp`) and CJK font (`r--p`) with kernel-verified zero
+        // dirty/anonymous pages safely receive `MADV_DONTNEED`.
+        smaps.push_str(&format_smaps_entry(
+            "7f8a00000000-7f8a05800000 r-xp 00100000 103:02 221011 /usr/lib/libLLVM.so.19.1",
+            Some(42_000),
+            Some(0),
+            Some(0),
+            Some(0),
+            Some("rd ex mr mw me sd"),
+        ));
+        smaps.push_str(&format_smaps_entry(
+            "7f8a10000000-7f8a11280000 r--p 00000000 103:02 1842901                   /usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            Some(18_944),
+            Some(0),
+            Some(0),
+            Some(0),
+            Some("rd mr mw me sd"),
+        ));
+        // ELF Full RELRO `.data.rel.ro` (`r--p` after `mprotect`, containing linker-written GOT /
+        // vtable CoW pages) MUST NEVER receive destructive `MADV_DONTNEED` — only lossless PageOut.
+        smaps.push_str(&format_smaps_entry(
+            "7f8a05800000-7f8a05a00000 r--p 05900000 103:02 221011 /usr/lib/libLLVM.so.19.1",
+            Some(2_048),
+            Some(2_048),
+            Some(2_048),
+            Some(0),
+            Some("rd mr mw me ac sd"),
+        ));
+        // Rare TEXTREL executable segment (`r-xp` with `Private_Dirty > 0`) must be skipped.
+        smaps.push_str(&format_smaps_entry(
+            "7f8a05a00000-7f8a05b00000 r-xp 00000000 103:02 998877 /usr/lib/legacy_textrel.so",
+            Some(128),
+            Some(4),
+            Some(4),
+            Some(0),
+            Some("rd ex mr mw me"),
+        ));
+        // Truncated smaps entry missing `Private_Dirty`/`Anonymous` fails closed (never DontNeed).
+        smaps.push_str(&format_smaps_entry(
+            "7f8a05c00000-7f8a05d00000 r--p 00000000 103:02 221012 /usr/lib/unknown_lib.so",
+            Some(512),
+            None,
+            None,
+            Some(0),
+            Some("rd mr mw me"),
+        ));
+        // Idle anonymous heap (`rw-p`) uses lossless `MADV_PAGEOUT`.
+        smaps.push_str(&format_smaps_entry(
+            "7f8a40000000-7f8a42000000 rw-p 00000000 00:00 0",
+            Some(12_000),
+            Some(12_000),
+            Some(12_000),
+            Some(0),
+            Some("rd wr mr mw me ac"),
+        ));
+        // Zero-RSS, active stack, locked VMA, IO/PFNMAP DRM buffer, and SQLite `-shm` are skipped.
+        smaps.push_str(&format_smaps_entry(
+            "7f8a50000000-7f8a50200000 r-xp 00000000 103:02 221013 /usr/lib/already_evicted.so",
+            Some(0),
+            Some(0),
+            Some(0),
+            Some(0),
+            Some("rd ex mr mw me"),
+        ));
+        smaps.push_str(&format_smaps_entry(
+            "7fff10000000-7fff10021000 rw-p 00000000 00:00 0",
+            Some(64),
+            Some(64),
+            Some(64),
+            Some(0),
+            Some("rd wr mr mw me ac"),
+        ));
+        smaps.push_str(&format_smaps_entry(
+            "7f8a60000000-7f8a60100000 rw-p 00000000 00:00 0",
+            Some(64),
+            Some(64),
+            Some(64),
+            Some(64),
+            Some("rd wr lo mr mw me"),
+        ));
+        smaps.push_str(&format_smaps_entry(
+            "7f8a70000000-7f8a71000000 rw-s 100000000 00:06 412 /dev/dri/renderD128",
+            Some(4_096),
+            Some(0),
+            Some(0),
+            Some(0),
+            Some("rd wr sh mr mw me io pf"),
+        ));
+        smaps.push_str(&format_smaps_entry(
+            "7f8a75000000-7f8a75008000 rw-s 00000000 103:02 88811 /home/alice/.local/share/clipboardx/history.db-shm",
+            Some(32),
+            Some(0),
+            Some(0),
+            Some(0),
+            Some("rd wr sh mr mw me"),
+        ));
+
+        let spans = collect_smaps_reclaim_spans(Cursor::new(smaps.as_bytes()), &excluded);
+        assert_eq!(
+            spans,
+            vec![
+                VmaReclaimSpan {
+                    addr: 0x7f8a_0000_0000,
+                    len: 0x0580_0000,
+                    advice: VmaReclaimAdvice::DontNeed,
+                },
+                VmaReclaimSpan {
+                    addr: 0x7f8a_1000_0000,
+                    len: 0x0128_0000,
+                    advice: VmaReclaimAdvice::DontNeed,
+                },
+                VmaReclaimSpan {
+                    addr: 0x7f8a_0580_0000,
+                    len: 0x0020_0000,
+                    advice: VmaReclaimAdvice::PageOut,
+                },
+                VmaReclaimSpan {
+                    addr: 0x7f8a_4000_0000,
+                    len: 0x0200_0000,
+                    advice: VmaReclaimAdvice::PageOut,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn property_smaps_classifier_never_issues_dontneed_on_any_dirty_anonymous_or_relro_vma() {
         const PERMS: &[&str] = &[
-            "r--p", "r--s", "rw-p", "r-xp", "rwxp", "---p", "-w-p", "rw-s",
+            "r--p", "r--s", "r-xp", "rw-p", "rw-s", "rwxp", "---p", "-w-p",
         ];
         const PATHS: &[&str] = &[
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-            "/usr/share/fonts/opentype/noto/NotoSerifCJK.ttc",
-            "/home/user/.cache/mesa_shader_cache_db/part0",
-            "/usr/lib/x86_64-linux-gnu/libvulkan.so.1.3.280",
-            "/dev/dri/card0",
-            "/proc/self/mem",
-            "/usr/share/fonts/deleted_font.ttf (deleted)",
+            "",
             "[heap]",
+            "[anon:mimalloc]",
+            "[stack]",
+            "[vdso]",
+            "anon_inode:dmabuf",
+            "/usr/bin/clipboardx",
+            "/usr/lib/libLLVM.so.19.1",
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            "/dev/dri/renderD128",
+            "/run/user/1000/wayland-shm",
+            "/memfd:wayland-cursor (deleted)",
         ];
 
-        let mut seed: u64 = 0x2208_2026_1210_7741;
-        for _ in 0..512 {
+        let active_addr = 0x7f00_0002_0500_usize;
+        let mut seed: u64 = 0x2026_1211_5A45_1234;
+        for _ in 0..1_024 {
             seed = seed
                 .wrapping_mul(6364136223846793005)
                 .wrapping_add(1442695040888963407);
@@ -446,24 +773,80 @@ mod tests {
             let inode = if (seed & 0x10000) == 0 {
                 0
             } else {
-                (seed >> 20) & 0xFFFFF
+                ((seed >> 20) & 0xFFFFF).max(1)
             };
-            let pages = ((seed >> 40) & 0x3F) as usize;
+            let pages = ((seed >> 32) & 0x3F) as usize;
             let start =
-                0x7f00_0000_0000_usize + (((seed >> 48) as usize) & 0xFF) * PAGE_ALIGN_BYTES;
+                0x7f00_0000_0000_usize + (((seed >> 40) as usize) & 0x3F) * PAGE_ALIGN_BYTES;
             let end = start + pages * PAGE_ALIGN_BYTES;
-            let line = format!("{start:x}-{end:x} {perm} 00000000 103:01 {inode} {path}");
+            let header = if path.is_empty() {
+                format!("{start:x}-{end:x} {perm} 00000000 00:00 {inode}")
+            } else {
+                format!("{start:x}-{end:x} {perm} 00000000 103:01 {inode} {path}")
+            };
 
-            let parsed = parse_reclaimable_readonly_file_mapping(&line);
-            if let Some((addr, len)) = parsed {
-                assert!(perm == "r--p" || perm == "r--s");
-                assert!(inode > 0);
-                assert_eq!(addr % PAGE_ALIGN_BYTES, 0);
-                assert_eq!(len % PAGE_ALIGN_BYTES, 0);
-                assert!(len >= MIN_COLD_MAPPING_RECLAIM_BYTES);
-                assert!(is_cold_readonly_asset_path(path));
-                assert!(!path.contains(".so"));
-                assert!(!path.starts_with("/dev/"));
+            let rss_kb = match (seed >> 48) & 3 {
+                0 => Some(0),
+                1 => None,
+                _ => Some(256),
+            };
+            let private_dirty_kb = match (seed >> 50) & 3 {
+                0 => Some(0),
+                1 => None,
+                _ => Some(64),
+            };
+            let anonymous_kb = match (seed >> 52) & 3 {
+                0 => Some(0),
+                1 => None,
+                _ => Some(64),
+            };
+            let locked_kb = if ((seed >> 54) & 7) == 0 {
+                Some(16)
+            } else {
+                Some(0)
+            };
+            let vm_flags = if ((seed >> 57) & 7) == 0 {
+                Some("rd mr mw io")
+            } else {
+                Some("rd mr mw me")
+            };
+
+            let doc = format_smaps_entry(
+                &header,
+                rss_kb,
+                private_dirty_kb,
+                anonymous_kb,
+                locked_kb,
+                vm_flags,
+            );
+            let spans = collect_smaps_reclaim_spans(Cursor::new(doc.as_bytes()), &[active_addr]);
+            for span in spans {
+                assert_eq!(span.addr % PAGE_ALIGN_BYTES, 0);
+                assert_eq!(span.len % PAGE_ALIGN_BYTES, 0);
+                assert!(span.len >= MIN_RECLAIM_SPAN_BYTES);
+                assert_ne!(rss_kb, Some(0));
+                assert_eq!(locked_kb.unwrap_or(0), 0);
+                assert_ne!(vm_flags, Some("rd mr mw io"));
+                match span.advice {
+                    VmaReclaimAdvice::DontNeed => {
+                        // Invariant: `MADV_DONTNEED` is strictly forbidden unless the kernel proves
+                        // zero private dirty and zero anonymous CoW pages.
+                        assert_eq!(private_dirty_kb, Some(0));
+                        assert_eq!(anonymous_kb, Some(0));
+                        assert!(!perm.contains('w'));
+                        assert!(inode > 0);
+                        assert!(path.starts_with('/'));
+                    }
+                    VmaReclaimAdvice::PageOut => {
+                        assert!(perm == "rw-p" || perm == "r--p");
+                        assert!(!span_contains_any_addr(span.addr, span.len, &[active_addr]));
+                        if perm == "r--p" {
+                            assert!(
+                                private_dirty_kb.unwrap_or(0) > 0 || anonymous_kb.unwrap_or(0) > 0
+                            );
+                        }
+                    }
+                }
             }
         }
     }

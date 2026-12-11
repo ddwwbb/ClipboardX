@@ -345,6 +345,11 @@ impl SystemBackend for LinuxSystemBackend {
         crate::ffi::libc_ext::trim_glibc_working_set();
     }
 
+    fn trim_allocator_caches(&self) {
+        #[cfg(target_os = "linux")]
+        crate::ffi::libc_ext::trim_allocator_only();
+    }
+
     fn atomic_swap_directories(&self, a: &Path, b: &Path) -> io::Result<()> {
         if !a.exists() || !b.exists() {
             return Err(io::Error::new(
@@ -576,6 +581,10 @@ mod tests {
         assert_eq!(
             encode_dbus_file_uri(Path::new("/home/alice/My Photos/a,b 1.png")),
             Some("file:///home/alice/My%20Photos/a%2Cb%201.png".to_owned())
+        );
+        assert_eq!(
+            encode_dbus_file_uri(Path::new(r"/tmp/a\b")),
+            Some("file:///tmp/a%5Cb".to_owned())
         );
     }
 }

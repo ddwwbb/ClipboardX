@@ -29,9 +29,10 @@ pub use corruption::{
 };
 pub use gate::{CaptureGate, SelfWriteInProgressGuard, SelfWriteSuppressor};
 pub use html_codec::{
-    MAX_CLIP_TEXT_BYTES, encode_uri_list_paths, extract_visible_text_from_html,
-    has_substantive_html, has_substantive_rtf, normalize_html_for_clipboard_write,
-    parse_uri_list_paths, prefer_rich_text_over_image, wrap_windows_cf_html,
+    MAX_CLIP_TEXT_BYTES, encode_local_path_to_file_uri, encode_uri_list_paths,
+    extract_visible_text_from_html, has_substantive_html, has_substantive_rtf,
+    is_windows_style_file_path, normalize_html_for_clipboard_write, parse_uri_list_paths,
+    prefer_rich_text_over_image, wrap_windows_cf_html,
 };
 pub use image_io::{
     ClipboardReadOutcome, MAX_IMAGE_DECODE_DIMENSION, MAX_IMAGE_DECODE_PIXELS, PNG_MAGIC_HEADER,
@@ -416,28 +417,70 @@ where
     )
 }
 
-/// Wraps a native OS clipboard write closure with sequence-range and dual-fingerprint
-/// self-write loop suppression.
-pub fn execute_suppressed_write<F>(
+fn collect_payload_suppression_fingerprints(payload: &ClipboardPayload) -> Vec<String> {
+    let mut fps = Vec::with_capacity(2);
+    fps.push(payload_hash(payload));
+    if let Some(sec) = secondary_payload_fingerprint(payload)
+        && !fps.contains(&sec)
+    {
+        fps.push(sec);
+    }
+    fps
+}
+
+/// Collects all self-write suppression fingerprints that a [`ClipboardWriteBatch`] may surface on
+/// platforms without monotonic clipboard sequence numbers (such as Linux X11/Wayland), covering
+/// both `batch.primary` and any dual-channel `staged_file_paths` read back as file lists.
+pub fn collect_batch_suppression_fingerprints(batch: &ClipboardWriteBatch) -> Vec<String> {
+    let mut fps = collect_payload_suppression_fingerprints(&batch.primary);
+    if !batch.staged_file_paths.is_empty() {
+        let non_empty: Vec<String> = batch
+            .staged_file_paths
+            .iter()
+            .filter(|p| !p.trim().is_empty())
+            .map(|p| p.trim_matches(['\r', '\n']).to_owned())
+            .collect();
+        if !non_empty.is_empty() {
+            let raw_files_fp = payload_hash(&ClipboardPayload::Files {
+                paths: non_empty.clone(),
+            });
+            if !fps.contains(&raw_files_fp) {
+                fps.push(raw_files_fp);
+            }
+            let encoded = encode_uri_list_paths(&non_empty);
+            let roundtripped = parse_uri_list_paths(&encoded);
+            if !roundtripped.is_empty() && roundtripped != non_empty {
+                let uri_files_fp = payload_hash(&ClipboardPayload::Files {
+                    paths: roundtripped,
+                });
+                if !fps.contains(&uri_files_fp) {
+                    fps.push(uri_files_fp);
+                }
+            }
+        }
+    }
+    fps
+}
+
+fn execute_suppressed_write_with_fingerprints<F, MakeFps>(
     backend: &dyn ClipboardBackend,
-    payload: &ClipboardPayload,
     suppressor: &SelfWriteSuppressor,
+    make_fingerprints: MakeFps,
     mut write_once: F,
 ) -> Result<(), PlatformError>
 where
     F: FnMut() -> Result<(), PlatformError>,
+    MakeFps: FnOnce() -> Vec<String>,
 {
     let pre_seq = backend.sequence_number();
     let _write_guard = pre_seq.map(|_| suppressor.begin_write());
 
     let fallback_fingerprints = if pre_seq.is_none() {
-        let primary = payload_hash(payload);
-        let secondary = secondary_payload_fingerprint(payload);
-        suppressor.suppress_for(primary.clone(), FALLBACK_FINGERPRINT_TTL);
-        if let Some(ref sec) = secondary {
-            suppressor.suppress_for(sec.clone(), FALLBACK_FINGERPRINT_TTL);
+        let fps = make_fingerprints();
+        for fp in &fps {
+            suppressor.suppress_for(fp.clone(), FALLBACK_FINGERPRINT_TTL);
         }
-        Some((primary, secondary))
+        Some(fps)
     } else {
         None
     };
@@ -448,14 +491,51 @@ where
         if pre_seq.is_some() {
             let post_seq = backend.sequence_number();
             suppressor.suppress_sequence_range(pre_seq, post_seq, SEQUENCE_SUPPRESS_TTL);
-        } else if let Some((primary, secondary)) = fallback_fingerprints {
-            suppressor.suppress_for(primary, FALLBACK_FINGERPRINT_TTL);
-            if let Some(sec) = secondary {
-                suppressor.suppress_for(sec, FALLBACK_FINGERPRINT_TTL);
+        } else if let Some(fps) = fallback_fingerprints {
+            for fp in fps {
+                suppressor.suppress_for(fp, FALLBACK_FINGERPRINT_TTL);
             }
         }
     }
     result
+}
+
+/// Wraps a native OS clipboard write closure with sequence-range and dual-fingerprint
+/// self-write loop suppression.
+pub fn execute_suppressed_write<F>(
+    backend: &dyn ClipboardBackend,
+    payload: &ClipboardPayload,
+    suppressor: &SelfWriteSuppressor,
+    write_once: F,
+) -> Result<(), PlatformError>
+where
+    F: FnMut() -> Result<(), PlatformError>,
+{
+    execute_suppressed_write_with_fingerprints(
+        backend,
+        suppressor,
+        || collect_payload_suppression_fingerprints(payload),
+        write_once,
+    )
+}
+
+/// Wraps a native OS multi-format batch clipboard write closure with sequence-range and
+/// dual-channel (`primary` + `staged_file_paths`) self-write loop suppression.
+pub fn execute_suppressed_write_batch<F>(
+    backend: &dyn ClipboardBackend,
+    batch: &ClipboardWriteBatch,
+    suppressor: &SelfWriteSuppressor,
+    write_once: F,
+) -> Result<(), PlatformError>
+where
+    F: FnMut() -> Result<(), PlatformError>,
+{
+    execute_suppressed_write_with_fingerprints(
+        backend,
+        suppressor,
+        || collect_batch_suppression_fingerprints(batch),
+        write_once,
+    )
 }
 
 /// Wraps a native OS clipboard clear closure with sequence-range self-write suppression.
@@ -966,6 +1046,119 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn counterexample_x11_dual_channel_image_batch_suppresses_staged_temp_png_file_echo() {
+        struct SequenceLessX11Mock;
+        impl ClipboardBackend for SequenceLessX11Mock {
+            fn sequence_number(&self) -> Option<u64> {
+                None
+            }
+            fn has_confidential_marker(&self) -> bool {
+                false
+            }
+            fn native_png_format_name(&self) -> &'static str {
+                "image/png"
+            }
+            fn read_snapshot(&self) -> Result<Option<ClipboardPayload>, PlatformError> {
+                Ok(None)
+            }
+            fn write_payload(
+                &self,
+                _payload: &ClipboardPayload,
+                _suppressor: &SelfWriteSuppressor,
+            ) -> Result<(), PlatformError> {
+                Ok(())
+            }
+            fn clear(&self, _suppressor: &SelfWriteSuppressor) -> Result<(), PlatformError> {
+                Ok(())
+            }
+            fn start_watcher(
+                &self,
+                _gate: CaptureGate,
+                _suppressor: SelfWriteSuppressor,
+                _foreground_probe: ForegroundWindowProbe,
+                _on_event: ClipboardEventHandler,
+            ) -> Result<Box<dyn ClipboardWatchSubscription>, PlatformError> {
+                Err(PlatformError::Unsupported("mock".to_owned()))
+            }
+        }
+
+        let Some((png_bytes, w, h)) = encode_rgba8_to_png(2, 2, vec![255; 16]) else {
+            return;
+        };
+        let staged_path = "/tmp/clipboardx_staging/clip_0042.png".to_owned();
+        let batch = ClipboardWriteBatch {
+            primary: ClipboardPayload::Image {
+                png_bytes: png_bytes.clone(),
+                width: w,
+                height: h,
+            },
+            native_formats: Vec::new(),
+            staged_file_paths: vec![staged_path.clone()],
+        };
+        let suppressor = SelfWriteSuppressor::default();
+        let backend = SequenceLessX11Mock;
+
+        assert!(execute_suppressed_write_batch(&backend, &batch, &suppressor, || Ok(())).is_ok());
+
+        // Simulate X11 watcher reading back both `image/png` and `text/uri-list` while `xterm` is
+        // focused (not an IM chat app), so the classifier yields `ClipboardPayload::Files`.
+        let raw = RawClipboardData {
+            formats: vec!["image/png".to_owned(), "text/uri-list".to_owned()],
+            files: vec![staged_path],
+            native_png: Some(png_bytes),
+            has_image: true,
+            ..RawClipboardData::default()
+        };
+        let outcome =
+            classify_raw_clipboard_data(raw, Some("xterm"), Some("xterm"), || None, || None);
+        let read_back_hash = match outcome {
+            ClipboardReadOutcome::Captured(ClipboardPayload::Files { .. }, hash) => Some(hash),
+            _ => None,
+        };
+        assert!(
+            read_back_hash
+                .as_deref()
+                .is_some_and(|h| suppressor.should_ignore(h)),
+            "staged temp PNG file list read back from our own dual-channel X11 write must be suppressed"
+        );
+    }
+
+    #[test]
+    fn property_suppressed_write_batch_covers_primary_and_staged_file_representations() {
+        const SAMPLE_PATHS: &[&str] = &[
+            "/tmp/cbx/clip 1.png",
+            r"/tmp/cbx/a\b.png",
+            "/home/user/.cache/clipboardx/paste_staging/shot_99.png",
+            "file:///tmp/cbx/pre_encoded%20img.png",
+        ];
+
+        for (idx, &sample_path) in SAMPLE_PATHS.iter().enumerate() {
+            let batch = ClipboardWriteBatch {
+                primary: ClipboardPayload::Image {
+                    png_bytes: vec![0x89, b'P', b'N', b'G', idx as u8],
+                    width: 4,
+                    height: 4,
+                },
+                native_formats: Vec::new(),
+                staged_file_paths: vec![sample_path.to_owned()],
+            };
+            let fps = collect_batch_suppression_fingerprints(&batch);
+            let primary_fp = payload_hash(&batch.primary);
+            assert!(fps.contains(&primary_fp));
+
+            let uri_list = encode_uri_list_paths(&batch.staged_file_paths);
+            let parsed_paths = parse_uri_list_paths(&uri_list);
+            let files_fp = payload_hash(&ClipboardPayload::Files {
+                paths: parsed_paths,
+            });
+            assert!(
+                fps.contains(&files_fp),
+                "missing URI-roundtripped Files fingerprint for staged path {sample_path}"
+            );
         }
     }
 }
