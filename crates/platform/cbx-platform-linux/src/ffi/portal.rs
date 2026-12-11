@@ -520,8 +520,7 @@ mod linux_imp {
         PORTAL_SHORTCUT_ID_PAUSE, PORTAL_SHORTCUT_ID_QUEUE, PORTAL_SHORTCUT_ID_TOGGLE,
         desktop_entry_search_paths_from_env, ensure_portal_desktop_entry_in,
         evaluate_portal_bound_shortcuts, map_portal_shortcut_signal,
-        resolve_user_desktop_entry_path_from_env, sanitize_dbus_sender_token,
-        to_xdg_portal_preferred_trigger,
+        resolve_user_desktop_entry_path_from_env, to_xdg_portal_preferred_trigger,
     };
     use crate::ffi::dbus::has_live_dbus_session_bus;
 
@@ -566,6 +565,22 @@ mod linux_imp {
         }
     }
 
+    fn log_portal_app_id_registration(result: zbus::Result<()>) {
+        match result {
+            Ok(()) => tracing::info!(
+                app_id = PORTAL_APP_ID,
+                interface = PORTAL_HOST_REGISTRY_IFACE,
+                "registered application ID with XDG Host Portal Registry"
+            ),
+            Err(err) => tracing::warn!(
+                app_id = PORTAL_APP_ID,
+                interface = PORTAL_HOST_REGISTRY_IFACE,
+                error = %err,
+                "XDG Host Portal Registry.Register returned error"
+            ),
+        }
+    }
+
     /// Registers [`PORTAL_APP_ID`] with `org.freedesktop.host.portal.Registry` on `conn` before
     /// the first portal method call so unsandboxed tarballs/AppImages satisfy `xdg-desktop-portal`
     /// 1.18+ `GlobalShortcuts` / `RemoteDesktop` app-id checks.
@@ -580,19 +595,9 @@ mod linux_imp {
             return;
         };
         let opts: HashMap<&str, Value<'_>> = HashMap::new();
-        match registry_proxy.call::<_, _, ()>("Register", &(PORTAL_APP_ID, opts)) {
-            Ok(()) => tracing::info!(
-                app_id = PORTAL_APP_ID,
-                interface = PORTAL_HOST_REGISTRY_IFACE,
-                "registered application ID with XDG Host Portal Registry"
-            ),
-            Err(err) => tracing::warn!(
-                app_id = PORTAL_APP_ID,
-                interface = PORTAL_HOST_REGISTRY_IFACE,
-                error = %err,
-                "XDG Host Portal Registry.Register returned error"
-            ),
-        }
+        log_portal_app_id_registration(
+            registry_proxy.call::<_, _, ()>("Register", &(PORTAL_APP_ID, opts)),
+        );
     }
 
     async fn register_portal_app_id_best_effort_async(conn: &zbus::Connection) {
@@ -608,22 +613,11 @@ mod linux_imp {
             return;
         };
         let opts: HashMap<&str, Value<'_>> = HashMap::new();
-        match registry_proxy
-            .call::<_, _, ()>("Register", &(PORTAL_APP_ID, opts))
-            .await
-        {
-            Ok(()) => tracing::info!(
-                app_id = PORTAL_APP_ID,
-                interface = PORTAL_HOST_REGISTRY_IFACE,
-                "registered application ID with XDG Host Portal Registry"
-            ),
-            Err(err) => tracing::warn!(
-                app_id = PORTAL_APP_ID,
-                interface = PORTAL_HOST_REGISTRY_IFACE,
-                error = %err,
-                "XDG Host Portal Registry.Register returned error"
-            ),
-        }
+        log_portal_app_id_registration(
+            registry_proxy
+                .call::<_, _, ()>("Register", &(PORTAL_APP_ID, opts))
+                .await,
+        );
     }
 
     const CREATE_SESSION_TIMEOUT: Duration = Duration::from_secs(4);
@@ -874,11 +868,15 @@ mod linux_imp {
         }
         block_on(async {
             let conn = zbus::connection::Builder::session()
-                .map_err(portal_hotkey_error)?
+                .map_err(|err| {
+                    PlatformError::Unsupported(format!("D-Bus session unavailable: {err}"))
+                })?
                 .method_timeout(CREATE_SESSION_TIMEOUT)
                 .build()
                 .await
-                .map_err(portal_hotkey_error)?;
+                .map_err(|err| {
+                    PlatformError::Unsupported(format!("D-Bus session unavailable: {err}"))
+                })?;
             register_portal_app_id_best_effort_async(&conn).await;
             let proxy = zbus::Proxy::new(
                 &conn,
@@ -887,7 +885,17 @@ mod linux_imp {
                 PORTAL_GLOBAL_SHORTCUTS_IFACE,
             )
             .await
-            .map_err(portal_hotkey_error)?;
+            .map_err(|err| PlatformError::Unsupported(format!("Portal proxy failed: {err}")))?;
+            let version: u32 = proxy.get_property("version").await.map_err(|err| {
+                PlatformError::Unsupported(format!(
+                    "XDG Desktop Portal GlobalShortcuts unavailable on this compositor: {err}"
+                ))
+            })?;
+            if version == 0 {
+                return Err(PlatformError::Unsupported(
+                    "XDG Desktop Portal GlobalShortcuts reported version 0".to_owned(),
+                ));
+            }
             let rule = zbus::MatchRule::builder()
                 .msg_type(MessageType::Signal)
                 .sender(PORTAL_DEST)
