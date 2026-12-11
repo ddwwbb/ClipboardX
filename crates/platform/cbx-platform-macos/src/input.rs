@@ -588,6 +588,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn toggle_edges_preserve_rapid_taps_and_ignore_repeat_presses() {
         use cbx_model::HotkeyTriggerMode;
