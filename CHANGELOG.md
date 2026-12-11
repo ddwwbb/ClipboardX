@@ -4,6 +4,24 @@
 
 发版时，[`.github/workflows/release.yml`](.github/workflows/release.yml) 会优先提取本文件中对应版本标签（如 `## [v0.3.2]`）下的内容作为 GitHub Release 正文与应用内更新说明；若未手动编写，则自动基于两次标签之间的提交历史按类别生成变更列表。
 
+## [v0.8.6-lite] - 2026-12-11
+
+### ✨ 轻量化精简与体验优化
+- **精简轻量化架构**：移除悬浮胶囊（Floating Capsule）、内置密码保险箱、屏幕取色器与应用内更新界面，收敛为轻量托盘常驻与二段待机内存回收，显著降低待机内存与安装包体积。
+- **macOS 原生风格图标**：全新设计「剪贴板 + X」macOS 连续圆角应用图标，并接入 macOS 菜单栏单色自适应模板图标。
+- **默认呼出快捷键调整**：默认显示/隐藏面板快捷键调整为 ``Ctrl + ` ``（macOS 为 ``Control + ` ``）。
+- **macOS 空闲内存回收**：补齐 `trim_process_working_set()`，在面板隐藏、10s 轻度待机与 60s 深度待机时调用 `mimalloc` 与 Darwin `malloc_zone_pressure_relief` 主动归还空闲堆页。
+- **同步上游 `v0.8.6` 修复**：完整合入 `main` 分支的 Linux Fail-Closed `/proc/self/smaps` 内存回收修复、Wayland Host Portal 注册、CJK 字体动态解析与剪贴板自写防回环修复。
+
+---
+
+### ✨ Lite Edition Highlights (English)
+- **Lightweight Streamlining**: Removed the floating capsule, built-in password vault, screen color picker, and in-app updater UI, consolidating onto tray standby and two-tier memory reclamation.
+- **macOS-Native Iconography**: Redesigned the clipboard-with-X app icon following Apple HIG continuous squircle geometry, paired with an adaptive monochrome macOS menu bar template icon.
+- **Updated Default Toggle Shortcut**: Changed the default show/hide shortcut to ``Ctrl + ` `` (``Control + ` `` on macOS).
+- **macOS Working-Set Reclamation**: Implemented `trim_process_working_set()` via `mimalloc` (`mi_collect(true)`) and `malloc_zone_pressure_relief(NULL, 0)` across hide and light/deep standby.
+- **Upstream `v0.8.6` Fixes**: Includes Linux fail-closed `/proc/self/smaps` working-set eviction, Wayland Host Portal registration, dynamic CJK UI font selection, and clipboard self-write suppression fixes.
+
 ## [v0.8.6] - 2026-12-11
 
 ### 🐛 紧急热修
