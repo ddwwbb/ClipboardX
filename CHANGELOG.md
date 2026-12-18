@@ -4,6 +4,22 @@
 
 发版时，[`.github/workflows/release.yml`](.github/workflows/release.yml) 会优先提取本文件中对应版本标签（如 `## [v0.3.2]`）下的内容作为 GitHub Release 正文与应用内更新说明；若未手动编写，则自动基于两次标签之间的提交历史按类别生成变更列表。
 
+## [v0.8.7-lite] - 2026-12-18
+
+### 🐛 交互与稳定性修复
+- **保持被动唤醒并支持直接键入搜索**：区分面板唤起/松键本地搜索聚焦与主动输入升级，避免抢占外部弹窗（如 IDEA 搜索框）焦点，同时保留长按松手自动隐藏与直接输入筛选。
+- **修复连续复制后选中旧条目**：面板唤起时核对引擎快照 `revision` 并在过期时立即刷新并重置选中到首行，避免按方向键跳过最新条目。
+- **修复指针静止抢占与同行悬停恢复**：引入 `PointerHoverGate` 2px 移动阈值门控，并在未悬停行上响应移动事件，鼠标在同一行移动达阈值后无需移出重进即可恢复悬停高亮。
+- **精简界面与代码健康度**：清理顶部粘贴队列图标冗余小圆点，修复 `cbx-platform-shared` 与 `cbx-sync` 中的 `clippy::nonminimal_bool` 告警及无头焦点测试的设置页切换时序问题。
+
+---
+
+### 🐛 Interaction & Stability Fixes (English)
+- **Passive Summon with Immediate Type-to-Search**: Separated local search focus on summon/hotkey-release from foreground `ActiveInput` promotion, keeping external popups undisturbed and preserving hold-to-peek release dismissal while still supporting direct typing.
+- **Fresh Top-Row Selection After Rapid Copies**: Verified engine snapshot `revision` on panel summon to refresh stale rows and reset selection to row 0 immediately.
+- **Stationary Pointer Guard & Same-Row Hover Recovery**: Added `PointerHoverGate` (2px motion threshold) with per-row pointer-move hit testing so a stationary cursor never hijacks selection while moving within the same row recovers hover seamlessly.
+- **UI & Code Health Cleanup**: Removed the redundant status dot on the paste queue toolbar icon, fixed `clippy::nonminimal_bool` warnings in `cbx-platform-shared` and `cbx-sync`, and fixed async Settings transition sequencing in the headless focus test.
+
 ## [v0.8.6-lite] - 2026-12-11
 
 ### ✨ 轻量化精简与体验优化
