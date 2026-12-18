@@ -536,10 +536,7 @@ pub fn decode_win32_dib_to_png(dib_bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> 
         None
     };
 
-    if (bpp == 32 && compression == 0)
-        || (bpp == 24 && compression == 0)
-        || standard_bgra_bitfields_offset.is_some()
-    {
+    if ((bpp == 24 || bpp == 32) && compression == 0) || standard_bgra_bitfields_offset.is_some() {
         let pixel_offset = standard_bgra_bitfields_offset.unwrap_or(header_size);
         let stride = (usize::from(bpp) * (width as usize)).div_ceil(32) * 4;
         let needed = pixel_offset.checked_add(stride.checked_mul(height as usize)?)?;
