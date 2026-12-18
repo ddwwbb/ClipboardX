@@ -217,13 +217,9 @@ pub const fn evaluate_unfocused_panel_dismiss(
 
 /// Two-state OS focus ownership mode for the floating ClipboardX panel.
 ///
-/// - [`PanelFocusMode::PassiveOverlay`]: Default state for every history summon (`Win+V`,
-///   `Cmd+Shift+V`, mouse hold). ClipboardX never steals OS foreground application activation,
-///   keeping focus-sensitive external popups (such as IntelliJ IDEA `Search Everywhere`, VS Code
-///   Quick Open, and browser extension popups) alive and undisturbed.
-/// - [`PanelFocusMode::ActiveInput`]: Opt-in state promoted immediately when the user opens
-///   Settings, clicks the search bar or an inline editor, presses `Ctrl/Cmd+F` / `F2` / `Ctrl/Cmd+E`,
-///   or types a search character, attaching full OS foreground focus and native IME composition.
+/// - [`PanelFocusMode::PassiveOverlay`]: Non-activating overlay mode where ClipboardX avoids
+///   stealing OS foreground activation until explicitly promoted.
+/// - [`PanelFocusMode::ActiveInput`]: Foreground input for settings and explicit text entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PanelFocusMode {
     PassiveOverlay,
@@ -231,6 +227,8 @@ pub enum PanelFocusMode {
 }
 
 /// Resolves the initial [`PanelFocusMode`] when summoning or expanding the main window.
+///
+/// History can focus its search field locally while preserving the foreground paste target.
 pub const fn initial_panel_focus_mode(opening_settings: bool) -> PanelFocusMode {
     if opening_settings {
         PanelFocusMode::ActiveInput
@@ -378,12 +376,20 @@ pub enum SearchFocusTrigger {
     SubmodalDismissed,
 }
 
+impl SearchFocusTrigger {
+    /// Only explicit input may take foreground ownership and end hold-to-peek.
+    pub const fn promotes_to_active_input(self) -> bool {
+        matches!(self, Self::ExplicitPointerClick | Self::ExplicitShortcut)
+    }
+}
+
 /// Decides whether the search text input is allowed to claim keyboard focus for `trigger`.
 ///
-/// Search focus is strictly opt-in: only an explicit pointer click on the search slot or an
-/// explicit `Ctrl/Cmd+F` shortcut focuses the text input; every automatic summon, restore,
-/// hotkey release, or submodal exit keeps focus on the panel root handle so no unwanted caret
-/// blinks unexpectedly.
+/// Summoning/restoring the panel, releasing the summon hotkey hold guard, clicking the search
+/// bar, or pressing `Ctrl/Cmd+F` all transfer focus to the search input (gated by the hotkey-hold
+/// arbiter so trigger-key auto-repeat never leaks into the query). Dismissing an inline submodal
+/// returns focus to the panel root so item shortcuts (`Space`/`Delete`/`Ctrl+C`) stay responsive
+/// even when a search query is already present.
 pub const fn should_focus_search_input(
     trigger: SearchFocusTrigger,
     arbiter_allows_focus: bool,
@@ -391,8 +397,78 @@ pub const fn should_focus_search_input(
     arbiter_allows_focus
         && matches!(
             trigger,
-            SearchFocusTrigger::ExplicitPointerClick | SearchFocusTrigger::ExplicitShortcut
+            SearchFocusTrigger::ExplicitPointerClick
+                | SearchFocusTrigger::ExplicitShortcut
+                | SearchFocusTrigger::PanelSummonOrRestore
+                | SearchFocusTrigger::HotkeyPhysicalRelease
         )
+}
+
+/// Gates hover-driven row selection behind actual pointer motion (`>= 2px`) so a stationary
+/// cursor resting over the list during panel summon, search refresh, or keyboard scrolling
+/// never hijacks `active_index`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct PointerHoverGate {
+    armed: bool,
+    suppress_origin: Option<(f32, f32)>,
+    last_pointer: Option<(f32, f32)>,
+}
+
+impl PointerHoverGate {
+    /// Minimum logical pointer travel squared (`2.0px^2`) required to re-arm hover selection.
+    const REARM_DISTANCE_SQ: f32 = 4.0;
+
+    /// Creates a disarmed hover gate for a freshly opened or summoned panel.
+    pub const fn new_disarmed() -> Self {
+        Self {
+            armed: false,
+            suppress_origin: None,
+            last_pointer: None,
+        }
+    }
+
+    /// Returns whether pointer hover events may currently update row selection.
+    pub const fn is_armed(&self) -> bool {
+        self.armed
+    }
+
+    /// Disarms hover selection anchored at the last observed pointer coordinate (e.g. when
+    /// keyboard navigation scrolls rows beneath a stationary cursor).
+    pub fn disarm_from_last_pointer(&mut self) {
+        self.armed = false;
+        self.suppress_origin = self.last_pointer;
+    }
+
+    /// Resets the hover gate for a fresh window summon or hide so synthesized entry moves at the
+    /// cursor's resting screen location do not immediately hijack selection.
+    pub fn reset_for_summon(&mut self) {
+        self.armed = false;
+        self.suppress_origin = None;
+        self.last_pointer = None;
+    }
+
+    /// Records a pointer move in logical window coordinates and returns whether hover selection
+    /// is now armed.
+    pub fn on_pointer_move(&mut self, x: f32, y: f32) -> bool {
+        self.last_pointer = Some((x, y));
+        if self.armed {
+            return true;
+        }
+        match self.suppress_origin {
+            Some((ox, oy)) => {
+                let dx = x - ox;
+                let dy = y - oy;
+                if dx * dx + dy * dy >= Self::REARM_DISTANCE_SQ {
+                    self.armed = true;
+                    self.suppress_origin = None;
+                }
+            }
+            None => {
+                self.suppress_origin = Some((x, y));
+            }
+        }
+        self.armed
+    }
 }
 
 /// Progressive memory reclamation tiers while resting quietly in hidden tray standby.
@@ -674,33 +750,30 @@ mod tests {
     }
 
     #[test]
-    fn counterexample_search_focus_rejects_panel_summon_hotkey_release_and_submodal_exit() {
-        for automatic_trigger in [
+    fn search_focus_allows_summon_hotkey_release_and_explicit_triggers_while_gating_submodal_and_hold()
+     {
+        for focus_trigger in [
+            SearchFocusTrigger::ExplicitPointerClick,
+            SearchFocusTrigger::ExplicitShortcut,
             SearchFocusTrigger::PanelSummonOrRestore,
             SearchFocusTrigger::HotkeyPhysicalRelease,
-            SearchFocusTrigger::SubmodalDismissed,
         ] {
             assert!(
-                !should_focus_search_input(automatic_trigger, true),
-                "automatic trigger {automatic_trigger:?} must never auto-focus search input"
+                should_focus_search_input(focus_trigger, true),
+                "trigger {focus_trigger:?} must focus search input when arbiter permits"
             );
-            assert!(!should_focus_search_input(automatic_trigger, false));
+            assert!(
+                !should_focus_search_input(focus_trigger, false),
+                "trigger {focus_trigger:?} must stay blocked while hotkey hold guard is active"
+            );
         }
 
-        assert!(should_focus_search_input(
-            SearchFocusTrigger::ExplicitPointerClick,
-            true
-        ));
-        assert!(should_focus_search_input(
-            SearchFocusTrigger::ExplicitShortcut,
+        assert!(!should_focus_search_input(
+            SearchFocusTrigger::SubmodalDismissed,
             true
         ));
         assert!(!should_focus_search_input(
-            SearchFocusTrigger::ExplicitPointerClick,
-            false
-        ));
-        assert!(!should_focus_search_input(
-            SearchFocusTrigger::ExplicitShortcut,
+            SearchFocusTrigger::SubmodalDismissed,
             false
         ));
     }
@@ -715,15 +788,54 @@ mod tests {
             SearchFocusTrigger::SubmodalDismissed,
         ];
         for trigger in triggers {
-            for arbiter_ok in [false, true] {
-                let got = should_focus_search_input(trigger, arbiter_ok);
-                let is_explicit = matches!(
+            assert_eq!(
+                trigger.promotes_to_active_input(),
+                matches!(
                     trigger,
                     SearchFocusTrigger::ExplicitPointerClick | SearchFocusTrigger::ExplicitShortcut
+                )
+            );
+            for arbiter_ok in [false, true] {
+                let got = should_focus_search_input(trigger, arbiter_ok);
+                let expects_search = matches!(
+                    trigger,
+                    SearchFocusTrigger::ExplicitPointerClick
+                        | SearchFocusTrigger::ExplicitShortcut
+                        | SearchFocusTrigger::PanelSummonOrRestore
+                        | SearchFocusTrigger::HotkeyPhysicalRelease
                 );
-                assert_eq!(got, arbiter_ok && is_explicit);
+                assert_eq!(got, arbiter_ok && expects_search);
             }
         }
+    }
+
+    #[test]
+    fn pointer_hover_gate_blocks_stationary_cursor_and_rearms_after_real_motion() {
+        let mut gate = PointerHoverGate::new_disarmed();
+        assert!(!gate.is_armed());
+
+        // Synthesized stationary pointer events on summon do not arm hover selection.
+        assert!(!gate.on_pointer_move(120.0, 240.0));
+        assert!(!gate.on_pointer_move(120.5, 240.5));
+        assert!(!gate.is_armed());
+
+        // Moving >= 2px re-arms hover selection immediately.
+        assert!(gate.on_pointer_move(120.0, 243.0));
+        assert!(gate.is_armed());
+
+        // Keyboard navigation disarms at the last known cursor position so scrolling under a
+        // stationary cursor cannot hijack selection, while one real move re-arms it.
+        gate.disarm_from_last_pointer();
+        assert!(!gate.is_armed());
+        assert!(!gate.on_pointer_move(120.0, 243.0));
+        assert!(gate.on_pointer_move(124.0, 243.0));
+
+        // Fresh summon clears prior pointer memory so an initial synthetic move cannot re-arm.
+        gate.reset_for_summon();
+        assert!(!gate.is_armed());
+        assert!(!gate.on_pointer_move(124.0, 243.0));
+        assert!(!gate.on_pointer_move(124.0, 244.0));
+        assert!(gate.on_pointer_move(124.0, 247.0));
     }
 
     #[test]
@@ -788,8 +900,7 @@ mod tests {
     }
 
     #[test]
-    fn counterexample_idea_search_everywhere_summon_starts_in_passive_overlay_and_stays_open_while_anchor_lives()
-     {
+    fn history_summon_preserves_external_popup_until_explicit_input() {
         assert_eq!(
             initial_panel_focus_mode(false),
             PanelFocusMode::PassiveOverlay

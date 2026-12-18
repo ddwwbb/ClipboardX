@@ -162,6 +162,17 @@ impl AppWorkspaceView {
         self.page == ActivePage::Settings
     }
 
+    pub(crate) fn prepare_history_for_summon(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let dirty = std::mem::take(&mut self.history_snapshot_dirty);
+        self.history.update(cx, |history, cx| {
+            history.prepare_for_panel_summon(dirty, window, cx);
+        });
+    }
+
     pub(super) fn dual_width(&self) -> f32 {
         self.runtime.snapshot_config().effective_dual_width()
     }

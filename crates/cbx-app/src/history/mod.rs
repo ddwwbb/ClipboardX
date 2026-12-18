@@ -27,7 +27,7 @@ use cbx_model::{
     SmartSubtype,
 };
 use cbx_platform::is_native_drag_active;
-use cbx_shell_fsm::{SearchFocusTrigger, should_focus_search_input};
+use cbx_shell_fsm::{PointerHoverGate, SearchFocusTrigger, should_focus_search_input};
 use cbx_ui_primitives::{
     SpringConfig, SpringState, ThemePalette, allows_search_focus, lerp_f32, spx,
     sync_readonly_textarea, ui_font_family,
@@ -294,9 +294,11 @@ pub struct HistoryPanel {
     pub(super) search_debounce_task: Option<Task<()>>,
     pub(super) fetch_limit: usize,
     pub(super) rows: Rc<[RowEntry]>,
+    pub(super) rows_revision: u64,
     pub(super) total_count: u64,
     pub(super) active_index: Option<usize>,
     pub(super) pointer_hovered_index: Option<usize>,
+    pub(super) pointer_hover_gate: PointerHoverGate,
     pub(super) pressed_clip_id: Option<ClipItemId>,
     pub(super) multi_selection: MultiSelection,
     pub(super) undo_stack: DeletedClipUndoStack,
@@ -359,9 +361,16 @@ impl HistoryPanel {
         });
         let preview_textarea = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(true));
 
-        let search_sub = cx.subscribe_in(&search_input, window, |this, state, ev, _window, cx| {
+        let search_sub = cx.subscribe_in(&search_input, window, |this, state, ev, window, cx| {
             if matches!(ev, InputEvent::Change) {
                 let text = state.read(cx).value().to_string();
+                // A non-activating key panel can receive typed text directly, without the hook.
+                if !text.is_empty()
+                    && text != this.search_query
+                    && this.is_search_focused(window, cx)
+                {
+                    cbx_ui_primitives::request_active_input_promotion();
+                }
                 this.schedule_search_query(text, cx);
             }
         });
@@ -383,8 +392,6 @@ impl HistoryPanel {
                 this.commit_tag_input_add(window, cx);
             }
         });
-
-        focus_raw_handle(&focus_handle, window, cx);
 
         let initial_stride = cfg.scaled_list_row_stride_for(
             if is_slim {
@@ -438,9 +445,11 @@ impl HistoryPanel {
             search_debounce_task: None,
             fetch_limit: INITIAL_FETCH_LIMIT,
             rows: Rc::from([]),
+            rows_revision: 0,
             total_count: 0,
             active_index: None,
             pointer_hovered_index: None,
+            pointer_hover_gate: PointerHoverGate::new_disarmed(),
             pressed_clip_id: None,
             multi_selection: MultiSelection::new(),
             undo_stack: DeletedClipUndoStack::new(),
@@ -461,6 +470,7 @@ impl HistoryPanel {
             toast_clear_task: None,
         };
         panel.refresh_items(cx);
+        panel.focus_for_trigger(SearchFocusTrigger::PanelSummonOrRestore, window, cx);
         panel
     }
 
@@ -585,19 +595,72 @@ impl HistoryPanel {
     }
 
     /// Transfers keyboard focus according to [`should_focus_search_input`]: focuses the search
-    /// input strictly on explicit pointer click or `Ctrl/Cmd+F`, and keeps focus on the panel
-    /// root handle for every automatic summon, restore, hotkey release, or submodal dismissal.
+    /// input on panel summon/restore, hotkey physical release, explicit pointer click, or
+    /// `Ctrl/Cmd+F` (while still blocked by hotkey-hold protection), and keeps focus on the panel
+    /// root handle when dismissing inline submodals.
     pub fn focus_for_trigger(
         &self,
         trigger: SearchFocusTrigger,
         window: &mut Window,
         cx: &mut App,
     ) {
-        if should_focus_search_input(trigger, allows_search_focus()) {
+        if !should_focus_search_input(trigger, allows_search_focus()) {
+            focus_raw_handle(&self.focus_handle, window, cx);
+        } else if trigger.promotes_to_active_input() {
             focus_text_input(&self.search_input, None, window, cx);
         } else {
-            focus_raw_handle(&self.focus_handle, window, cx);
+            // Local focus keeps the paste target alive and does not cancel hold-to-peek.
+            let handle = self.search_input.read(cx).focus_handle(cx);
+            focus_raw_handle(&handle, window, cx);
         }
+    }
+
+    /// Resets transient list selection/scroll state to the top entry, disarms hover selection
+    /// until genuine pointer movement occurs, and focuses the search input for immediate typing.
+    pub fn prepare_for_panel_summon(
+        &mut self,
+        refresh_snapshot: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.pointer_hover_gate.reset_for_summon();
+        self.pointer_hovered_index = None;
+        self.context_menu = None;
+        self.external_context_anchor_row = None;
+        // A hotkey can run before the shell drains the engine's HistoryUpdated event.
+        if refresh_snapshot || self.rows_revision != self.runtime.render_snapshot().revision {
+            self.active_index = None;
+            self.refresh_items_with_scroll(cx, true);
+        } else {
+            let mut top = self.list_state.logical_scroll_top();
+            if top.item_ix > 0 || f32::from(top.offset_in_item) > 0.5 {
+                top.item_ix = 0;
+                top.offset_in_item = px(0.0);
+                self.list_state.scroll_to(top);
+            }
+            let target = (!self.rows.is_empty()).then_some(0);
+            if self.active_index != target || (!self.is_slim && self.selected_item.is_none()) {
+                self.active_index = target;
+                if !self.is_slim || self.is_lan_drop_open() {
+                    self.load_preview_entry();
+                }
+            }
+            cx.notify();
+        }
+        self.focus_for_trigger(SearchFocusTrigger::PanelSummonOrRestore, window, cx);
+    }
+
+    /// Disarms pointer-driven hover selection anchored at the last observed pointer location so
+    /// keyboard navigation or list resets never let a stationary cursor hijack `active_index`.
+    pub(super) fn disarm_hover_selection(&mut self) {
+        self.pointer_hover_gate.disarm_from_last_pointer();
+        self.pointer_hovered_index = None;
+    }
+
+    /// Resets hover-selection gating when the panel hides into standby.
+    pub fn reset_hover_gate_for_hide(&mut self) {
+        self.pointer_hover_gate.reset_for_summon();
+        self.pointer_hovered_index = None;
     }
 
     /// Moves keyboard focus to the panel root handle, clearing any active text-input caret.
@@ -605,8 +668,8 @@ impl HistoryPanel {
         focus_raw_handle(&self.focus_handle, window, cx);
     }
 
-    /// Ensures focus stays on the panel root once the summon hotkey is physically released
-    /// without disturbing an active inline subform or an explicitly focused search input.
+    /// Hands keyboard focus to the search input once the summon hotkey is physically released
+    /// without disturbing an active inline subform or an already focused search input.
     pub fn restore_root_focus_if_unlocked(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if !self.is_subform_focused() && !self.is_search_focused(window, cx) {
             self.focus_for_trigger(SearchFocusTrigger::HotkeyPhysicalRelease, window, cx);
@@ -1110,6 +1173,10 @@ impl Render for HistoryPanel {
                             return;
                         }
                         let _ = weak_move.update(cx, |this, cx| {
+                            this.pointer_hover_gate.on_pointer_move(
+                                f32::from(ev.position.x),
+                                f32::from(ev.position.y),
+                            );
                             if this.row_icon_drag.is_some() {
                                 this.handle_row_icon_drag_move(ev, window, cx);
                             }
@@ -1234,6 +1301,42 @@ impl Render for HistoryPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn releasing_v_before_alt_keeps_hold_to_peek_armed() {
+        use cbx_model::{HotkeyTriggerMode, WindowInputArbiter};
+        use cbx_platform::{HotkeyTriggerStateMachine, TriggerOutcome};
+        use std::time::Duration;
+
+        for mode in [
+            HotkeyTriggerMode::HoldToPeek,
+            HotkeyTriggerMode::SmartHybrid,
+        ] {
+            let mut trigger = HotkeyTriggerStateMachine::new();
+            let mut input = WindowInputArbiter::new();
+            let start = Instant::now();
+            assert_eq!(trigger.on_hotkey_pressed(mode, start), TriggerOutcome::Show);
+            assert!(input.arm_hotkey_hold("Alt+V"));
+            assert_eq!(
+                trigger.on_modifier_tick(mode, true, 400, start + Duration::from_millis(700)),
+                TriggerOutcome::None
+            );
+            assert!(input.on_hotkey_physical_poll(false));
+            let release = SearchFocusTrigger::HotkeyPhysicalRelease;
+            assert!(should_focus_search_input(
+                release,
+                input.allows_search_focus()
+            ));
+            if release.promotes_to_active_input() {
+                trigger.mark_interacted();
+            }
+            assert_eq!(
+                trigger.on_modifier_tick(mode, false, 400, start + Duration::from_millis(800)),
+                TriggerOutcome::Hide
+            );
+            assert!(!trigger.is_visible());
+        }
+    }
 
     #[test]
     fn dual_preview_hover_preserves_the_keyboard_selection() {

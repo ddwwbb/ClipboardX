@@ -409,12 +409,14 @@ impl ShellController {
                     ws.is_focused = !use_passive_key_hook;
                     if let Some(target) = settings_target {
                         ws.open_settings_target(target, window, cx);
+                    } else if reposition_panel && !ws.is_on_settings() {
+                        ws.prepare_history_for_summon(window, cx);
                     } else {
-                        if ws.history_snapshot_dirty {
+                        if ws.history_snapshot_dirty && !ws.is_on_settings() {
                             ws.history_snapshot_dirty = false;
                             ws.history.update(cx, |h, cx| h.refresh_items(cx));
                         }
-                        if reposition_panel && !ws.is_on_settings() && !use_passive_key_hook {
+                        if !ws.is_on_settings() && !use_passive_key_hook {
                             ws.history.update(cx, |h, cx| {
                                 h.focus_for_trigger(
                                     SearchFocusTrigger::PanelSummonOrRestore,
@@ -682,12 +684,9 @@ impl ShellController {
                                 }
                                 if let Some(target) = latest_settings {
                                     ws.open_settings_target(target, window, cx);
-                                } else {
-                                    if settled_passive_key_hook {
-                                        ws.is_focused = false;
-                                    }
-                                    ws.history
-                                        .update(cx, |h, cx| h.focus_panel_host(window, cx));
+                                } else if !should_standby && !ws.is_on_settings() {
+                                    ws.is_focused = !settled_passive_key_hook;
+                                    ws.prepare_history_for_summon(window, cx);
                                 }
                             });
                         });
@@ -859,8 +858,10 @@ impl ShellController {
                         ws.commit_user_resize_if_armed(window, cx);
                         let _ = ws.cancel_pending_geometry();
                         ws.dismiss_transient_popovers(cx);
-                        ws.history
-                            .update(cx, |h, cx| h.focus_panel_host(window, cx));
+                        ws.history.update(cx, |h, cx| {
+                            h.reset_hover_gate_for_hide();
+                            h.focus_panel_host(window, cx);
+                        });
                     });
                     if let Some(extra) =
                         view.update(cx, |ws, cx| ws.reclaim_light_idle_caches(window, cx))
@@ -1201,9 +1202,11 @@ impl ShellController {
         {
             let _ = handle.update(cx, |_, window, cx| {
                 view.update(cx, |ws, cx| {
-                    ws.history.update(cx, |h, cx| {
-                        h.restore_root_focus_if_unlocked(window, cx);
-                    });
+                    if !ws.is_on_settings() {
+                        ws.history.update(cx, |h, cx| {
+                            h.restore_root_focus_if_unlocked(window, cx);
+                        });
+                    }
                 });
             });
         }

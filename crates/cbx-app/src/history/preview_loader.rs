@@ -196,6 +196,9 @@ impl HistoryPanel {
         let group = self.active_group;
 
         self.pointer_hovered_index = None;
+        if reset_scroll {
+            self.disarm_hover_selection();
+        }
 
         let snapshot = self
             .runtime
@@ -212,6 +215,7 @@ impl HistoryPanel {
             self.show_toast(crate::t!("search.load_failed").into_owned(), cx);
             Arc::new(cbx_engine::RenderSnapshot::empty())
         });
+        self.rows_revision = snap.revision;
         self.groups = snap.groups.to_vec();
         self.total_count = snap.total_clip_count;
         self.rows = Rc::from(

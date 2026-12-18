@@ -17,8 +17,8 @@ use cbx_ui_primitives::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, FontWeight, Image, ImageSource, MouseButton, ObjectFit, Pixels,
-    Point, SharedString, StyledText, div, img, list, px, rgb,
+    AnyElement, App, Context, Div, FontWeight, Image, ImageSource, MouseButton, ObjectFit, Pixels,
+    Point, SharedString, Stateful, StyledText, div, img, list, px, rgb,
 };
 
 use crate::history::chrome::PanelChromeCtx;
@@ -234,6 +234,9 @@ impl HistoryPanel {
             let on_hover: RowHoverCb = Rc::new(move |idx, entered, cx: &mut App| {
                 let _ = weak_hov.update(cx, |panel, cx| {
                     if panel.context_menu.is_some() {
+                        return;
+                    }
+                    if entered && !panel.pointer_hover_gate.is_armed() {
                         return;
                     }
                     if panel.is_slim && panel.external_context_anchor_row.is_some() {
@@ -516,6 +519,50 @@ fn render_batch_checkbox(
             .flex_shrink_0()
             .into_any_element()
     }
+}
+
+fn interactive_clip_row(
+    actions: &ClipRowActions,
+    id: ClipItemId,
+    ix: usize,
+    is_pointer_hovered: bool,
+) -> Stateful<Div> {
+    let on_press = Rc::clone(&actions.on_press);
+    let on_activate = Rc::clone(&actions.on_activate);
+    let on_hover = Rc::clone(&actions.on_hover);
+    let on_ctx = Rc::clone(&actions.on_context_menu);
+
+    div()
+        .id(SharedString::from(format!("clip-row-{}", id.0)))
+        .w_full()
+        // GPUI sends hover edges only. A suppressed entry needs a new hit test on motion
+        // within the same row, after the capture phase has updated the hover gate.
+        .when(!is_pointer_hovered, |row| {
+            let on_move = Rc::clone(&on_hover);
+            row.on_mouse_move(move |event, _, cx| {
+                if event.pressed_button.is_none() && !is_blind_dragging() {
+                    on_move(ix, true, cx);
+                }
+            })
+        })
+        .on_hover(move |hovered, _, cx| {
+            if !is_blind_dragging() {
+                on_hover(ix, *hovered, cx);
+            }
+        })
+        .on_mouse_down(MouseButton::Left, move |ev, _, cx| {
+            reset_blind_drag_click_guard();
+            on_press(id, ix, ev.modifiers.secondary(cx), ev.modifiers.shift, cx);
+        })
+        .on_mouse_up(MouseButton::Left, move |ev, _, cx| {
+            if !ev.modifiers.secondary(cx) && !is_blind_dragging() && !was_blind_drag_consumed() {
+                on_activate(id, ev.modifiers.shift, ev.click_count, cx);
+            }
+        })
+        .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
+            cx.stop_propagation();
+            on_ctx(ix, ev.position, cx);
+        })
 }
 
 /// Renders a single clipboard history row in either two-line seamless style or compact 31px style.
@@ -854,11 +901,6 @@ fn render_clip_row(
             .into_any_element()
     };
 
-    let on_press = Rc::clone(&actions.on_press);
-    let on_activate = Rc::clone(&actions.on_activate);
-    let on_hover = Rc::clone(&actions.on_hover);
-    let on_ctx = Rc::clone(&actions.on_context_menu);
-
     let mut shell = seamless_list_row_shell(
         SharedString::from(format!("clip-row-shell-{}", id.0)),
         geom,
@@ -887,29 +929,9 @@ fn render_clip_row(
         );
     }
 
-    div()
-        .id(SharedString::from(format!("clip-row-{}", id.0)))
-        .w_full()
+    interactive_clip_row(&actions, id, ix, is_pointer_hovered)
         .h(px(row_height + row_gap))
         .pb(px(row_gap))
-        .on_hover(move |hovered, _, cx| {
-            if !is_blind_dragging() {
-                on_hover(ix, *hovered, cx);
-            }
-        })
-        .on_mouse_down(MouseButton::Left, move |ev, _, cx| {
-            reset_blind_drag_click_guard();
-            on_press(id, ix, ev.modifiers.secondary(cx), ev.modifiers.shift, cx);
-        })
-        .on_mouse_up(MouseButton::Left, move |ev, _, cx| {
-            if !ev.modifiers.secondary(cx) && !is_blind_dragging() && !was_blind_drag_consumed() {
-                on_activate(id, ev.modifiers.shift, ev.click_count, cx);
-            }
-        })
-        .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
-            cx.stop_propagation();
-            on_ctx(ix, ev.position, cx);
-        })
         .child(
             shell
                 .child(left_slot)
@@ -1069,11 +1091,6 @@ fn render_clip_row_compact_single(
     let title_highlights = build_query_highlights(&display_title, search_query, palette);
     let pill_label = compact_source_pill_text(summary);
 
-    let on_press = Rc::clone(&actions.on_press);
-    let on_activate = Rc::clone(&actions.on_activate);
-    let on_hover = Rc::clone(&actions.on_hover);
-    let on_ctx = Rc::clone(&actions.on_context_menu);
-
     let mut shell = seamless_list_row_shell(
         SharedString::from(format!("clip-row-compact-{}", id.0)),
         SeamlessRowGeometry::COMPACT_SINGLE_31,
@@ -1102,29 +1119,9 @@ fn render_clip_row_compact_single(
         );
     }
 
-    div()
-        .id(SharedString::from(format!("clip-row-{}", id.0)))
-        .w_full()
+    interactive_clip_row(&actions, id, ix, is_pointer_hovered)
         .h(px(row_height + row_gap))
         .pb(px(row_gap))
-        .on_hover(move |hovered, _, cx| {
-            if !is_blind_dragging() {
-                on_hover(ix, *hovered, cx);
-            }
-        })
-        .on_mouse_down(MouseButton::Left, move |ev, _, cx| {
-            reset_blind_drag_click_guard();
-            on_press(id, ix, ev.modifiers.secondary(cx), ev.modifiers.shift, cx);
-        })
-        .on_mouse_up(MouseButton::Left, move |ev, _, cx| {
-            if !ev.modifiers.secondary(cx) && !is_blind_dragging() && !was_blind_drag_consumed() {
-                on_activate(id, ev.modifiers.shift, ev.click_count, cx);
-            }
-        })
-        .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
-            cx.stop_propagation();
-            on_ctx(ix, ev.position, cx);
-        })
         .child(
             shell
                 .child(left_slot)

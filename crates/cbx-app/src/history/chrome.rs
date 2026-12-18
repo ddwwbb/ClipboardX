@@ -179,36 +179,13 @@ impl HistoryPanel {
                 )
             };
             let q_snap = self.runtime.paste_queue_snapshot();
-            let recording = q_snap.capture_recording;
-            let (q_bg, q_fg) = if recording {
+            let (q_bg, q_fg) = if q_snap.capture_recording {
                 (palette.accent_amber_soft, palette.accent_amber_ink)
             } else if q_snap.has_pending_items() {
                 (palette.accent_blue_soft, palette.accent_blue)
             } else {
                 (palette.bg_recessed, palette.text_secondary)
             };
-            let icon_node = div()
-                .relative()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(app_icon(AppIcon::Paste, spx(ui_scale, 13.0), q_fg))
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(spx(ui_scale, -1.5)))
-                        .right(px(spx(ui_scale, -2.0)))
-                        .size(px(spx(ui_scale, 4.5)))
-                        .rounded(px(999.0))
-                        .bg(if recording {
-                            palette.accent_amber
-                        } else if q_snap.has_pending_items() {
-                            palette.accent_blue
-                        } else {
-                            palette.text_placeholder
-                        }),
-                )
-                .into_any_element();
             let (g_bg, g_fg) = if group_active {
                 (palette.accent_blue_soft, palette.accent_blue)
             } else {
@@ -268,7 +245,7 @@ impl HistoryPanel {
                     ctrl_r,
                     q_bg,
                     palette,
-                    icon_node,
+                    app_icon(AppIcon::Paste, spx(ui_scale, 13.0), q_fg),
                     cx.listener(|this, _, _, cx| {
                         let _ = this.runtime.toggle_sequential_queue_recording();
                         cx.notify();

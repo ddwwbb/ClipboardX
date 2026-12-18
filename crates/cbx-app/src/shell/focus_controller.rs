@@ -298,11 +298,11 @@ impl ShellController {
                     .set_passive_overlay_key_capture(false);
                 break;
             }
-            if let Ok(mut sm) = self.runtime.trigger_sm.lock() {
-                sm.mark_interacted();
-            }
             match pev {
                 PassivePanelKeyEvent::Action(action) => {
+                    if let Ok(mut sm) = self.runtime.trigger_sm.lock() {
+                        sm.mark_interacted();
+                    }
                     if self.context_popup_window.is_some()
                         && action == ShortcutAction::HideOrClearSearch
                     {
@@ -332,6 +332,8 @@ impl ShellController {
                     }
                 }
                 PassivePanelKeyEvent::TypeToSearch(ch) => {
+                    // Only accepted input requests promotion. A swallowed hotkey repeat
+                    // must leave the modifier-release hide session armed.
                     if let Some((handle, view)) = self.active_window.as_ref().cloned() {
                         let _ = handle.update(cx, |_, window, cx| {
                             view.update(cx, |ws, cx| {

@@ -1,4 +1,4 @@
-//! Headless GPUI regression tests for opt-in search input focus, drawer layout transitions,
+//! Headless GPUI regression tests for search input focus, drawer layout transitions,
 //! and slim-mode external context menu row-anchor locking and dwell handover.
 
 use std::cell::RefCell;
@@ -51,25 +51,16 @@ fn counterexample_headless_search_opt_in_focus_and_slim_context_anchor_lock(
     redraw_headless(&mut vcx);
     let history = vcx.read(|cx| workspace.read(cx).test_history());
 
-    // 1. Default open state must never auto-focus the search input.
+    // 1. Default open state must immediately focus the search input for direct typing.
     let focused_on_boot =
         vcx.update(|window, cx| history.read(cx).test_is_search_focused(window, cx));
     assert!(
-        !focused_on_boot,
-        "search input must not grab keyboard focus automatically on panel creation"
+        focused_on_boot,
+        "search input must claim keyboard focus automatically on panel creation"
     );
 
-    // 2. Explicit left-click on `topbar-search-box` focuses search; resetting host focus on hide
-    //    clears search focus so subsequent summons have no residual blinking caret.
-    click_debug_selector(&mut vcx, "topbar-search-box", Modifiers::none());
-    redraw_headless(&mut vcx);
-    let focused_after_click =
-        vcx.update(|window, cx| history.read(cx).test_is_search_focused(window, cx));
-    assert!(
-        focused_after_click,
-        "explicit pointer click on search bar must focus search input"
-    );
-
+    // 2. Hiding blurs search back to panel root; explicit left-click on `topbar-search-box`
+    //    re-focuses search cleanly.
     vcx.update(|window, cx| {
         history.update(cx, |h, cx| h.focus_panel_host(window, cx));
     });
@@ -79,6 +70,15 @@ fn counterexample_headless_search_opt_in_focus_and_slim_context_anchor_lock(
     assert!(
         !focused_after_hide,
         "hiding panel must blur search input back to panel root"
+    );
+
+    click_debug_selector(&mut vcx, "topbar-search-box", Modifiers::none());
+    redraw_headless(&mut vcx);
+    let focused_after_click =
+        vcx.update(|window, cx| history.read(cx).test_is_search_focused(window, cx));
+    assert!(
+        focused_after_click,
+        "explicit pointer click on search bar must focus search input"
     );
 
     // 3. Explicit shortcut trigger (`Ctrl/Cmd+F`) focuses search, and pressing `Esc` to clear a
@@ -105,7 +105,8 @@ fn counterexample_headless_search_opt_in_focus_and_slim_context_anchor_lock(
         "clearing search via Escape must return focus to panel root"
     );
 
-    // 4. Returning from Settings and closing an inline modal must also keep focus on panel root.
+    // 4. Returning from Settings restores immediate search focus, while dismissing an inline modal
+    //    returns focus to panel root so item shortcuts remain responsive when a query exists.
     vcx.update(|window, cx| {
         workspace.update(cx, |ws, cx| {
             ws.open_settings(Some(SettingsTab::GeneralPaste), window, cx);
@@ -116,8 +117,8 @@ fn counterexample_headless_search_opt_in_focus_and_slim_context_anchor_lock(
     let focused_after_settings =
         vcx.update(|window, cx| history.read(cx).test_is_search_focused(window, cx));
     assert!(
-        !focused_after_settings,
-        "exiting Settings must return focus to panel root rather than search input"
+        focused_after_settings,
+        "exiting Settings must restore keyboard focus to search input"
     );
 
     if let Some(top_id) = vcx.read(|cx| history.read(cx).test_first_clip_id()) {
@@ -388,13 +389,18 @@ fn counterexample_headless_passive_overlay_active_input_promotion_and_type_to_se
     redraw_headless(&mut vcx);
     let history = vcx.read(|cx| workspace.read(cx).test_history());
 
-    // 1. Passive overlay summon must not request OS active-input promotion on creation.
+    // 1. Local search focus must preserve the external foreground paste target.
     assert!(
         !take_active_input_promotion_request(),
-        "passive overlay creation must not request OS foreground activation"
+        "opening history must not request OS foreground activation"
     );
+    assert!(vcx.update(|window, cx| history.read(cx).test_is_search_focused(window, cx)));
 
-    // 2. Clicking the search bar automatically requests promotion to `ActiveInput`.
+    // 2. Blurring to panel host and clicking the search bar requests promotion to `ActiveInput`.
+    vcx.update(|window, cx| {
+        history.update(cx, |h, cx| h.focus_panel_host(window, cx));
+    });
+    let _ = take_active_input_promotion_request();
     click_debug_selector(&mut vcx, "topbar-search-box", Modifiers::none());
     redraw_headless(&mut vcx);
     assert!(
@@ -842,6 +848,184 @@ fn counterexample_headless_passive_overlay_batch_mode_never_flashes_away_and_cle
     assert!(!vcx.read(|cx| history.read(cx).test_is_batch_manage_mode()));
     assert_eq!(vcx.read(|cx| history.read(cx).test_visible_clip_count()), 2);
     assert!(runtime.render_snapshot().revision > rev_before);
+
+    runtime.shutdown_gracefully();
+    runtime.engine.shutdown();
+}
+
+#[gpui_kit::test]
+fn counterexample_headless_summon_focuses_search_and_resets_down_navigation_after_new_copies(
+    cx: &mut TestAppContext,
+) {
+    use crate::runtime::UiEvent;
+    use cbx_ui_primitives::{
+        arm_hotkey_hold, poll_hotkey_physical_release, reset_window_input_arbiter,
+        take_active_input_promotion_request,
+    };
+
+    let _serial_guard = acquire_headless_ui_test_lock();
+    let dir = IsolatedTestDir::new("summon_search_focus_and_down_reset");
+    let Some(runtime) = build_test_runtime(&dir) else {
+        return;
+    };
+    runtime.update_config(|c| {
+        c.is_compact_mode = true;
+        c.paste_mode = PasteActionMode::CopyOnly;
+        c.smooth_collapse_animation = false;
+    });
+
+    ingest_text(&runtime, "older-clip-1", "Notes", 1_700_000_001_000);
+    ingest_text(&runtime, "older-clip-2", "Notes", 1_700_000_002_000);
+    ingest_text(&runtime, "older-clip-3", "Notes", 1_700_000_003_000);
+
+    reset_window_input_arbiter();
+    cx.update(gpui_kit::init);
+    let ws_slot: Rc<RefCell<Option<gpui_kit::Entity<AppWorkspaceView>>>> =
+        Rc::new(RefCell::new(None));
+    let ws_capture = Rc::clone(&ws_slot);
+    let rt = Rc::clone(&runtime);
+    let handle = cx.open_window(size(px(360.0), px(540.0)), move |window, cx| {
+        let view = cx.new(|cx| AppWorkspaceView::new_standalone(rt, window, cx));
+        *ws_capture.borrow_mut() = Some(view.clone());
+        gpui_kit::base::Root::new(view, window, cx).bg(gpui_kit::transparent_black())
+    });
+    let Some(workspace) = ws_slot.borrow_mut().take() else {
+        return;
+    };
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+    redraw_headless(&mut vcx);
+    let history = vcx.read(|cx| workspace.read(cx).test_history());
+
+    // 1. Freshly summoned panel focuses search immediately so direct typing filters clips.
+    assert!(vcx.update(|window, cx| history.read(cx).test_is_search_focused(window, cx)));
+    assert_eq!(vcx.read(|cx| history.read(cx).test_active_index()), Some(0));
+
+    vcx.simulate_input("older-clip-2");
+    vcx.run_until_parked();
+    assert!(
+        take_active_input_promotion_request(),
+        "direct typing must activate input"
+    );
+    vcx.update(|_, cx| {
+        history.update(cx, |h, cx| {
+            let _ = h.flush_pending_search(cx);
+        });
+    });
+    assert_eq!(
+        vcx.read(|cx| history.read(cx).test_search_query_str().to_owned()),
+        "older-clip-2"
+    );
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    redraw_headless(&mut vcx);
+
+    // 2. Simulate hiding while active_index sits on `older-clip-3` (index 0), copying 4 new clips
+    //    externally, and re-summoning: selection must reset to index 0 instead of chasing the old
+    //    ClipItemId to index 4, so pressing Down once moves strictly 0 -> 1.
+    vcx.update(|window, cx| {
+        history.update(cx, |h, cx| {
+            h.reset_hover_gate_for_hide();
+            h.focus_panel_host(window, cx);
+        });
+    });
+    let _ = runtime.drain_ui_events();
+    let previous_top = vcx.read(|cx| history.read(cx).test_first_clip_id());
+    for idx in 1..=4 {
+        ingest_text(
+            &runtime,
+            &format!("newer-clip-{idx}"),
+            "Browser",
+            1_700_000_010_000 + idx * 1_000,
+        );
+    }
+
+    // Use the shell's actual order: summon before draining queued history notifications.
+    let newest = runtime.render_snapshot().clips[0].id;
+    assert_ne!(previous_top, Some(newest));
+    vcx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| ws.prepare_history_for_summon(window, cx));
+        assert_eq!(history.read(cx).test_first_clip_id(), Some(newest));
+        let events = runtime.drain_ui_events();
+        assert!(events.contains(&UiEvent::HistoryUpdated));
+        workspace.update(cx, |ws, cx| {
+            ws.refresh_events(true, false, false, false, window, cx);
+        });
+    });
+    redraw_headless(&mut vcx);
+
+    assert!(
+        vcx.update(|window, cx| history.read(cx).test_is_search_focused(window, cx)),
+        "re-summoning panel must focus search input directly"
+    );
+    assert_eq!(
+        vcx.read(|cx| history.read(cx).test_active_index()),
+        Some(0),
+        "re-summoning after background copies must reset selection to row 0"
+    );
+
+    // A single synthesized stationary pointer event over a lower row must not hijack active_index.
+    let row = vcx.read(|cx| history.read(cx).list_state.bounds_for_item(3));
+    let center = row.expect("fourth row must be rendered").center();
+    vcx.simulate_mouse_move(center, None, Modifiers::none());
+    redraw_headless(&mut vcx);
+    assert_eq!(
+        vcx.read(|cx| history.read(cx).test_active_index()),
+        Some(0),
+        "stationary pointer on summon must not hijack active_index to a lower row"
+    );
+
+    vcx.simulate_keystrokes("down");
+    vcx.run_until_parked();
+    redraw_headless(&mut vcx);
+    assert_eq!(
+        vcx.read(|cx| history.read(cx).test_active_index()),
+        Some(1),
+        "pressing Down once after summon must step 0 -> 1 without skipping multiple items"
+    );
+
+    // Moving inside the same row must recover a suppressed hover without an exit/re-entry.
+    vcx.simulate_mouse_move(center + point(px(1.0), px(0.0)), None, Modifiers::none());
+    redraw_headless(&mut vcx);
+    assert_eq!(vcx.read(|cx| history.read(cx).test_active_index()), Some(1));
+    vcx.simulate_mouse_move(center + point(px(3.0), px(0.0)), None, Modifiers::none());
+    redraw_headless(&mut vcx);
+    assert_eq!(vcx.read(|cx| history.read(cx).test_active_index()), Some(3));
+    vcx.simulate_keystrokes("down");
+    redraw_headless(&mut vcx);
+    assert_eq!(vcx.read(|cx| history.read(cx).test_active_index()), Some(4));
+    vcx.simulate_mouse_move(center + point(px(6.0), px(0.0)), None, Modifiers::none());
+    redraw_headless(&mut vcx);
+    assert_eq!(vcx.read(|cx| history.read(cx).test_active_index()), Some(3));
+
+    // 3. Hotkey hold guard keeps focus off search until physical release, then hands focus to search.
+    let _ = take_active_input_promotion_request();
+    assert!(arm_hotkey_hold("Cmd+Shift+V"));
+    vcx.update(|window, cx| {
+        history.update(cx, |h, cx| {
+            h.prepare_for_panel_summon(false, window, cx);
+        });
+    });
+    redraw_headless(&mut vcx);
+    assert!(
+        !vcx.update(|window, cx| history.read(cx).test_is_search_focused(window, cx)),
+        "search input must stay guarded while summon hotkey main key is still physically held"
+    );
+
+    assert!(poll_hotkey_physical_release(false));
+    vcx.update(|window, cx| {
+        history.update(cx, |h, cx| {
+            h.restore_root_focus_if_unlocked(window, cx);
+        });
+    });
+    redraw_headless(&mut vcx);
+    assert!(
+        vcx.update(|window, cx| history.read(cx).test_is_search_focused(window, cx)),
+        "releasing the summon hotkey must hand focus directly to the search input"
+    );
+    assert!(
+        !take_active_input_promotion_request(),
+        "main-key release must not mark a held modifier as user interaction"
+    );
 
     runtime.shutdown_gracefully();
     runtime.engine.shutdown();

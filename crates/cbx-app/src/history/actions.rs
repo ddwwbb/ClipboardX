@@ -459,6 +459,7 @@ impl HistoryPanel {
             }
             ShortcutAction::ExtendSelectionUp => {
                 if !self.is_slim && !self.rows.is_empty() {
+                    self.disarm_hover_selection();
                     self.batch_manage_mode = true;
                     let cur = self.active_index.unwrap_or(0);
                     let next = cur.saturating_sub(1);
@@ -469,6 +470,7 @@ impl HistoryPanel {
             }
             ShortcutAction::ExtendSelectionDown => {
                 if !self.is_slim && !self.rows.is_empty() {
+                    self.disarm_hover_selection();
                     self.batch_manage_mode = true;
                     if self
                         .active_index
@@ -485,6 +487,7 @@ impl HistoryPanel {
             }
             ShortcutAction::SelectPrev => {
                 if !self.rows.is_empty() {
+                    self.disarm_hover_selection();
                     if !self.is_dual_batch_mode() {
                         self.multi_selection.clear();
                     }
@@ -498,6 +501,7 @@ impl HistoryPanel {
             }
             ShortcutAction::SelectNext => {
                 if !self.rows.is_empty() {
+                    self.disarm_hover_selection();
                     if !self.is_dual_batch_mode() {
                         self.multi_selection.clear();
                     }
@@ -517,6 +521,7 @@ impl HistoryPanel {
             }
             ShortcutAction::SelectPageUp => {
                 if !self.rows.is_empty() {
+                    self.disarm_hover_selection();
                     self.multi_selection.clear();
                     let next = self.active_index.unwrap_or(0).saturating_sub(7);
                     self.select_index(next, cx);
@@ -525,6 +530,7 @@ impl HistoryPanel {
             }
             ShortcutAction::SelectPageDown => {
                 if !self.rows.is_empty() {
+                    self.disarm_hover_selection();
                     self.multi_selection.clear();
                     if self
                         .active_index
@@ -542,6 +548,7 @@ impl HistoryPanel {
                     return false;
                 }
                 if !self.rows.is_empty() {
+                    self.disarm_hover_selection();
                     self.multi_selection.clear();
                     self.select_index(0, cx);
                 }
@@ -552,6 +559,7 @@ impl HistoryPanel {
                     return false;
                 }
                 if !self.rows.is_empty() {
+                    self.disarm_hover_selection();
                     self.multi_selection.clear();
                     let _ = self.maybe_load_more(cx);
                     self.select_index(self.rows.len() - 1, cx);
