@@ -6,11 +6,11 @@
 //! promises (`com.microsoft.Link-Source` + `com.microsoft.ObjectLink`).
 
 #[cfg(any(target_os = "macos", test))]
-use std::sync::mpsc;
-#[cfg(target_os = "macos")]
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 #[cfg(target_os = "macos")]
 use std::thread::{self, JoinHandle};
+#[cfg(any(target_os = "macos", test))]
+use std::time::{Duration, Instant};
 
 use cbx_domain::{ClipboardEventHandler, ClipboardPayload, ClipboardWriteBatch, PlatformError};
 use cbx_platform_shared::{
@@ -179,25 +179,138 @@ fn probe_macos_pasteboard(
     }
 }
 
-// One deadline per poll. Dropping the only sender interrupts both waits immediately.
 #[cfg(any(target_os = "macos", test))]
-fn wait_for_poll(stop: &mpsc::Receiver<()>, ms: u64) -> bool {
-    matches!(
-        stop.recv_timeout(std::time::Duration::from_millis(ms)),
-        Err(mpsc::RecvTimeoutError::Timeout)
-    )
+struct WatcherWakeState {
+    pending_change: Option<u64>,
+    stopped: bool,
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WatcherWakeOutcome {
+    Changed(u64),
+    Timeout,
+    Stopped,
+}
+
+/// Lock-free-when-idle wakeup primitive shared between the main-queue GCD pasteboard timer,
+/// `MacosWatcherSubscription::stop()`, and the sleeping `cbx-macos-pasteboard-watcher` thread.
+#[cfg(any(target_os = "macos", test))]
+struct WatcherWakeup {
+    state: Mutex<WatcherWakeState>,
+    cvar: Condvar,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl WatcherWakeup {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(WatcherWakeState {
+                pending_change: None,
+                stopped: false,
+            }),
+            cvar: Condvar::new(),
+        }
+    }
+
+    fn notify_change(&self, count: u64) {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.stopped {
+            return;
+        }
+        guard.pending_change = Some(count);
+        self.cvar.notify_one();
+    }
+
+    fn stop(&self) {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.stopped = true;
+        self.cvar.notify_all();
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .stopped
+    }
+
+    fn wait_for_change(&self, timeout: Option<Duration>) -> WatcherWakeOutcome {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let deadline = timeout.map(|dur| Instant::now() + dur);
+        loop {
+            if guard.stopped {
+                return WatcherWakeOutcome::Stopped;
+            }
+            if let Some(count) = guard.pending_change.take() {
+                return WatcherWakeOutcome::Changed(count);
+            }
+            match deadline {
+                None => {
+                    guard = self
+                        .cvar
+                        .wait(guard)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                }
+                Some(end) => {
+                    let Some(rem) = end.checked_duration_since(Instant::now()) else {
+                        return WatcherWakeOutcome::Timeout;
+                    };
+                    let (next_guard, wait_res) = self
+                        .cvar
+                        .wait_timeout(guard, rem)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard = next_guard;
+                    if wait_res.timed_out() && !guard.stopped && guard.pending_change.is_none() {
+                        return WatcherWakeOutcome::Timeout;
+                    }
+                }
+            }
+        }
+    }
+
+    fn wait_coalesce(&self, ms: u64) -> bool {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let deadline = Instant::now() + Duration::from_millis(ms);
+        while !guard.stopped {
+            let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                return true;
+            };
+            let (next_guard, wait_res) = self
+                .cvar
+                .wait_timeout(guard, rem)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard = next_guard;
+            if wait_res.timed_out() {
+                return !guard.stopped;
+            }
+        }
+        false
+    }
 }
 
 #[cfg(target_os = "macos")]
 struct MacosWatcherSubscription {
-    stop: Option<mpsc::Sender<()>>,
+    wakeup: Arc<WatcherWakeup>,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
 #[cfg(target_os = "macos")]
 impl ClipboardWatchSubscription for MacosWatcherSubscription {
     fn stop(&mut self) {
-        drop(self.stop.take());
+        self.wakeup.stop();
         if let Ok(mut slot) = self.worker.lock()
             && let Some(handle) = slot.take()
             && handle.thread().id() != thread::current().id()
@@ -383,22 +496,54 @@ impl ClipboardBackend for MacosClipboardBackend {
                 foreground_probe,
                 on_event,
             );
-            let (stop, worker_stop) = mpsc::channel();
+            let wakeup = Arc::new(WatcherWakeup::new());
+            let worker_wakeup = Arc::clone(&wakeup);
             let handle = thread::Builder::new()
                 .name("cbx-macos-pasteboard-watcher".to_owned())
                 .spawn(move || {
-                    let mut tracker = ClipboardSequenceTracker::new(
-                        appkit::general_pasteboard_change_count(),
-                        MACOS_CAPTURE_ATTEMPTS,
-                    );
-                    while wait_for_poll(&worker_stop, MACOS_CHANGE_POLL_MS) {
-                        let current = appkit::general_pasteboard_change_count();
-                        if tracker.should_process(current) {
-                            if !wait_for_poll(&worker_stop, MACOS_COALESCE_MS) {
+                    let initial_count = appkit::general_pasteboard_change_count();
+                    let mut tracker =
+                        ClipboardSequenceTracker::new(initial_count, MACOS_CAPTURE_ATTEMPTS);
+                    let mut main_timer: Option<appkit::MacosPasteboardChangeTimer> = None;
+                    let mut pending_retry_seq: Option<u64> = None;
+
+                    loop {
+                        if main_timer.is_none() && appkit::is_appkit_main_runloop_active() {
+                            let baseline =
+                                appkit::general_pasteboard_change_count().or(initial_count);
+                            let timer_wakeup = Arc::clone(&worker_wakeup);
+                            main_timer =
+                                appkit::MacosPasteboardChangeTimer::start(baseline, move |count| {
+                                    timer_wakeup.notify_change(count)
+                                });
+                        }
+
+                        let candidate = if main_timer.is_some() {
+                            let timeout = pending_retry_seq
+                                .map(|_| Duration::from_millis(MACOS_CHANGE_POLL_MS));
+                            match worker_wakeup.wait_for_change(timeout) {
+                                WatcherWakeOutcome::Stopped => break,
+                                WatcherWakeOutcome::Changed(count) => Some(count),
+                                WatcherWakeOutcome::Timeout => pending_retry_seq,
+                            }
+                        } else {
+                            match worker_wakeup
+                                .wait_for_change(Some(Duration::from_millis(MACOS_CHANGE_POLL_MS)))
+                            {
+                                WatcherWakeOutcome::Stopped => break,
+                                WatcherWakeOutcome::Changed(count) => Some(count),
+                                WatcherWakeOutcome::Timeout => {
+                                    appkit::general_pasteboard_change_count()
+                                }
+                            }
+                        };
+
+                        if tracker.should_process(candidate) {
+                            if !worker_wakeup.wait_coalesce(MACOS_COALESCE_MS) {
                                 break;
                             }
-                            let observed = appkit::general_pasteboard_change_count();
-                            if !matches!(worker_stop.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+                            let observed = appkit::general_pasteboard_change_count().or(candidate);
+                            if worker_wakeup.is_stopped() {
                                 break;
                             }
                             capture_pasteboard_change(
@@ -420,8 +565,16 @@ impl ClipboardBackend for MacosClipboardBackend {
                                 },
                                 appkit::general_pasteboard_change_count,
                             );
+                            pending_retry_seq = if tracker.should_process(observed) {
+                                observed
+                            } else {
+                                None
+                            };
+                        } else {
+                            pending_retry_seq = None;
                         }
                     }
+                    drop(main_timer);
                 })
                 .map_err(|err| {
                     PlatformError::clipboard(format!(
@@ -430,7 +583,7 @@ impl ClipboardBackend for MacosClipboardBackend {
                 })?;
 
             Ok(Box::new(MacosWatcherSubscription {
-                stop: Some(stop),
+                wakeup,
                 worker: Mutex::new(Some(handle)),
             }))
         }
@@ -452,11 +605,30 @@ mod tests {
 
     #[test]
     fn watcher_deadline_is_interrupted_by_shutdown() {
-        let (stop, receiver) = mpsc::channel();
-        assert!(wait_for_poll(&receiver, 0));
-        let worker = std::thread::spawn(move || wait_for_poll(&receiver, 2_000));
-        drop(stop);
-        assert!(matches!(worker.join(), Ok(false)));
+        let wakeup = Arc::new(WatcherWakeup::new());
+        assert!(wakeup.wait_coalesce(0));
+        assert_eq!(
+            wakeup.wait_for_change(Some(Duration::from_millis(1))),
+            WatcherWakeOutcome::Timeout
+        );
+
+        // Blocking wait receives pasteboard count updates without polling.
+        let waiter = Arc::clone(&wakeup);
+        let change_worker = std::thread::spawn(move || waiter.wait_for_change(None));
+        wakeup.notify_change(42);
+        assert_eq!(
+            change_worker.join().ok(),
+            Some(WatcherWakeOutcome::Changed(42))
+        );
+
+        // Shutdown wakes both blocking wait and coalesce wait immediately.
+        assert!(!wakeup.is_stopped());
+        let stop_waiter = Arc::clone(&wakeup);
+        let stop_worker = std::thread::spawn(move || stop_waiter.wait_for_change(None));
+        wakeup.stop();
+        assert!(wakeup.is_stopped());
+        assert_eq!(stop_worker.join().ok(), Some(WatcherWakeOutcome::Stopped));
+        assert!(!wakeup.wait_coalesce(2_000));
     }
 
     #[test]

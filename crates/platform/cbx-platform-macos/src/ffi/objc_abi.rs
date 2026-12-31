@@ -240,6 +240,78 @@ where
     }
 }
 
+/// Active macOS pasteboard timer cadence (`180ms` interval, `50ms` leeway for OS coalescing).
+#[cfg(any(target_os = "macos", test))]
+pub(crate) const PASTEBOARD_TIMER_ACTIVE_INTERVAL_NS: u64 = 180_000_000;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) const PASTEBOARD_TIMER_ACTIVE_LEEWAY_NS: u64 = 50_000_000;
+
+/// Quiet idle macOS pasteboard timer cadence (`400ms` interval, `150ms` leeway for OS coalescing)
+/// entered after `PASTEBOARD_TIMER_QUIET_AFTER_MS` without pasteboard activity.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) const PASTEBOARD_TIMER_QUIET_INTERVAL_NS: u64 = 400_000_000;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) const PASTEBOARD_TIMER_QUIET_LEEWAY_NS: u64 = 150_000_000;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) const PASTEBOARD_TIMER_QUIET_AFTER_MS: u64 = 10_000;
+
+/// Sentinel stored in the timer context when the startup pasteboard `changeCount` was unavailable.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) const PASTEBOARD_COUNT_UNSET: u64 = u64::MAX;
+
+/// Pure decision produced by one tick of the main-queue macOS pasteboard change monitor.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PasteboardCadenceStep {
+    pub(crate) changed: bool,
+    pub(crate) switch_quiet_mode: Option<bool>,
+}
+
+/// Returns `(interval_ns, leeway_ns)` for the requested pasteboard timer cadence mode.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) const fn pasteboard_timer_schedule_ns(quiet_mode: bool) -> (u64, u64) {
+    if quiet_mode {
+        (
+            PASTEBOARD_TIMER_QUIET_INTERVAL_NS,
+            PASTEBOARD_TIMER_QUIET_LEEWAY_NS,
+        )
+    } else {
+        (
+            PASTEBOARD_TIMER_ACTIVE_INTERVAL_NS,
+            PASTEBOARD_TIMER_ACTIVE_LEEWAY_NS,
+        )
+    }
+}
+
+/// Evaluates whether `current` pasteboard `changeCount` differs from `prev` and whether the GCD
+/// timer should transition between active (`180ms`) and quiet (`400ms`) cadence.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) const fn step_pasteboard_poll_cadence(
+    prev: u64,
+    current: u64,
+    elapsed_ms: u64,
+    last_change_ms: u64,
+    is_quiet: bool,
+) -> PasteboardCadenceStep {
+    if current != prev {
+        return PasteboardCadenceStep {
+            changed: true,
+            switch_quiet_mode: if is_quiet { Some(false) } else { None },
+        };
+    }
+    let switch_quiet_mode = if !is_quiet
+        && elapsed_ms.saturating_sub(last_change_ms) >= PASTEBOARD_TIMER_QUIET_AFTER_MS
+    {
+        Some(true)
+    } else {
+        None
+    };
+    PasteboardCadenceStep {
+        changed: false,
+        switch_quiet_mode,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
@@ -543,6 +615,65 @@ mod tests {
         assert!(
             elapsed < Duration::from_secs(1),
             "bounded handoff took too long: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn pasteboard_poll_cadence_backs_off_when_idle_and_snaps_back_on_change() {
+        assert_eq!(
+            pasteboard_timer_schedule_ns(false),
+            (
+                PASTEBOARD_TIMER_ACTIVE_INTERVAL_NS,
+                PASTEBOARD_TIMER_ACTIVE_LEEWAY_NS
+            )
+        );
+        assert_eq!(
+            pasteboard_timer_schedule_ns(true),
+            (
+                PASTEBOARD_TIMER_QUIET_INTERVAL_NS,
+                PASTEBOARD_TIMER_QUIET_LEEWAY_NS
+            )
+        );
+
+        // Unchanged within active window: no wakeup and no timer reschedule.
+        assert_eq!(
+            step_pasteboard_poll_cadence(42, 42, 9_999, 0, false),
+            PasteboardCadenceStep {
+                changed: false,
+                switch_quiet_mode: None,
+            }
+        );
+        // Reaching 10s idle enters quiet mode once.
+        assert_eq!(
+            step_pasteboard_poll_cadence(42, 42, 10_000, 0, false),
+            PasteboardCadenceStep {
+                changed: false,
+                switch_quiet_mode: Some(true),
+            }
+        );
+        // Subsequent idle ticks while already quiet perform zero timer reschedules.
+        assert_eq!(
+            step_pasteboard_poll_cadence(42, 42, 30_000, 0, true),
+            PasteboardCadenceStep {
+                changed: false,
+                switch_quiet_mode: None,
+            }
+        );
+        // Any change during quiet mode emits `changed` and snaps back to active cadence.
+        assert_eq!(
+            step_pasteboard_poll_cadence(42, 43, 30_400, 0, true),
+            PasteboardCadenceStep {
+                changed: true,
+                switch_quiet_mode: Some(false),
+            }
+        );
+        // Unset baseline triggers once so tracker can reconcile startup state.
+        assert_eq!(
+            step_pasteboard_poll_cadence(PASTEBOARD_COUNT_UNSET, 0, 180, 0, false),
+            PasteboardCadenceStep {
+                changed: true,
+                switch_quiet_mode: None,
+            }
         );
     }
 }

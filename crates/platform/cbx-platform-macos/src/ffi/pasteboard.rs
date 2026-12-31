@@ -9,9 +9,9 @@
 use std::any::Any;
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cbx_domain::{
     CapturedNativeFormat, ClipboardPayload, ClipboardSensitivity, ClipboardWriteBatch,
@@ -29,7 +29,10 @@ use cbx_platform_shared::{
     validate_macos_richtext_write_outcome,
 };
 
-use super::appkit::{dispatch_main_async, is_appkit_main_runloop_active, is_main_thread};
+use super::appkit::{
+    dispatch_main_async, dispatch_monotonic_after, is_appkit_main_runloop_active, is_main_thread,
+    main_dispatch_queue,
+};
 use super::objc::{
     AutoreleasePool, cls, is_nsarray_instance, is_nsdata_instance, is_nsstring_instance,
     msg_bool1_ptr, msg_bool2_ptr_ptr, msg_isize0, msg_property_list_from_data, msg_ptr0,
@@ -38,9 +41,186 @@ use super::objc::{
     rust_to_nsstring, sel, slice_to_nsdata,
 };
 use super::objc_abi::{
-    MacosPasteboardThreadRoute, MainQueueHandoffJob, plan_macos_pasteboard_thread_route,
-    plan_macos_pasteboard_write, run_main_queue_handoff_bounded,
+    MacosPasteboardThreadRoute, MainQueueHandoffJob, PASTEBOARD_COUNT_UNSET,
+    pasteboard_timer_schedule_ns, plan_macos_pasteboard_thread_route, plan_macos_pasteboard_write,
+    run_main_queue_handoff_bounded, step_pasteboard_poll_cadence,
 };
+
+#[repr(C)]
+struct DispatchSourceTypeOpaque {
+    _private: [u8; 0],
+}
+
+unsafe extern "C" {
+    static _dispatch_source_type_timer: DispatchSourceTypeOpaque;
+    fn dispatch_source_create(
+        source_type: *const DispatchSourceTypeOpaque,
+        handle: usize,
+        mask: usize,
+        queue: *const c_void,
+    ) -> *mut c_void;
+    fn dispatch_source_set_timer(source: *mut c_void, start: u64, interval: u64, leeway: u64);
+    fn dispatch_source_set_event_handler_f(
+        source: *mut c_void,
+        handler: unsafe extern "C" fn(*mut c_void),
+    );
+    fn dispatch_source_set_cancel_handler_f(
+        source: *mut c_void,
+        handler: unsafe extern "C" fn(*mut c_void),
+    );
+    fn dispatch_set_context(object: *mut c_void, context: *mut c_void);
+    fn dispatch_resume(object: *mut c_void);
+    fn dispatch_source_cancel(source: *mut c_void);
+    fn dispatch_release(object: *mut c_void);
+}
+
+struct PasteboardTimerContext {
+    source: AtomicPtr<c_void>,
+    stopped: AtomicBool,
+    last_observed: AtomicU64,
+    quiet_mode: AtomicBool,
+    last_change_elapsed_ms: AtomicU64,
+    started_at: Instant,
+    on_change: Box<dyn Fn(u64) + Send + Sync>,
+}
+
+unsafe extern "C" fn pasteboard_timer_event_handler(raw_ctx: *mut c_void) {
+    if raw_ctx.is_null() {
+        return;
+    }
+    // SAFETY: `raw_ctx` is a strong `Arc<PasteboardTimerContext>` pointer installed via
+    // `dispatch_set_context`; libdispatch guarantees `pasteboard_timer_cancel_handler` (the sole
+    // `Arc::from_raw` reclamation site) executes strictly after the last event handler returns.
+    let ctx = unsafe { &*(raw_ctx as *const PasteboardTimerContext) };
+    if ctx.stopped.load(Ordering::Acquire) {
+        return;
+    }
+    let current = {
+        let _pool = AutoreleasePool::new();
+        // SAFETY: Runs on `_dispatch_main_q` inside an active autorelease pool; queries the
+        // read-only `NSInteger` `changeCount` property on `[NSPasteboard generalPasteboard]`.
+        let raw = unsafe {
+            let pb = msg_ptr0(cls(c"NSPasteboard"), sel(c"generalPasteboard"));
+            if pb.is_null() {
+                return;
+            }
+            msg_isize0(pb, sel(c"changeCount"))
+        };
+        match u64::try_from(raw) {
+            Ok(count) => count,
+            Err(_) => return,
+        }
+    };
+
+    let elapsed_ms = ctx.started_at.elapsed().as_millis() as u64;
+    let prev = ctx.last_observed.load(Ordering::Relaxed);
+    let is_quiet = ctx.quiet_mode.load(Ordering::Relaxed);
+    let last_change_ms = ctx.last_change_elapsed_ms.load(Ordering::Relaxed);
+    let step = step_pasteboard_poll_cadence(prev, current, elapsed_ms, last_change_ms, is_quiet);
+
+    if step.changed {
+        ctx.last_observed.store(current, Ordering::Relaxed);
+        ctx.last_change_elapsed_ms
+            .store(elapsed_ms, Ordering::Relaxed);
+    }
+    if let Some(next_quiet) = step.switch_quiet_mode {
+        ctx.quiet_mode.store(next_quiet, Ordering::Relaxed);
+        let source = ctx.source.load(Ordering::Acquire);
+        if !source.is_null() && !ctx.stopped.load(Ordering::Acquire) {
+            let (interval_ns, leeway_ns) = pasteboard_timer_schedule_ns(next_quiet);
+            let start = dispatch_monotonic_after(interval_ns as i64);
+            // SAFETY: `source` is a live resumed GCD timer source owned by libdispatch until
+            // cancellation completes after this event handler returns.
+            unsafe {
+                dispatch_source_set_timer(source, start, interval_ns, leeway_ns);
+            }
+        }
+    }
+    if step.changed {
+        (ctx.on_change)(current);
+    }
+}
+
+unsafe extern "C" fn pasteboard_timer_cancel_handler(raw_ctx: *mut c_void) {
+    if raw_ctx.is_null() {
+        return;
+    }
+    // SAFETY: Invoked exactly once by libdispatch after cancellation finishes and no further
+    // event callbacks can execute, balancing the single `Arc::into_raw` from `start`.
+    let ctx = unsafe { Arc::from_raw(raw_ctx as *const PasteboardTimerContext) };
+    ctx.source.store(std::ptr::null_mut(), Ordering::Release);
+    drop(ctx);
+}
+
+/// Main-queue libdispatch timer monitoring `[[NSPasteboard generalPasteboard] changeCount]` inline
+/// with zero per-tick allocations, locks, or background worker wakeups while the pasteboard is idle.
+pub(crate) struct MacosPasteboardChangeTimer {
+    source: *mut c_void,
+    ctx: Arc<PasteboardTimerContext>,
+}
+
+// SAFETY: `dispatch_source_cancel` and `dispatch_release` are thread-safe libdispatch APIs, and
+// `ctx` is `Arc<PasteboardTimerContext>` (`Send + Sync`).
+unsafe impl Send for MacosPasteboardChangeTimer {}
+
+impl MacosPasteboardChangeTimer {
+    pub(crate) fn start(
+        initial_count: Option<u64>,
+        on_change: impl Fn(u64) + Send + Sync + 'static,
+    ) -> Option<Self> {
+        // SAFETY: Creates a suspended libdispatch timer source bound to `_dispatch_main_q`.
+        let source = unsafe {
+            dispatch_source_create(
+                &raw const _dispatch_source_type_timer,
+                0,
+                0,
+                main_dispatch_queue(),
+            )
+        };
+        if source.is_null() {
+            return None;
+        }
+        let ctx = Arc::new(PasteboardTimerContext {
+            source: AtomicPtr::new(source),
+            stopped: AtomicBool::new(false),
+            last_observed: AtomicU64::new(initial_count.unwrap_or(PASTEBOARD_COUNT_UNSET)),
+            quiet_mode: AtomicBool::new(false),
+            last_change_elapsed_ms: AtomicU64::new(0),
+            started_at: Instant::now(),
+            on_change: Box::new(on_change),
+        });
+        let raw_ctx = Arc::into_raw(Arc::clone(&ctx)) as *mut c_void;
+        let (interval_ns, leeway_ns) = pasteboard_timer_schedule_ns(false);
+        let start = dispatch_monotonic_after(interval_ns as i64);
+        // SAFETY: `source` is freshly created and suspended; installing `raw_ctx`, event/cancel
+        // handlers, timer schedule, and calling `dispatch_resume` transfers `raw_ctx` ownership to
+        // libdispatch until `Drop` cancels the source.
+        unsafe {
+            dispatch_set_context(source, raw_ctx);
+            dispatch_source_set_event_handler_f(source, pasteboard_timer_event_handler);
+            dispatch_source_set_cancel_handler_f(source, pasteboard_timer_cancel_handler);
+            dispatch_source_set_timer(source, start, interval_ns, leeway_ns);
+            dispatch_resume(source);
+        }
+        Some(Self { source, ctx })
+    }
+}
+
+impl Drop for MacosPasteboardChangeTimer {
+    fn drop(&mut self) {
+        self.ctx.stopped.store(true, Ordering::Release);
+        if !self.source.is_null() {
+            let source = std::mem::replace(&mut self.source, std::ptr::null_mut());
+            // SAFETY: `source` was resumed in `start` and has not been released yet; cancelling
+            // schedules `pasteboard_timer_cancel_handler` once and `dispatch_release` balances
+            // `dispatch_source_create`.
+            unsafe {
+                dispatch_source_cancel(source);
+                dispatch_release(source);
+            }
+        }
+    }
+}
 
 static GENERAL_PASTEBOARD_LOCK: Mutex<()> = Mutex::new(());
 

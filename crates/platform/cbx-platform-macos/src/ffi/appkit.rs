@@ -26,10 +26,10 @@ use super::objc::{
     msg_void1_usize, rust_to_nsstring, sel, slice_to_nsdata,
 };
 pub(crate) use super::pasteboard::{
-    MacosPasteboardReadResult, clear_general_pasteboard, convert_tiff_to_png_with_dims,
-    general_pasteboard_change_count, query_general_pasteboard_access_behavior,
-    read_general_pasteboard_types, read_pasteboard_raw, write_pasteboard_batch,
-    write_pasteboard_payload,
+    MacosPasteboardChangeTimer, MacosPasteboardReadResult, clear_general_pasteboard,
+    convert_tiff_to_png_with_dims, general_pasteboard_change_count,
+    query_general_pasteboard_access_behavior, read_general_pasteboard_types, read_pasteboard_raw,
+    write_pasteboard_batch, write_pasteboard_payload,
 };
 
 #[repr(C)]
@@ -80,6 +80,17 @@ pub(crate) fn dispatch_main_async(context: *mut c_void, work: unsafe extern "C" 
     unsafe {
         dispatch_async_f(&raw const _dispatch_main_q, context, work);
     }
+}
+
+/// Returns the opaque process-lifetime `_dispatch_main_q` pointer for sibling FFI timer sources.
+pub(super) fn main_dispatch_queue() -> *const c_void {
+    (&raw const _dispatch_main_q).cast::<c_void>()
+}
+
+/// Computes a monotonic `dispatch_time_t` offset by `delay_ns` nanoseconds from `DISPATCH_TIME_NOW`.
+pub(super) fn dispatch_monotonic_after(delay_ns: i64) -> u64 {
+    // SAFETY: `dispatch_time(DISPATCH_TIME_NOW = 0, delta)` is a pure monotonic clock helper.
+    unsafe { dispatch_time(0, delay_ns) }
 }
 
 /// Budget for a background thread waiting on an AppKit main-thread handoff.
