@@ -117,7 +117,7 @@ pub use input::{
     HotkeyReleaseEvent, HotkeyReleaseSink, HotkeySubscription, HotkeyTriggerStateMachine,
     ImeTextState, InputBackend, KeystrokeHandoffGate, MACOS_VK_ANSI_V, MACOS_VK_ESCAPE,
     MACOS_VK_RETURN, MACOS_VK_SPACE, MACOS_VK_TAB, OrdinaryPasteDispatch,
-    PASSIVE_SUMMON_VISIBILITY_GRACE_MS, ParsedGlobalHotkey, ParsedHotkeySpec,
+    PASSIVE_SUMMON_VISIBILITY_GRACE_MS, ParsedGlobalHotkey, ParsedHotkeySpec, PassiveFontScaleGate,
     PassiveHookSessionEval, PassiveOverlayEpoch, PassiveOverlaySession,
     PassiveOverlayWakeupCallback, PassiveSessionPhase, PasteShortcut, PlannedHookBinding,
     PointerButton, PointerButtonEvent, PointerButtonSink, PointerMotionSink, QuirkAction,

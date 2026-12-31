@@ -33,8 +33,8 @@ pub use keymap::{
     windows_vk_for_key, x11_keymap_has_keycode, x11_keysym_for_key,
 };
 pub use passive_session::{
-    HookStreamModifierTracker, PASSIVE_SUMMON_VISIBILITY_GRACE_MS, PassiveHookSessionEval,
-    PassiveOverlayEpoch, PassiveOverlaySession, PassiveSessionPhase,
+    HookStreamModifierTracker, PASSIVE_SUMMON_VISIBILITY_GRACE_MS, PassiveFontScaleGate,
+    PassiveHookSessionEval, PassiveOverlayEpoch, PassiveOverlaySession, PassiveSessionPhase,
     RECENT_SUMMON_MODIFIER_INHERIT_MS, decode_hotkey_modifiers, encode_hotkey_modifiers,
 };
 pub use paste_chord::{
@@ -443,10 +443,25 @@ pub trait InputBackend: Send + Sync {
     ) {
     }
 
+    /// Returns the monotonic generation paired with passive-overlay font-scale eligibility.
+    fn passive_overlay_font_scale_epoch(&self) -> u64 {
+        0
+    }
+
     /// Publishes whether passive-overlay font-scale shortcuts (`Ctrl+=/-/`0) may be consumed.
     /// When `false` (non-empty search, active IME composition, inline editor, or Settings), the
     /// low-level hook leaves those chords unsuppressed (`suppress: false`).
     fn set_passive_overlay_font_scale_enabled(&self, _enabled: bool) {}
+
+    /// Publishes font-scale eligibility guarded by `observed_epoch` so stale UI snapshots cannot
+    /// re-enable consumption after the hook invalidated it on unread text or IME input.
+    fn set_passive_overlay_font_scale_enabled_for_epoch(
+        &self,
+        enabled: bool,
+        _observed_epoch: u64,
+    ) {
+        self.set_passive_overlay_font_scale_enabled(enabled);
+    }
 
     /// Immediately disarms passive-overlay keyboard capture and drains any unread queued keys.
     fn disarm_passive_overlay_capture(&self) {}

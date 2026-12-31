@@ -540,6 +540,70 @@ impl PassiveOverlaySession {
     }
 }
 
+/// Lock-free single-word permit gate coordinating passive-overlay font-scale chords
+/// (`Ctrl+=/-/`0) between the low-level hook thread and the UI thread.
+///
+/// Bit 0 stores `enabled` and bits `1..64` hold a monotonic epoch bumped on every
+/// text/IME invalidation, summon, or disarm. A UI thread writing back `enabled = true`
+/// with an older epoch cannot re-arm consumption after unread input arrived.
+#[derive(Debug, Default)]
+pub struct PassiveFontScaleGate {
+    state: AtomicU64,
+}
+
+impl PassiveFontScaleGate {
+    pub const fn new() -> Self {
+        Self {
+            state: AtomicU64::new(0),
+        }
+    }
+
+    pub fn current_epoch(&self) -> u64 {
+        self.state.load(Ordering::Acquire) >> 1
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        (self.state.load(Ordering::Acquire) & 1) != 0
+    }
+
+    /// Disables font-scale consumption immediately and advances the epoch.
+    pub fn invalidate(&self) -> u64 {
+        loop {
+            let cur = self.state.load(Ordering::Acquire);
+            let next_epoch = (cur >> 1).wrapping_add(1);
+            let next = next_epoch << 1;
+            if self
+                .state
+                .compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return next_epoch;
+            }
+        }
+    }
+
+    /// Applies a UI-computed permit. Disabling always succeeds; enabling succeeds only
+    /// when `observed_epoch` still matches the gate's live epoch.
+    pub fn set_enabled_for_epoch(&self, enabled: bool, observed_epoch: u64) -> bool {
+        if !enabled {
+            self.state.fetch_and(!1, Ordering::AcqRel);
+            return true;
+        }
+        let disabled = observed_epoch << 1;
+        let enabled_word = disabled | 1;
+        let cur = self.state.load(Ordering::Acquire);
+        if cur == enabled_word {
+            return true;
+        }
+        if cur != disabled {
+            return false;
+        }
+        self.state
+            .compare_exchange(disabled, enabled_word, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use cbx_domain::{
@@ -562,6 +626,32 @@ mod tests {
         shift: false,
         meta: true,
     };
+
+    #[test]
+    fn passive_font_scale_gate_invalidates_and_rejects_stale_ui_enable() {
+        let gate = PassiveFontScaleGate::new();
+        assert!(!gate.is_enabled());
+        let e0 = gate.current_epoch();
+        assert!(gate.set_enabled_for_epoch(true, e0));
+        assert!(gate.is_enabled());
+
+        // Hook receives text/IME input before UI drains queue: permit drops and epoch advances.
+        let e1 = gate.invalidate();
+        assert!(e1 > e0);
+        assert!(!gate.is_enabled());
+
+        // Stale UI write computed at e0 must be rejected and keep the permit disabled.
+        assert!(!gate.set_enabled_for_epoch(true, e0));
+        assert!(!gate.is_enabled());
+
+        // Disabling always succeeds regardless of epoch.
+        assert!(gate.set_enabled_for_epoch(false, e0));
+        assert!(!gate.is_enabled());
+
+        // Fresh UI sync at e1 after draining an empty search may re-enable consumption.
+        assert!(gate.set_enabled_for_epoch(true, e1));
+        assert!(gate.is_enabled());
+    }
 
     #[test]
     fn counterexample_issue63_smart_hybrid_alt_slash_and_win_v_route_nav_while_modifier_still_releasing()

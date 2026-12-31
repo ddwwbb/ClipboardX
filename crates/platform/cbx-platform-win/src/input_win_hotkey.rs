@@ -7,10 +7,10 @@ use cbx_domain::{HotkeyEventKind, PassivePanelKeyEvent, PlatformError};
 use cbx_platform_shared::input::TimedHotkey;
 use cbx_platform_shared::{
     GlobalHotkeyDispatchSlot, GlobalHotkeySlots, HeldKey, HotkeyModifiers,
-    HotkeyRegistrationReportCallback, HotkeySubscription, NativeWindowHandle, PassiveOverlayEpoch,
-    PassiveOverlaySession, PassiveOverlayWakeupCallback, PlannedHookBinding, global_window_roles,
-    is_reserved_system_key, parse_global_hotkey_spec, plan_and_register_global_hotkeys,
-    requires_native_text_input, resolve_hotkey_event,
+    HotkeyRegistrationReportCallback, HotkeySubscription, NativeWindowHandle, PassiveFontScaleGate,
+    PassiveOverlayEpoch, PassiveOverlaySession, PassiveOverlayWakeupCallback, PlannedHookBinding,
+    global_window_roles, is_reserved_system_key, parse_global_hotkey_spec,
+    plan_and_register_global_hotkeys, requires_native_text_input, resolve_hotkey_event,
 };
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
@@ -29,17 +29,22 @@ use crate::ffi::win32_hwnd::is_hwnd_currently_visible_lock_free;
 static DISPATCH_SLOT: GlobalHotkeyDispatchSlot = GlobalHotkeyDispatchSlot::new();
 static PASSIVE_OVERLAY_SESSION: PassiveOverlaySession = PassiveOverlaySession::new();
 static PASSIVE_OVERLAY_KEY_RING: LockFreePassiveKeyRing = LockFreePassiveKeyRing::new();
-static PASSIVE_OVERLAY_ALLOW_FONT_SCALE: AtomicBool = AtomicBool::new(false);
+static PASSIVE_OVERLAY_FONT_SCALE_GATE: PassiveFontScaleGate = PassiveFontScaleGate::new();
 
 pub(super) fn set_passive_overlay_wakeup(wakeup: Option<PassiveOverlayWakeupCallback>) {
     set_passive_wake_callback(wakeup);
 }
 
-pub(super) fn set_passive_overlay_font_scale_enabled(enabled: bool) {
-    PASSIVE_OVERLAY_ALLOW_FONT_SCALE.store(enabled, Ordering::Release);
+pub(super) fn passive_overlay_font_scale_epoch() -> u64 {
+    PASSIVE_OVERLAY_FONT_SCALE_GATE.current_epoch()
+}
+
+pub(super) fn set_passive_overlay_font_scale_enabled_for_epoch(enabled: bool, observed_epoch: u64) {
+    PASSIVE_OVERLAY_FONT_SCALE_GATE.set_enabled_for_epoch(enabled, observed_epoch);
 }
 
 pub(super) fn arm_passive_overlay_summon() -> PassiveOverlayEpoch {
+    PASSIVE_OVERLAY_FONT_SCALE_GATE.invalidate();
     request_runtime_hook_chain_refresh();
     set_raw_keyboard_watch_from_any_thread(false);
     PASSIVE_OVERLAY_SESSION.arm_summon_at(current_tick_ms(), query_physical_modifiers())
@@ -57,7 +62,7 @@ pub(super) fn commit_passive_overlay_visible(
 }
 
 pub(super) fn disarm_passive_overlay_capture() {
-    PASSIVE_OVERLAY_ALLOW_FONT_SCALE.store(false, Ordering::Release);
+    PASSIVE_OVERLAY_FONT_SCALE_GATE.invalidate();
     let _ = PASSIVE_OVERLAY_SESSION.disarm();
     PASSIVE_OVERLAY_KEY_RING.clear();
     request_text_handoff_reset();
@@ -146,12 +151,12 @@ impl LowLevelKeyHandler for RuntimeHookHandler {
             || now_ms,
         );
         if session_eval.fail_open_disarmed {
-            PASSIVE_OVERLAY_ALLOW_FONT_SCALE.store(false, Ordering::Release);
+            PASSIVE_OVERLAY_FONT_SCALE_GATE.invalidate();
             PASSIVE_OVERLAY_KEY_RING.clear();
             crate::ffi::kbd_hook::request_text_handoff_reset();
             crate::ffi::kbd_hook::set_raw_keyboard_watch_from_any_thread(true);
         }
-        let allow_font_scale = PASSIVE_OVERLAY_ALLOW_FONT_SCALE.load(Ordering::Acquire);
+        let allow_font_scale = PASSIVE_OVERLAY_FONT_SCALE_GATE.is_enabled();
         let dec = self.engine.process_with_font_scale(
             input,
             session_eval.active,
@@ -162,6 +167,7 @@ impl LowLevelKeyHandler for RuntimeHookHandler {
             if ev == HotkeyEventKind::TogglePanelPressed {
                 let main_visible = fallback_main_hwnd != 0
                     && is_hwnd_currently_visible_lock_free(fallback_main_hwnd);
+                PASSIVE_OVERLAY_FONT_SCALE_GATE.invalidate();
                 PASSIVE_OVERLAY_SESSION.on_summon_hotkey_in_hook(
                     now_ms,
                     input.logical_mods,
@@ -190,14 +196,17 @@ impl LowLevelKeyHandler for RuntimeHookHandler {
     }
 
     fn on_text_handoff_started(&mut self) {
+        PASSIVE_OVERLAY_FONT_SCALE_GATE.invalidate();
         push_passive_overlay_key(PassivePanelKeyEvent::TextInputHandoff);
     }
 
     fn on_text_handoff_settled(&mut self) {
+        PASSIVE_OVERLAY_FONT_SCALE_GATE.invalidate();
         push_passive_overlay_key(PassivePanelKeyEvent::TextInputSettled);
     }
 
     fn on_text_handoff_released(&mut self, held: &[HeldKey]) {
+        PASSIVE_OVERLAY_FONT_SCALE_GATE.invalidate();
         // The panel could not take focus: deliver printable keys as literal search text in the
         // external app's layout, tracking Shift/Ctrl/Alt/Meta so modifier chords are never
         // mistyped as letters, then settle the session hand-off.
@@ -257,9 +266,11 @@ impl RuntimeHookHandler {
                 action.suppress = false;
             }
             KeyText::DeadKey => {
+                PASSIVE_OVERLAY_FONT_SCALE_GATE.invalidate();
                 action.text_handoff = Some(TextHandoffRequest { wanted: None });
             }
             KeyText::Text(chars) => {
+                PASSIVE_OVERLAY_FONT_SCALE_GATE.invalidate();
                 if requires_native_text_input(target.cjk, target.ime) {
                     action.text_handoff = Some(TextHandoffRequest { wanted: target.ime });
                 } else {
@@ -577,5 +588,57 @@ mod tests {
         assert!(resolve_effective_hook_bindings(Vec::new(), "").is_empty());
         assert!(resolve_effective_hook_bindings(Vec::new(), "not-a-hotkey").is_empty());
         assert!(resolve_effective_hook_bindings(Vec::new(), "Win+L").is_empty());
+    }
+
+    #[test]
+    fn typing_invalidates_font_scale_before_ui_drains_and_rejects_stale_epoch() {
+        let gate = PassiveFontScaleGate::new();
+        let mut engine = HookDecisionEngine::new(Vec::new());
+        let e0 = gate.current_epoch();
+        assert!(gate.set_enabled_for_epoch(true, e0));
+
+        // 1. Hook receives 'a' (TypeToSearch path) before UI drains the queue.
+        let type_dec = engine.process_with_font_scale(
+            RawKeyInput {
+                vk: 0x41,
+                is_key_down: true,
+                injection: cbx_platform_shared::KeyInjectionKind::Hardware,
+                logical_mods: HotkeyModifiers::NONE,
+            },
+            true,
+            HotkeyModifiers::NONE,
+            gate.is_enabled(),
+        );
+        assert!(type_dec.passive_text.is_some());
+        let e1 = gate.invalidate();
+        assert!(e1 > e0);
+
+        // 2. Ctrl+= arrives immediately before UI processes 'a'; must NOT be suppressed.
+        let eq_dec = engine.process_with_font_scale(
+            RawKeyInput {
+                vk: 0xBB,
+                is_key_down: true,
+                injection: cbx_platform_shared::KeyInjectionKind::Hardware,
+                logical_mods: HotkeyModifiers {
+                    ctrl: true,
+                    shift: false,
+                    alt: false,
+                    meta: false,
+                },
+            },
+            true,
+            HotkeyModifiers::NONE,
+            gate.is_enabled(),
+        );
+        assert!(!eq_dec.suppress);
+        assert_eq!(eq_dec.passive_key, None);
+
+        // 3. Stale UI sync computed at e0 must not re-enable consumption.
+        assert!(!gate.set_enabled_for_epoch(true, e0));
+        assert!(!gate.is_enabled());
+
+        // 4. Fresh UI sync at e1 after clearing search may re-enable consumption.
+        assert!(gate.set_enabled_for_epoch(true, e1));
+        assert!(gate.is_enabled());
     }
 }

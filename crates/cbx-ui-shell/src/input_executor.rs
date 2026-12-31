@@ -79,6 +79,7 @@ impl ShellController {
     /// Publishes live font-scale eligibility to the platform passive hook so `Ctrl+=/-/`0
     /// are passed through unsuppressed while search is non-empty, editing, or composing.
     pub(crate) fn sync_passive_overlay_font_scale_state(&self, cx: &mut App) {
+        let observed_epoch = self.ports.platform.input.passive_overlay_font_scale_epoch();
         let allow = if !self.input.is_capture_armed()
             || self.input.panel_focus_mode() != PanelFocusMode::PassiveOverlay
             || self.input.has_ime_composition()
@@ -97,7 +98,7 @@ impl ShellController {
         self.ports
             .platform
             .input
-            .set_passive_overlay_font_scale_enabled(allow);
+            .set_passive_overlay_font_scale_enabled_for_epoch(allow, observed_epoch);
     }
 
     /// Hands the selected entry over to the external target after a paste request: focus goes
