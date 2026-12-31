@@ -33,6 +33,7 @@ pub(super) struct TokenPanel {
     busy: bool,
     initialized: bool,
     message: Option<&'static str>,
+    message_number: i64,
     identity: Rc<()>,
     scanner: Option<Arc<AtomicBool>>,
     tick: Option<Task<()>>,
@@ -79,6 +80,20 @@ impl TokenPanel {
     fn error(&mut self, e: TokenError) {
         self.message = Some(match e {
             TokenError::Invalid => "tokens.invalid",
+            TokenError::MigrationEncoding => "tokens.migration_encoding",
+            TokenError::MigrationBatch => "tokens.migration_batch",
+            TokenError::MigrationVersion(version) => {
+                self.message_number = i64::from(version);
+                "tokens.migration_version"
+            }
+            TokenError::MigrationLabel(index) => {
+                self.message_number = index as i64;
+                "tokens.migration_label"
+            }
+            TokenError::MigrationSecret(index) => {
+                self.message_number = index as i64;
+                "tokens.migration_secret"
+            }
             TokenError::Unsupported => "tokens.unsupported",
             TokenError::Locked => "tokens.locked_error",
             TokenError::Storage => "tokens.storage",

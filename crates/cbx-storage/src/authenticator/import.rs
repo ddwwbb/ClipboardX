@@ -127,6 +127,63 @@ fn standard(input: &str, label: &str) -> Result<Account, TokenError> {
     Ok(account)
 }
 
+/// The exported value is binary Base64, not a form field: keep literal '+' intact.
+/// Require an unambiguous, canonical payload with either complete padding or none.
+fn migration_page(uri: &str) -> Result<Migration, TokenError> {
+    let invalid = TokenError::MigrationEncoding;
+    let (host, query) = uri.split_once('?').ok_or(invalid)?;
+    if !host.eq_ignore_ascii_case("offline") && !host.eq_ignore_ascii_case("offline/") {
+        return Err(invalid);
+    }
+    let mut data = None;
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if key == "data" && data.replace(value).is_some() {
+            return Err(invalid);
+        }
+    }
+    let mut encoded = Zeroizing::new(decode(data.ok_or(invalid)?).map_err(|_| invalid)?);
+    encoded.retain(|ch| !ch.is_ascii_whitespace());
+    if !encoded.ends_with('=') {
+        match encoded.len() % 4 {
+            0 => {}
+            2 => encoded.push_str("=="),
+            3 => encoded.push('='),
+            _ => return Err(invalid),
+        }
+    }
+    let bytes = Zeroizing::new(cbx_domain::decode_base64_strict(&encoded).ok_or(invalid)?);
+    let canonical = Zeroizing::new(cbx_domain::encode_base64_standard(&bytes));
+    if !encoded
+        .bytes()
+        .map(|ch| match ch {
+            b'-' => b'+',
+            b'_' => b'/',
+            _ => ch,
+        })
+        .eq(canonical.bytes())
+    {
+        return Err(invalid);
+    }
+    let page = Migration::decode(bytes.as_slice()).map_err(|_| invalid)?;
+    if !matches!(page.version, 0 | 1) {
+        return Err(TokenError::MigrationVersion(page.version));
+    }
+    if page.entries.is_empty()
+        || !(1..=64).contains(&page.size)
+        || !(0..page.size).contains(&page.index)
+    {
+        return Err(TokenError::MigrationBatch);
+    }
+    Ok(page)
+}
+
+/// Check a single camera frame without consulting the user's accounts or changing a draft.
+/// The desktop still checks duplicates, cross-page consistency and explicit confirmation.
+pub fn validate_scanned_uri(input: &str) -> Result<(), TokenError> {
+    Pending::default().ingest(input, "", &[])
+}
+
 impl Pending {
     pub(super) fn preview(&self) -> TokenPreview {
         TokenPreview {
@@ -164,23 +221,13 @@ impl Pending {
             return Err(TokenError::TooLarge);
         }
         let input = input.trim();
-        let Some(data) = input.strip_prefix("otpauth-migration://offline?data=") else {
+        let Some(uri) = input.strip_prefix("otpauth-migration://") else {
             if self.batch.is_some() {
                 return Err(TokenError::Incomplete);
             }
             return self.add(standard(input, label)?, stored);
         };
-        let encoded = Zeroizing::new(decode(data)?);
-        let bytes =
-            Zeroizing::new(cbx_domain::decode_base64_strict(&encoded).ok_or(TokenError::Invalid)?);
-        let page = Migration::decode(bytes.as_slice()).map_err(|_| TokenError::Invalid)?;
-        if page.version != 1
-            || page.entries.is_empty()
-            || !(1..=64).contains(&page.size)
-            || !(0..page.size).contains(&page.index)
-        {
-            return Err(TokenError::Invalid);
-        }
+        let page = migration_page(uri)?;
         if self.batch.is_none() && !self.items.is_empty() {
             return Err(TokenError::Incomplete);
         }
@@ -190,28 +237,36 @@ impl Pending {
         if !self.pages.insert(page.index) {
             return Err(TokenError::Duplicate);
         }
-        for mut entry in page.entries {
+        for (index, mut entry) in page.entries.into_iter().enumerate() {
             if entry.kind != 2 {
                 return Err(TokenError::Unsupported);
             }
-            self.add(
-                Account {
-                    secret: std::mem::take(&mut entry.secret),
-                    label: display(&entry.issuer, &entry.name),
-                    algorithm: entry
-                        .algorithm
-                        .try_into()
-                        .map_err(|_| TokenError::Unsupported)?,
-                    digits: match entry.digits {
-                        1 => 6,
-                        2 => 8,
-                        _ => return Err(TokenError::Unsupported),
-                    },
-                    period: 30,
-                    pinned: false,
+            let label = display(&entry.issuer, &entry.name);
+            if !super::valid_label(&label) {
+                return Err(TokenError::MigrationLabel(index + 1));
+            }
+            // Unspecified algorithm and digit count use the standard TOTP defaults.
+            let account = Account {
+                secret: std::mem::take(&mut entry.secret),
+                label,
+                algorithm: match entry.algorithm {
+                    0 | 1 => 1,
+                    2 => 2,
+                    3 => 3,
+                    _ => return Err(TokenError::Unsupported),
                 },
-                stored,
-            )?;
+                digits: match entry.digits {
+                    0 | 1 => 6,
+                    2 => 8,
+                    _ => return Err(TokenError::Unsupported),
+                },
+                period: 30,
+                pinned: false,
+            };
+            self.add(account, stored).map_err(|err| match err {
+                TokenError::Invalid => TokenError::MigrationSecret(index + 1),
+                other => other,
+            })?;
         }
         Ok(())
     }
@@ -360,6 +415,132 @@ mod tests {
             format!("{uri}&secret=OTHER"),
         ] {
             assert!(standard(&invalid, "").is_err());
+        }
+    }
+
+    fn export_set() -> Migration {
+        Migration {
+            version: 1,
+            size: 1,
+            id: -27,
+            index: 0,
+            entries: (1..=3)
+                .map(|i| Entry {
+                    secret: vec![0xfa + i; 20],
+                    issuer: "Example".into(),
+                    name: format!("account {i}"),
+                    algorithm: i.into(),
+                    digits: 1,
+                    kind: 2,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn multi_account_export_accepts_unpadded_base64_and_keeps_plus() {
+        let mut data = export_set();
+        data.entries[0].name.push('X');
+        let encoded = cbx_domain::encode_base64_standard(&data.encode_to_vec());
+        assert!(encoded.ends_with('=') && encoded.contains('+'));
+        for value in [
+            encoded.trim_end_matches('=').to_owned(),
+            encoded
+                .trim_end_matches('=')
+                .replace('+', "-")
+                .replace('/', "_"),
+            encoded
+                .replace('+', "%2B")
+                .replace('/', "%2F")
+                .replace('=', "%3D"),
+        ] {
+            let uri = format!("otpauth-migration://offline?data={value}");
+            let mut pending = Pending::default();
+            assert_eq!(pending.parse(&uri, "", &[]), Ok(()));
+            assert!(pending.ready());
+            assert_eq!(pending.items.len(), 3);
+            for (a, source) in pending.items.iter().zip(&data.entries) {
+                assert!(a.secret == source.secret);
+                assert_eq!(i32::from(a.algorithm), source.algorithm);
+            }
+        }
+    }
+
+    #[test]
+    fn migration_query_extracts_only_the_data_parameter() {
+        let data = cbx_domain::encode_base64_standard(&export_set().encode_to_vec());
+        for query in [format!("data={data}&v=1"), format!("v=1&data={data}")] {
+            let mut pending = Pending::default();
+            let uri = format!("otpauth-migration://offline?{query}");
+            assert_eq!(pending.parse(&uri, "", &[]), Ok(()));
+            assert_eq!(pending.items.len(), 3);
+        }
+    }
+
+    #[test]
+    fn migration_omitted_metadata_uses_totp_defaults() {
+        let mut page = export_set();
+        page.entries[0].digits = 0;
+        page.entries[0].algorithm = 0;
+        let data = cbx_domain::encode_base64_standard(&page.encode_to_vec());
+        let mut pending = Pending::default();
+        assert_eq!(
+            pending.parse(&format!("otpauth-migration://offline?data={data}"), "", &[]),
+            Ok(())
+        );
+        assert_eq!(pending.items[0].digits, 6);
+        assert_eq!(pending.items[0].algorithm, 1);
+    }
+
+    #[test]
+    fn invalid_migration_fields_are_actionable_and_keep_the_first_page() {
+        let mut pending = Pending::default();
+        assert_eq!(pending.parse(&page(9, 0, 2), "", &[]), Ok(()));
+        let original = pending.preview();
+        let mut bad = export_set();
+        bad.size = 2;
+        bad.index = 1;
+        bad.id = 9;
+        let mut verify = |payload: &Migration, error| {
+            let encoded = cbx_domain::encode_base64_standard(&payload.encode_to_vec());
+            let uri = format!("otpauth-migration://offline?data={encoded}");
+            assert_eq!(validate_scanned_uri(&uri), Err(error));
+            assert_eq!(pending.parse(&uri, "", &[]), Err(error));
+            assert_eq!(pending.preview().labels, original.labels);
+            assert_eq!(pending.preview().remaining, 1);
+            assert!(!pending.ready());
+        };
+        bad.entries[1].name = "a\ninvalid".into();
+        verify(&bad, TokenError::MigrationLabel(2));
+        bad.entries[1].name = "Valid".into();
+        bad.entries[2].secret.clear();
+        verify(&bad, TokenError::MigrationSecret(3));
+        bad.size = 1;
+        verify(&bad, TokenError::MigrationBatch);
+        bad.version = 99;
+        verify(&bad, TokenError::MigrationVersion(99));
+        assert_eq!(pending.parse(&page(9, 1, 2), "", &[]), Ok(()));
+        assert!(pending.ready());
+    }
+
+    #[test]
+    fn migration_data_must_be_unique_complete_and_canonically_encoded() {
+        let payload = cbx_domain::encode_base64_standard(&export_set().encode_to_vec());
+        for query in [
+            String::new(),
+            "data=".into(),
+            "data=Z".into(),
+            "data=Zm==".into(),
+            "data=Zm=9".into(),
+            "data=%FF".into(),
+            format!("data={payload}&data={payload}"),
+            format!("data={payload}==="),
+        ] {
+            let uri = format!("otpauth-migration://offline?{query}");
+            assert_eq!(
+                validate_scanned_uri(&uri),
+                Err(TokenError::MigrationEncoding)
+            );
         }
     }
 }

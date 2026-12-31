@@ -12,7 +12,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 use crate::aead_envelope::{AEAD_SALT_LEN, AeadEnvelope, AeadEnvelopeKey, generate_aead_salt};
 
 mod import;
-pub use import::scan_image;
+pub use import::{scan_image, validate_scanned_uri};
 #[cfg(test)]
 mod tests;
 

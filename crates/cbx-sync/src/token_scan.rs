@@ -149,6 +149,10 @@ impl Scan {
             && codes.len() == 1
             && let Some(code) = codes.pop()
         {
+            if let Err(error) = cbx_storage::authenticator::validate_scanned_uri(&code) {
+                reply(stream, "text/plain", "invalid")?;
+                return Ok(Some(Err(error)));
+            }
             reply(stream, "text/plain", "ok")?;
             return Ok(Some(Ok(code)));
         }
@@ -163,41 +167,103 @@ mod tests {
     #[test]
     fn local_scanner_requires_ticket_and_accepts_real_qr() -> Result<(), Box<dyn std::error::Error>>
     {
+        let sample = "otpauth://totp/Test?secret=JBSWY3DPEHPK3PXP";
+        let (reply, result) = scan_sample(sample)?;
+        assert!(reply.ends_with("ok"));
+        assert!(result.is_ok_and(|text| *text == sample));
+        Ok(())
+    }
+
+    #[test]
+    fn camera_does_not_report_success_for_invalid_google_export()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (reply, result) = scan_sample("otpauth-migration://offline?data=not!base64")?;
+        assert!(
+            reply.ends_with("invalid"),
+            "invalid export reported as scanned"
+        );
+        assert!(result.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn multi_account_camera_frame_reaches_preview_before_persistence()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use cbx_domain::authenticator::{TokenCommand, TokenStore};
+        use cbx_storage::{OsSecretStore, authenticator::LocalTokens};
+        // Two synthetic TOTP entries, a single page and unpadded Base64.
+        let payload = b"\x0a\x15\x0a\x0a0123456789\x12\x01A\x20\x01\x28\x01\x30\x02\
+                        \x0a\x15\x0a\x0aabcdefghij\x12\x01B\x20\x01\x28\x01\x30\x02\
+                        \x10\x01\x18\x01\x28\x09";
+        let data = cbx_domain::encode_base64_standard(payload);
+        assert!(data.ends_with('='));
+        let sample = format!(
+            "otpauth-migration://offline?data={}",
+            data.trim_end_matches('=')
+        );
+        let (reply, result) = scan_sample(&sample)?;
+        assert!(reply.ends_with("ok"));
+        let input = result.map_err(|_| "QR not accepted")?;
+        let dir = std::env::temp_dir().join(format!("cbx-scan-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir)?;
+        let mut store = LocalTokens::device(
+            &dir,
+            std::sync::Arc::new(OsSecretStore::local_file_only(&dir)),
+        );
+        assert_eq!(store.execute(TokenCommand::Inspect), Ok(()));
+        assert_eq!(
+            store.execute(TokenCommand::Preview {
+                label: String::new(),
+                input
+            }),
+            Ok(())
+        );
+        assert_eq!(store.preview().labels, ["A", "B"]);
+        assert!(store.rows(60).is_empty());
+        assert!(std::fs::read_dir(&dir)?.next().is_none());
+        assert_eq!(store.execute(TokenCommand::Confirm), Ok(()));
+        assert_eq!(store.rows(60).len(), 2);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    type ScanResponse = (String, Result<SecretInput, TokenError>);
+
+    fn scan_sample(sample: &str) -> Result<ScanResponse, Box<dyn std::error::Error>> {
         let scanner = open().map_err(|_| "bind")?;
         let url = scanner.url();
         let (base, key) = url.split_once("/#").ok_or("fragment")?;
         let addr = base.trim_start_matches("http://");
         assert!(addr.starts_with("127.0.0.1:"));
-        let sample = "otpauth://totp/Test?secret=JBSWY3DPEHPK3PXP";
         let image = crate::encode_qr_code(sample.as_bytes())?.to_rgba_png_bytes(8)?;
         let mut jpeg = Vec::new();
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 92)
             .encode_image(&image::load_from_memory(&image)?.into_rgb8())?;
         let stop = AtomicBool::new(false);
-        std::thread::scope(|scope| -> Result<(), Box<dyn std::error::Error>> {
-            let worker = scope.spawn(|| scanner.scan(&stop));
-            let send = |key: &str| -> std::io::Result<String> {
-                let mut stream = TcpStream::connect(addr)?;
-                stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-                write!(
-                    stream,
-                    "POST /scan HTTP/1.1\r\nHost: {addr}\r\nOrigin: {base}\r\nX-CBX: {key}\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
-                    jpeg.len()
-                )?;
-                stream.write_all(&jpeg)?;
-                let mut answer = String::new();
-                stream.read_to_string(&mut answer)?;
-                Ok(answer)
-            };
-            let denied = send("wrong");
-            let accepted = send(key);
-            stop.store(true, Ordering::Release);
-            let result = worker.join().map_err(|_| "worker")?;
-            assert!(!denied.is_ok_and(|s| s.ends_with("ok")));
-            assert!(accepted?.ends_with("ok"));
-            assert!(result.is_ok_and(|text| *text == sample));
-            assert!(TcpListener::bind(addr).is_ok());
-            Ok(())
-        })
+        std::thread::scope(
+            |scope| -> Result<ScanResponse, Box<dyn std::error::Error>> {
+                let worker = scope.spawn(|| scanner.scan(&stop));
+                let send = |key: &str| -> std::io::Result<String> {
+                    let mut stream = TcpStream::connect(addr)?;
+                    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+                    write!(
+                        stream,
+                        "POST /scan HTTP/1.1\r\nHost: {addr}\r\nOrigin: {base}\r\nX-CBX: {key}\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
+                        jpeg.len()
+                    )?;
+                    stream.write_all(&jpeg)?;
+                    let mut answer = String::new();
+                    stream.read_to_string(&mut answer)?;
+                    Ok(answer)
+                };
+                let denied = send("wrong");
+                let accepted = send(key);
+                stop.store(true, Ordering::Release);
+                let result = worker.join().map_err(|_| "worker")?;
+                assert!(!denied.is_ok_and(|s| s.ends_with("ok")));
+                assert!(TcpListener::bind(addr).is_ok());
+                Ok((accepted?, result))
+            },
+        )
     }
 }

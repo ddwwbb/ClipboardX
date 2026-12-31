@@ -174,7 +174,7 @@ impl HistoryPanel {
                 div()
                     .debug_selector(move || key.to_owned())
                     .text_color(p.accent_blue_ink)
-                    .child(caption(key)),
+                    .child(cbx_config::t!(key, number = self.tokens.message_number).into_owned()),
             );
         }
         let Some(fields) = &self.tokens.fields else {

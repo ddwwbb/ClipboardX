@@ -63,7 +63,8 @@ el("start").onclick=async()=>{
    if(done)return;
    if(!frame)throw Error();
    const reply=await (await post("/scan",frame)).text();
-   if(reply==="ok"){finish(t("已识别。返回 ClipboardX 核对账号并确认导入。","Scanned. Return to ClipboardX to review and confirm."),false);return}
+   if(reply==="invalid"){finish(t("二维码已读到，但内容未通过校验。请返回 ClipboardX 查看原因。","QR code read, but validation failed. Return to ClipboardX for details."),false);return}
+   if(reply==="ok"){finish(t("本页格式校验通过。请返回 ClipboardX 查看预览或继续扫描下一页。","Format checked. Return to ClipboardX to review or scan the next page."),false);return}
    if(reply!=="again")throw Error();
    await new Promise(r=>setTimeout(r,350));
   }

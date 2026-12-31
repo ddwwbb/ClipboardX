@@ -6,6 +6,11 @@ use zeroize::Zeroizing;
 pub enum TokenError {
     Locked,
     Invalid,
+    MigrationEncoding,
+    MigrationVersion(i32),
+    MigrationBatch,
+    MigrationLabel(usize),
+    MigrationSecret(usize),
     Unsupported,
     TooLarge,
     Storage,
