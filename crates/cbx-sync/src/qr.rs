@@ -653,7 +653,7 @@ fn draw_function_patterns(
     for (iy, &cy) in centers.iter().enumerate() {
         for (ix, &cx) in centers.iter().enumerate() {
             let overlaps_finder =
-                (ix == 0 && iy == 0) || (ix == last_idx && iy == 0) || (ix == 0 && iy == last_idx);
+                ((ix == 0 || ix == last_idx) && iy == 0) || (ix == 0 && iy == last_idx);
             if !overlaps_finder {
                 draw_alignment_pattern(cx, cy, size, modules, is_function);
             }

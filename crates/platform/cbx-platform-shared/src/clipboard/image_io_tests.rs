@@ -447,3 +447,25 @@ fn counterexample_mime_matching_never_slices_non_ascii_advertised_formats() {
         "text/plain;charset=utf-8"
     ));
 }
+
+#[test]
+fn win32_rgb_dib_decodes_both_pixel_widths_with_row_padding()
+-> Result<(), Box<dyn std::error::Error>> {
+    for bpp in [24u16, 32] {
+        let mut dib = [0u8; 44];
+        dib[..4].copy_from_slice(&40u32.to_le_bytes());
+        dib[4..8].copy_from_slice(&1i32.to_le_bytes());
+        dib[8..12].copy_from_slice(&1i32.to_le_bytes());
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+        dib[14..16].copy_from_slice(&bpp.to_le_bytes());
+        dib[40..].copy_from_slice(&[11, 22, 33, 44]);
+        let (png, w, h) = decode_win32_dib_to_png(&dib).ok_or("missing decoded image")?;
+        assert_eq!((w, h), (1, 1));
+        let alpha = if bpp == 24 { 255 } else { 44 };
+        assert_eq!(
+            image::load_from_memory(&png)?.to_rgba8().as_raw(),
+            &[33, 22, 11, alpha]
+        );
+    }
+    Ok(())
+}
