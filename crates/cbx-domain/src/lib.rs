@@ -7,6 +7,7 @@
 //! multi-monitor display geometry, window roles,
 //! standardized domain errors, and cross-subsystem event contracts.
 
+pub mod authenticator;
 pub mod autofill;
 pub mod base64;
 pub mod capabilities;

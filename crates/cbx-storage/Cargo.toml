@@ -20,6 +20,10 @@ chacha20poly1305.workspace = true
 hex.workspace = true
 hkdf.workspace = true
 image.workspace = true
+percent-encoding = "2.3"
+prost = "0.14"
+rqrr = "0.12"
+totp-rs = { version = "6", default-features = false, features = ["alloc", "zeroize"] }
 keyring.workspace = true
 rand.workspace = true
 rusqlite = { workspace = true, features = ["functions", "hooks"] }
