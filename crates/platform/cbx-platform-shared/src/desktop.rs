@@ -217,7 +217,7 @@ pub fn update_explorer_disabled_hotkeys_value(
 /// Optional extension for platforms supporting native `Win+V` shortcut takeover (Windows).
 pub trait WinVTakeover: Send + Sync {
     fn is_win_v_takeover_enabled(&self) -> bool;
-    fn set_win_v_takeover(&self, enabled: bool) -> Result<(), PlatformError>;
+    fn set_win_v_takeover(&self, enabled: bool) -> Result<bool, PlatformError>;
 }
 
 /// Platform backend contract for single-instance locking, launch-at-startup, system tray,
@@ -309,7 +309,7 @@ pub trait DesktopBackend: Send + Sync {
 
     /// Adds or removes `'V'` in `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\DisabledHotkeys`
     /// using native OS registry APIs without spawning external shell interpreters.
-    fn set_native_win_v_takeover(&self, enabled: bool) -> Result<(), PlatformError> {
+    fn set_native_win_v_takeover(&self, enabled: bool) -> Result<bool, PlatformError> {
         match self.win_v_takeover() {
             Some(ext) => ext.set_win_v_takeover(enabled),
             None => Err(PlatformError::unsupported(

@@ -14,8 +14,22 @@ use cbx_platform_shared::{
 use cbx_platform_shared::{
     DesktopCapabilityChangeSink, DesktopCapabilitySubscription,
     is_explorer_win_v_disabled_in_value, is_windows_startup_approved_bytes,
-    sync_launch_at_startup_for_os, update_explorer_disabled_hotkeys_value,
+    sync_launch_at_startup_for_os,
 };
+
+/// Preserve spelling and order of unrelated Explorer shortcuts.
+#[cfg(any(target_os = "windows", test))]
+fn edit_explorer_win_v(existing: Option<&str>, enable: bool) -> Option<String> {
+    let mut value = existing.unwrap_or_default().to_owned();
+    if enable {
+        if !cbx_platform_shared::is_explorer_win_v_disabled_in_value(existing) {
+            value.push('V');
+        }
+    } else {
+        value.retain(|c| !c.eq_ignore_ascii_case(&'V'));
+    }
+    (!value.is_empty()).then_some(value)
+}
 
 /// Windows native implementation of [`DesktopBackend`].
 #[derive(Debug, Default, Clone, Copy)]
@@ -138,8 +152,8 @@ mod win_impl {
     use windows::core::PCWSTR;
 
     use super::{
-        GLOBAL_SHUTDOWN_SLOT, build_single_instance_mutex_name_with_dir, format_binary_sid,
-        is_windows_startup_approved_bytes, update_explorer_disabled_hotkeys_value,
+        GLOBAL_SHUTDOWN_SLOT, build_single_instance_mutex_name_with_dir, edit_explorer_win_v,
+        format_binary_sid, is_windows_startup_approved_bytes,
     };
     use crate::ffi::win32_hwnd::{OwnedHandle, encode_utf16_nul};
 
@@ -800,9 +814,14 @@ mod win_impl {
     pub(super) fn write_win_v_disabled_at(
         subkey: &str,
         disable_v: bool,
-    ) -> Result<(), PlatformError> {
+    ) -> Result<bool, PlatformError> {
         let existing = read_disabled_hotkeys_at(subkey)?;
-        let updated = update_explorer_disabled_hotkeys_value(existing.as_deref(), disable_v);
+        if cbx_platform_shared::is_explorer_win_v_disabled_in_value(existing.as_deref())
+            == disable_v
+        {
+            return Ok(false);
+        }
+        let updated = edit_explorer_win_v(existing.as_deref(), disable_v);
         let subkey_wide = encode_utf16_nul(subkey);
         let value_wide = encode_utf16_nul(DISABLED_HOTKEYS_VALUE_NAME);
 
@@ -854,7 +873,7 @@ mod win_impl {
                         set_status.0
                     )));
                 }
-                Ok(())
+                Ok(true)
             }
             None => {
                 let mut raw_key = HKEY::default();
@@ -869,7 +888,7 @@ mod win_impl {
                     )
                 };
                 if open_status == ERROR_FILE_NOT_FOUND || open_status == ERROR_PATH_NOT_FOUND {
-                    return Ok(());
+                    return Ok(false);
                 }
                 if open_status != ERROR_SUCCESS {
                     return Err(PlatformError::hotkey(format!(
@@ -884,7 +903,7 @@ mod win_impl {
                 let del_status =
                     unsafe { RegDeleteValueW(key.as_raw(), PCWSTR(value_wide.as_ptr())) };
                 if del_status == ERROR_SUCCESS || del_status == ERROR_FILE_NOT_FOUND {
-                    Ok(())
+                    Ok(true)
                 } else {
                     Err(PlatformError::hotkey(format!(
                         "delete registry value DisabledHotkeys failed (Win32 error {})",
@@ -1057,7 +1076,7 @@ impl DesktopBackend for WinDesktopBackend {
             .is_some_and(|val| is_explorer_win_v_disabled_in_value(val.as_deref()))
     }
 
-    fn set_native_win_v_takeover(&self, enabled: bool) -> Result<(), PlatformError> {
+    fn set_native_win_v_takeover(&self, enabled: bool) -> Result<bool, PlatformError> {
         win_impl::write_win_v_disabled_at(win_impl::EXPLORER_ADVANCED_SUBKEY, enabled)
     }
 }
@@ -1091,3 +1110,20 @@ impl DesktopBackend for WinDesktopBackend {
 #[cfg(test)]
 #[path = "desktop_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn win_v_edit_preserves_other_explorer_entries_verbatim() {
+    assert_eq!(
+        edit_explorer_win_v(Some("sc"), false).as_deref(),
+        Some("sc")
+    );
+    assert_eq!(
+        edit_explorer_win_v(Some("sCv"), false).as_deref(),
+        Some("sC")
+    );
+    assert_eq!(
+        edit_explorer_win_v(Some("sc"), true).as_deref(),
+        Some("scV")
+    );
+}

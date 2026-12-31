@@ -602,6 +602,8 @@ pub struct LocalMachineConfig {
     pub render_preference: RenderPreference,
     pub external_editor_command: String,
     pub launch_at_startup: bool,
+    /// True only after this installation added Explorer's V entry.
+    pub win_v_managed: bool,
     pub vault_unlock_policy: VaultUnlockPolicy,
     #[serde(default = "default_vault_timeout_minutes")]
     pub vault_timeout_minutes: u32,
@@ -627,6 +629,7 @@ impl Default for LocalMachineConfig {
             render_preference: RenderPreference::Auto,
             external_editor_command: String::new(),
             launch_at_startup: false,
+            win_v_managed: false,
             vault_unlock_policy: VaultUnlockPolicy::PromptWithTimeout,
             vault_timeout_minutes: default_vault_timeout_minutes(),
             active_ocr_plugin: None,

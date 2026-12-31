@@ -93,16 +93,19 @@ fn replace_registration<T>(
     active: &mut Option<T>,
     next: &GlobalHotkeySlots,
     prev: &GlobalHotkeySlots,
+    finalize: impl FnOnce() -> Result<(), String>,
     mut install: impl FnMut(&GlobalHotkeySlots) -> Result<T, String>,
 ) -> Result<(), RebindError> {
     validate_global_hotkey_slots(next).map_err(|err| RebindError::Invalid(err.to_string()))?;
     drop(active.take());
-    if next.configured_entries().is_empty() {
-        return Ok(());
-    }
-    match install(next) {
+    let candidate = if next.configured_entries().is_empty() {
+        Ok(None)
+    } else {
+        install(next).map(Some)
+    };
+    match candidate.and_then(|sub| finalize().map(|()| sub)) {
         Ok(sub) => {
-            *active = Some(sub);
+            *active = sub;
             Ok(())
         }
         Err(reason) => {
@@ -118,6 +121,25 @@ fn replace_registration<T>(
             }
         }
     }
+}
+
+fn reconcile_win_v(
+    toggle: &str,
+    edit_toggle: bool,
+    managed: bool,
+    write: impl FnOnce(bool) -> Result<bool, PlatformError>,
+) -> Result<bool, PlatformError> {
+    use cbx_platform_shared::parse_hotkey;
+    let wants_v = matches!((parse_hotkey(toggle), parse_hotkey("Win+V")), (Ok(a), Ok(b)) if a == b);
+    if edit_toggle && wants_v {
+        let changed = write(true)?;
+        return Ok(managed || changed);
+    }
+    if managed && !wants_v {
+        write(false)?;
+        return Ok(false);
+    }
+    Ok(managed)
 }
 
 impl AppRuntime {
@@ -144,7 +166,7 @@ impl AppRuntime {
             HotkeySlot::QueueAdvance => &mut next.portable.queue_paste_hotkey,
         };
         *field = spec.to_owned();
-        self.apply_hotkeys(&next)
+        self.apply_hotkeys(&next, slot == HotkeySlot::Toggle)
     }
 
     pub fn update_quick_paste_hotkey_prefix(
@@ -153,16 +175,24 @@ impl AppRuntime {
     ) -> Result<(), String> {
         let mut next = (*self.snapshot_config()).clone();
         next.portable.quick_paste_hotkey_prefix = next_prefix;
-        self.apply_hotkeys(&next)
+        self.apply_hotkeys(&next, false)
     }
 
     pub fn reset_default_hotkeys(&self) -> Result<(), String> {
-        self.apply_hotkeys(&AppConfig::default_for_capabilities(&self.capabilities()))
+        self.apply_hotkeys(
+            &AppConfig::default_for_capabilities(&self.capabilities()),
+            false,
+        )
     }
 
-    pub(super) fn apply_hotkeys(&self, config: &AppConfig) -> Result<(), String> {
-        self.rebind_hotkeys(config)?;
+    pub(super) fn apply_hotkeys(
+        &self,
+        config: &AppConfig,
+        edit_toggle: bool,
+    ) -> Result<(), String> {
+        let managed = self.rebind_hotkeys(config, edit_toggle)?;
         self.update_config(|current| {
+            current.local.win_v_managed = managed;
             let p = &mut current.portable;
             p.toggle_hotkey.clone_from(&config.portable.toggle_hotkey);
             p.compact_hotkey.clone_from(&config.portable.compact_hotkey);
@@ -174,15 +204,30 @@ impl AppRuntime {
         Ok(())
     }
 
-    pub(super) fn rebind_hotkeys(&self, config: &AppConfig) -> Result<(), String> {
+    pub(super) fn rebind_hotkeys(
+        &self,
+        config: &AppConfig,
+        edit_toggle: bool,
+    ) -> Result<bool, String> {
         let next = GlobalHotkeySlots::from_config(config);
-        let prev = GlobalHotkeySlots::from_config(&self.snapshot_config());
+        let current = self.snapshot_config();
+        let prev = GlobalHotkeySlots::from_config(&current);
+        let mut managed = current.local.win_v_managed;
         let mut active = self
             .hotkey_sub
             .lock()
             .map_err(|_| "hotkey mutex poisoned")?;
 
-        let result = replace_registration(&mut active, &next, &prev, |slots| {
+        let finalize = || {
+            if self.platform.supports_native_win_v_takeover() {
+                managed = reconcile_win_v(&next.toggle, edit_toggle, managed, |enable| {
+                    self.platform.set_native_win_v_takeover(enable)
+                })
+                .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        };
+        let result = replace_registration(&mut active, &next, &prev, finalize, |slots| {
             let sub = self
                 .register_hotkeys_with_slot(slots, None)
                 .map_err(|e| e.to_string())?;
@@ -216,7 +261,7 @@ impl AppRuntime {
                 state.report(generation, None, HotkeyStatus::Failed, err.clone());
             }
         }
-        result
+        result.map(|()| managed)
     }
 }
 
@@ -225,26 +270,69 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hotkey_win_v_releases_only_owned_entries() -> Result<(), PlatformError> {
+        for owned in [false, true] {
+            let managed = reconcile_win_v("Win+V", true, false, |enabled| {
+                assert!(enabled);
+                Ok(owned)
+            })?;
+            assert_eq!(managed, owned);
+            for next in ["", "Ctrl+F6"] {
+                let mut released = false;
+                assert!(!reconcile_win_v(next, true, managed, |enabled| {
+                    assert!(!enabled);
+                    released = true;
+                    Ok(true)
+                })?);
+                assert_eq!(released, owned);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn hotkey_conflict_keeps_subscription_and_rollback_is_explicit() {
         let prev = GlobalHotkeySlots::from_config(&AppConfig::default());
         let mut next = prev.clone();
         next.compact = Some(prev.toggle.clone());
         let mut active = Some(1);
-        assert!(replace_registration(&mut active, &next, &prev, |_| Ok(2)).is_err());
+        assert!(replace_registration(&mut active, &next, &prev, || Ok(()), |_| Ok(2)).is_err());
         assert_eq!(active, Some(1));
         next.compact = None;
-        let result = replace_registration(&mut active, &next, &prev, |s| {
-            if s == &prev {
-                Ok(3)
-            } else {
-                Err("busy".into())
-            }
-        });
+        let rejected = replace_registration(
+            &mut active,
+            &next,
+            &prev,
+            || Err("registry denied".into()),
+            |slots| Ok(if slots == &prev { 1 } else { 2 }),
+        );
+        assert_eq!(
+            rejected,
+            Err(RebindError::Restored("registry denied".into()))
+        );
+        assert_eq!(active, Some(1));
+        let result = replace_registration(
+            &mut active,
+            &next,
+            &prev,
+            || Ok(()),
+            |s| {
+                if s == &prev {
+                    Ok(3)
+                } else {
+                    Err("busy".into())
+                }
+            },
+        );
         assert_eq!(result, Err(RebindError::Restored("busy".to_owned())));
         assert_eq!(active, Some(3));
-        let result = replace_registration(&mut active, &next, &prev, |s| {
-            Err(if s == &prev { "lost" } else { "busy" }.into())
-        });
+        let result = replace_registration(
+            &mut active,
+            &next,
+            &prev,
+            || Ok(()),
+            |s| Err(if s == &prev { "lost" } else { "busy" }.into()),
+        );
         assert_eq!(
             result,
             Err(RebindError::RestoreFailed("busy".into(), "lost".into()))
@@ -252,9 +340,13 @@ mod tests {
         assert_eq!(active, None);
         active = Some(4);
         assert!(
-            replace_registration(&mut active, &GlobalHotkeySlots::default(), &prev, |_| Err(
-                "must not register".into()
-            ))
+            replace_registration(
+                &mut active,
+                &GlobalHotkeySlots::default(),
+                &prev,
+                || Ok(()),
+                |_| Err("must not register".into())
+            )
             .is_ok()
         );
         assert_eq!(active, None);

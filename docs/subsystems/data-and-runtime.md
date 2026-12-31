@@ -50,7 +50,7 @@
 - **受管线程、自愈与配置一致性**：
   - [worker_supervisor.rs](../../crates/cbx-host/src/runtime/worker_supervisor.rs) 提供 `spawn_named_worker`、`spawn_tracked_task` 与 `SelfHealingActor`，生产代码禁止丢弃线程创建错误；
   - 单进程周期更新检查并入 [maintenance_worker.rs](../../crates/cbx-host/src/runtime/maintenance_worker.rs) 统一调度器，经外壳心跳静置自愈；机密剪贴板写入前须过 `ensure_running()` 门禁（Fail-Closed）；
-  - 热键编辑、重置和归档导入先校验再释放旧订阅，注册失败时尝试恢复并报告回退错误。显式空槽不注册，同平台导入保留解绑，跨平台保留本机四槽。WebDAV 同步以租约串行执行。
+  - 热键编辑、重置和归档导入先校验再释放旧订阅，注册失败时尝试恢复并报告回退错误。显式空槽不注册，同平台导入保留解绑，跨平台保留本机四槽。机器本地的 `win_v_managed` 仅在应用新增 Explorer 的 V 时置位，旧配置缺失时视为未接管，归档不导出此字段。WebDAV 同步以租约串行执行。
   - [ConfigPersister](../../crates/cbx-host/src/runtime/config_persister.rs) 仅在配置落盘与自启同步均成功后清除待办；配置变更由 [config_methods.rs](../../crates/cbx-host/src/runtime/config_methods.rs) 排程落盘并通知维护 worker；启用开机自启时，每次启动都会把自启项改写为当前可执行文件。
   - [config.rs](../../crates/cbx-config/src/config.rs) 的 `load_existing_readonly_for_os` 缺失返回 `Ok(None)`、损坏返回 `ErrorCode::Config` 且不改写文件（Fail-Closed）；`load_or_default` 损坏先备份 `.bak` 再重置；`window-state.toml` 与 `config.toml` 独立隔离。
 

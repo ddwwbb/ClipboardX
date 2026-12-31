@@ -1091,9 +1091,6 @@ impl DesktopPort for PlatformDesktop {
     fn is_native_win_v_takeover_enabled(&self) -> bool {
         self.0.is_native_win_v_takeover_enabled()
     }
-    fn set_native_win_v_takeover(&self, enabled: bool) -> Result<(), PlatformError> {
-        self.0.set_native_win_v_takeover(enabled)
-    }
     fn set_main_window_capture_protection(&self, enabled: bool) -> bool {
         self.0
             .window_frame

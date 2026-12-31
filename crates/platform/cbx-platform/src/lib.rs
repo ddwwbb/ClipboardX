@@ -541,8 +541,8 @@ impl PlatformBundle {
         self.desktop.is_native_win_v_takeover_enabled()
     }
 
-    /// Toggles `'V'` inside Windows Explorer `DisabledHotkeys` registry configuration.
-    pub fn set_native_win_v_takeover(&self, enabled: bool) -> Result<(), PlatformError> {
+    /// Toggles `'V'` inside Windows Explorer `DisabledHotkeys` registry configuration. Returns whether the value changed.
+    pub fn set_native_win_v_takeover(&self, enabled: bool) -> Result<bool, PlatformError> {
         self.desktop.set_native_win_v_takeover(enabled)
     }
 

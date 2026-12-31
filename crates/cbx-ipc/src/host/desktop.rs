@@ -57,8 +57,6 @@ pub trait DesktopPort: Send + Sync {
     fn supports_native_win_v_takeover(&self) -> bool;
     /// Whether the Win+V takeover is active.
     fn is_native_win_v_takeover_enabled(&self) -> bool;
-    /// Enables or disables the Win+V takeover.
-    fn set_native_win_v_takeover(&self, enabled: bool) -> Result<(), PlatformError>;
     /// Hides the panel from screen capture; returns whether the platform applied it.
     fn set_main_window_capture_protection(&self, enabled: bool) -> bool;
     /// Lets clicks reach the panel without activating it.

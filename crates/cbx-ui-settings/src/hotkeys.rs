@@ -83,41 +83,18 @@ impl SettingsView {
                             return;
                         }
                         this.stop_hotkey_recording();
-                        let next_enable = !win_v_active;
-                        match this.ports.desktop().set_native_win_v_takeover(next_enable) {
-                            Ok(()) => {
-                                let target_hotkey = if next_enable {
-                                    Some("Win+V")
-                                } else if this
-                                    .ports
-                                    .config()
-                                    .snapshot_config()
-                                    .portable
-                                    .toggle_hotkey
-                                    .eq_ignore_ascii_case("Win+V")
-                                {
-                                    Some("Alt+V")
-                                } else {
-                                    None
-                                };
-                                this.hotkeys.error = target_hotkey.and_then(|spec| {
-                                    this.ports
-                                        .hotkeys()
-                                        .update_hotkey(HotkeySlot::Toggle, spec.to_owned())
-                                        .err()
-                                        .map(|err| {
-                                            cbx_config::t!(
-                                                "settings.general.hotkey_err_conflict",
-                                                reason = err
-                                            )
-                                            .into_owned()
-                                        })
-                                });
-                            }
-                            Err(err) => {
-                                this.hotkeys.error = Some(err.to_string());
-                            }
-                        }
+                        let target = if win_v_active {
+                            AppConfig::default_for_capabilities(&this.cached_capabilities)
+                                .portable
+                                .toggle_hotkey
+                        } else {
+                            "Win+V".to_owned()
+                        };
+                        this.hotkeys.error = this
+                            .ports
+                            .hotkeys()
+                            .update_hotkey(HotkeySlot::Toggle, target)
+                            .err();
                         cx.notify();
                     }),
                 ))

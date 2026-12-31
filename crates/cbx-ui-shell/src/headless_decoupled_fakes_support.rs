@@ -712,9 +712,6 @@ impl DesktopPort for FakeDesktopPort {
     fn is_native_win_v_takeover_enabled(&self) -> bool {
         false
     }
-    fn set_native_win_v_takeover(&self, _enabled: bool) -> Result<(), PlatformError> {
-        Ok(())
-    }
     fn set_main_window_capture_protection(&self, _enabled: bool) -> bool {
         true
     }

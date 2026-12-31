@@ -15,7 +15,7 @@
 2. **跨端共享层（`crates/platform/cbx-platform-shared`）**
    - 原生剪贴板读取按同一份隐私规则快照判定。应用黑名单、忽略标题、保密标记、隐私浏览或文件管理器规则变化，以及暂停后恢复，均使尚未交付的旧读取失效。重复保存相同规则不取消读取。允许记录隐私浏览内容时，仍不记录隐私窗口标题。
    - 承载 8 大正交能力 Trait 与跨端共享算法：`window_frame`、`window_identity`、`window_focus`、`display`、`clipboard`、`input`、`drag`、`desktop`、`system` & `audio_cue`。
-   - 窗口过渡经 `PlatformBundle::enter_atomic_window_transition` 获取守卫。`WindowFrameBackend` 开启成功返回独立编号，不支持或失败时返回 `None`。绘制完成或取消只归还一次原编号。Windows 遮罩绑定原窗口，解绑、销毁或替换后，过期回调不能操作新窗口。Win+V 接管仍由 `WinVTakeover` 扩展提供。
+   - 窗口过渡经 `PlatformBundle::enter_atomic_window_transition` 获取守卫。`WindowFrameBackend` 开启成功返回独立编号，不支持或失败时返回 `None`。绘制完成或取消只归还一次原编号。Windows 遮罩绑定原窗口，解绑、销毁或替换后，过期回调不能操作新窗口。Win+V 由宿主在候选注册成功后经门面调整，桌面后端返回注册表是否实际变化。仅当本机配置记录由本应用新增 V 时允许撤销，其他字符按原样保留。
    - 托盘资源由 `BRAND_TRAY_ICON_PNG`（彩色）与 `BRAND_TRAY_TEMPLATE_PNG`（模板）统一提供：macOS 菜单栏用模板图标，Windows/Linux 托盘与 macOS 小胶囊用彩色图标。
 3. **三端物理隔离单包层（`crates/platform/cbx-platform-{win,macos,linux}`）**
    - 全仓唯一允许 `unsafe_code` 的区域，每块 `unsafe` 必附 `// SAFETY:`；三端互不依赖。

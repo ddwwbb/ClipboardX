@@ -742,7 +742,7 @@ pub(crate) fn is_ident_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || ch == '_'
 }
 
-/// UI callers must retain a guard rather than release a global curtain directly.
+/// UI callers must use host transactions for registry changes and guards for transitions.
 #[test]
 fn ui_window_transitions_use_the_guarded_platform_entry() {
     let root = workspace_root();
@@ -761,7 +761,9 @@ fn ui_window_transitions_use_the_guarded_platform_entry() {
             if code.split(|ch: char| !is_ident_char(ch)).any(|word| {
                 matches!(
                     word,
-                    "begin_atomic_window_transition" | "finish_atomic_window_transition"
+                    "begin_atomic_window_transition"
+                        | "finish_atomic_window_transition"
+                        | "set_native_win_v_takeover"
                 )
             }) {
                 violations.push(file);
@@ -771,6 +773,6 @@ fn ui_window_transitions_use_the_guarded_platform_entry() {
     assert!(scanned_shell, "shell sources missing");
     assert!(
         violations.is_empty(),
-        "unguarded transition calls: {violations:?}"
+        "unguarded native operations: {violations:?}"
     );
 }
