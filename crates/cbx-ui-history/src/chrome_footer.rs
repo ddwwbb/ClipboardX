@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use cbx_domain::{DsType, VaultUnlockPolicy};
 use cbx_ui_primitives::{
-    AppIcon, KeycapTone, ThemePalette, app_icon, keycap_pill, reset_blind_drag_click_guard, spx,
-    was_blind_drag_consumed,
+    AppIcon, KeycapTone, ThemePalette, app_icon, damped_chrome_font_scale, fpx, keycap_pill,
+    reset_blind_drag_click_guard, spx, was_blind_drag_consumed,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, FontWeight, MouseButton, div, px};
@@ -139,8 +139,16 @@ impl HistoryPanel {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(spx(ui_scale, DsType::CAPTION_PX)))
-                            .line_height(px(spx(ui_scale, DsType::CAPTION_LH)))
+                            .text_size(px(fpx(
+                                ui_scale,
+                                damped_chrome_font_scale(ctx.font_scale),
+                                DsType::CAPTION_PX,
+                            )))
+                            .line_height(px(fpx(
+                                ui_scale,
+                                damped_chrome_font_scale(ctx.font_scale),
+                                DsType::CAPTION_LH,
+                            )))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(palette.text_placeholder)
                             .child(left_status_text),

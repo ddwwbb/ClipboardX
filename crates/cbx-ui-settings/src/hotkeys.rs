@@ -220,48 +220,84 @@ impl SettingsView {
     fn render_hotkey_cheat_sheet(&self, s: f32, palette: &ThemePalette) -> AnyElement {
         let is_cmd_mod = self.cached_capabilities.primary_modifier_is_command;
 
-        let cheat_rows: &[(&str, &str, &str, &str)] = &[
+        type CheatCell<'a> = (&'a str, &'a str);
+        let cheat_rows: &[(CheatCell<'_>, Option<CheatCell<'_>>)] = &[
             (
-                cbx_domain::cheatsheet_filter_tab_cycle_label(),
-                "settings.general.cheatsheet_switch_tab",
-                cbx_domain::cheatsheet_enter_pair_label(),
-                "settings.general.cheatsheet_enter",
+                (
+                    cbx_domain::cheatsheet_filter_tab_cycle_label(),
+                    "settings.general.cheatsheet_switch_tab",
+                ),
+                Some((
+                    cbx_domain::cheatsheet_enter_pair_label(),
+                    "settings.general.cheatsheet_enter",
+                )),
             ),
             (
-                cbx_domain::ShortcutAction::CopyOnlyAndDismiss.cheatsheet_label(is_cmd_mod),
-                "settings.general.cheatsheet_copy_dismiss",
-                cbx_domain::ShortcutAction::CopyOnly.cheatsheet_label(is_cmd_mod),
-                "settings.general.cheatsheet_copy_only",
+                (
+                    cbx_domain::ShortcutAction::CopyOnlyAndDismiss.cheatsheet_label(is_cmd_mod),
+                    "settings.general.cheatsheet_copy_dismiss",
+                ),
+                Some((
+                    cbx_domain::ShortcutAction::CopyOnly.cheatsheet_label(is_cmd_mod),
+                    "settings.general.cheatsheet_copy_only",
+                )),
             ),
             (
-                cbx_domain::cheatsheet_quick_paste_range_label(is_cmd_mod),
-                "settings.general.cheatsheet_1_9",
-                cbx_domain::ShortcutAction::ToggleBatchSelectAll.cheatsheet_label(is_cmd_mod),
-                "settings.general.cheatsheet_select_all",
+                (
+                    cbx_domain::cheatsheet_quick_paste_range_label(is_cmd_mod),
+                    "settings.general.cheatsheet_1_9",
+                ),
+                Some((
+                    cbx_domain::ShortcutAction::ToggleBatchSelectAll.cheatsheet_label(is_cmd_mod),
+                    "settings.general.cheatsheet_select_all",
+                )),
             ),
             (
-                cbx_domain::cheatsheet_edit_content_and_alias_label(is_cmd_mod),
-                "settings.general.cheatsheet_edit_alias",
-                cbx_domain::cheatsheet_pin_and_favorite_label(is_cmd_mod),
-                "settings.general.cheatsheet_pin_fav",
+                (
+                    cbx_domain::cheatsheet_edit_content_and_alias_label(is_cmd_mod),
+                    "settings.general.cheatsheet_edit_alias",
+                ),
+                Some((
+                    cbx_domain::cheatsheet_pin_and_favorite_label(is_cmd_mod),
+                    "settings.general.cheatsheet_pin_fav",
+                )),
             ),
             (
-                cbx_domain::cheatsheet_group_assign_and_filter_label(is_cmd_mod),
-                "settings.general.cheatsheet_group",
-                cbx_domain::ShortcutAction::PinToScreen.cheatsheet_label(is_cmd_mod),
-                "settings.general.cheatsheet_pin_screen",
+                (
+                    cbx_domain::cheatsheet_group_assign_and_filter_label(is_cmd_mod),
+                    "settings.general.cheatsheet_group",
+                ),
+                Some((
+                    cbx_domain::ShortcutAction::PinToScreen.cheatsheet_label(is_cmd_mod),
+                    "settings.general.cheatsheet_pin_screen",
+                )),
             ),
             (
-                cbx_domain::cheatsheet_delete_and_undo_label(is_cmd_mod),
-                "settings.general.cheatsheet_del_undo",
-                cbx_domain::cheatsheet_search_and_compact_label(is_cmd_mod),
-                "settings.general.cheatsheet_search_compact",
+                (
+                    cbx_domain::cheatsheet_delete_and_undo_label(is_cmd_mod),
+                    "settings.general.cheatsheet_del_undo",
+                ),
+                Some((
+                    cbx_domain::cheatsheet_search_and_compact_label(is_cmd_mod),
+                    "settings.general.cheatsheet_search_compact",
+                )),
             ),
             (
-                cbx_domain::ShortcutAction::ToggleSpacePreview.cheatsheet_label(is_cmd_mod),
-                "settings.general.cheatsheet_space",
-                cbx_domain::ShortcutAction::HideOrClearSearch.cheatsheet_label(is_cmd_mod),
-                "settings.general.cheatsheet_esc",
+                (
+                    cbx_domain::ShortcutAction::ToggleSpacePreview.cheatsheet_label(is_cmd_mod),
+                    "settings.general.cheatsheet_space",
+                ),
+                Some((
+                    cbx_domain::ShortcutAction::HideOrClearSearch.cheatsheet_label(is_cmd_mod),
+                    "settings.general.cheatsheet_esc",
+                )),
+            ),
+            (
+                (
+                    cbx_domain::cheatsheet_font_scale_label(is_cmd_mod),
+                    "settings.general.cheatsheet_font_scale",
+                ),
+                None,
             ),
         ];
         bento_subcard(
@@ -272,7 +308,7 @@ impl SettingsView {
             s,
             palette,
         )
-        .children(cheat_rows.iter().map(|(k1, d1, k2, d2)| {
+        .children(cheat_rows.iter().map(|((k1, d1), right)| {
             div()
                 .w_full()
                 .flex()
@@ -284,12 +320,12 @@ impl SettingsView {
                     s,
                     palette,
                 ))
-                .child(cheat_sheet_cell(
-                    k2,
-                    &cbx_config::i18n::translate(d2),
-                    s,
-                    palette,
-                ))
+                .child(match right {
+                    Some((k2, d2)) => {
+                        cheat_sheet_cell(k2, &cbx_config::i18n::translate(d2), s, palette)
+                    }
+                    None => div().flex_1().min_w_0().into_any_element(),
+                })
         }))
         .into_any_element()
     }

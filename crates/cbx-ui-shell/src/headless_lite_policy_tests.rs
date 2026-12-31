@@ -291,3 +291,159 @@ fn lite_policy_disables_in_app_updater_ui_and_runtime_operations(cx: &mut TestAp
     runtime.shell().shutdown_gracefully();
     runtime.history().shutdown();
 }
+
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "GPUI debug selectors stripped in release"
+)]
+#[gpui_kit::test]
+fn independent_font_scale_controls_and_shortcuts_adjust_without_resizing_window(
+    cx: &mut TestAppContext,
+) {
+    let _serial_guard = acquire_headless_ui_test_lock();
+    let dir = IsolatedTestDir::new("lite_independent_font_scale");
+    let runtime = build_test_runtime(&dir).expect("bootstrap isolated runtime");
+    runtime.config().update_config(|c| {
+        c.window.is_compact_mode = false;
+        c.portable.smooth_collapse_animation = false;
+    });
+    let initial_dual_w = runtime.config().snapshot_config().effective_dual_width();
+
+    cx.update(gpui_kit::init);
+    let ws_slot: Rc<RefCell<Option<gpui_kit::Entity<AppWorkspaceView>>>> =
+        Rc::new(RefCell::new(None));
+    let ws_capture = Rc::clone(&ws_slot);
+    let rt = Rc::clone(&runtime);
+    let handle = cx.open_window(size(px(860.0), px(640.0)), move |window, cx| {
+        let view = cx.new(|cx| AppWorkspaceView::new_standalone(rt, window, cx));
+        *ws_capture.borrow_mut() = Some(view.clone());
+        gpui_kit::base::Root::new(view, window, cx).bg(gpui_kit::transparent_black())
+    });
+    let workspace = ws_slot.borrow_mut().take().expect("mount workspace");
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+    redraw_headless(&mut vcx);
+    let history = vcx.read(|cx| workspace.read(cx).test_history());
+
+    // 1. History shortcuts increase, decrease, and reset independent font_scale_percent.
+    vcx.update(|window, cx| {
+        history.update(cx, |panel, cx| {
+            assert!(panel.dispatch_shortcut_action(
+                ShortcutAction::FontScaleIncrease,
+                false,
+                true,
+                window,
+                cx
+            ));
+            assert!(panel.dispatch_shortcut_action(
+                ShortcutAction::FontScaleIncrease,
+                false,
+                true,
+                window,
+                cx
+            ));
+        });
+    });
+    assert_eq!(
+        runtime
+            .config()
+            .snapshot_config()
+            .normalized_font_scale_percent(),
+        110
+    );
+    assert_eq!(
+        runtime.config().snapshot_config().effective_dual_width(),
+        initial_dual_w
+    );
+
+    vcx.update(|window, cx| {
+        history.update(cx, |panel, cx| {
+            assert!(panel.dispatch_shortcut_action(
+                ShortcutAction::FontScaleDecrease,
+                false,
+                true,
+                window,
+                cx
+            ));
+        });
+    });
+    assert_eq!(
+        runtime
+            .config()
+            .snapshot_config()
+            .normalized_font_scale_percent(),
+        105
+    );
+
+    vcx.update(|window, cx| {
+        history.update(cx, |panel, cx| {
+            assert!(panel.dispatch_shortcut_action(
+                ShortcutAction::FontScaleReset,
+                false,
+                true,
+                window,
+                cx
+            ));
+        });
+    });
+    assert_eq!(
+        runtime
+            .config()
+            .snapshot_config()
+            .normalized_font_scale_percent(),
+        100
+    );
+
+    // 2. Settings -> Appearance exposes presets, +/-/Reset buttons, and live preview card.
+    vcx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| {
+            ws.open_settings(Some(SettingsTab::AppearanceTheme), window, cx);
+        });
+        let _ = window.draw(cx);
+    });
+    vcx.run_until_parked();
+    redraw_headless(&mut vcx);
+
+    assert!(vcx.debug_bounds("font-scale-card").is_some());
+    assert!(vcx.debug_bounds("font-scale-live-preview").is_some());
+    assert!(vcx.debug_bounds("ui-font-scale-seg-0").is_some());
+    assert!(vcx.debug_bounds("ui-font-scale-seg-4").is_some());
+    assert!(vcx.debug_bounds("font-scale-reset").is_none());
+
+    click_debug_selector(&mut vcx, "ui-font-scale-seg-3", Modifiers::none());
+    redraw_headless(&mut vcx);
+    assert_eq!(
+        runtime
+            .config()
+            .snapshot_config()
+            .normalized_font_scale_percent(),
+        130
+    );
+    assert!(vcx.debug_bounds("font-scale-reset").is_some());
+
+    click_debug_selector(&mut vcx, "font-scale-inc", Modifiers::none());
+    redraw_headless(&mut vcx);
+    assert_eq!(
+        runtime
+            .config()
+            .snapshot_config()
+            .normalized_font_scale_percent(),
+        135
+    );
+
+    click_debug_selector(&mut vcx, "font-scale-reset", Modifiers::none());
+    redraw_headless(&mut vcx);
+    assert_eq!(
+        runtime
+            .config()
+            .snapshot_config()
+            .normalized_font_scale_percent(),
+        100
+    );
+    assert_eq!(
+        runtime.config().snapshot_config().effective_dual_width(),
+        initial_dual_w
+    );
+
+    runtime.shell().shutdown_gracefully();
+    runtime.history().shutdown();
+}

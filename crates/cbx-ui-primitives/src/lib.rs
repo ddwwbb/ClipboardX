@@ -23,12 +23,13 @@ pub use bento::{
 };
 pub use controls::{
     CloseCallback, CopySelectedCallback, SegmentClickHandler, SelectableTextSpec, UiScale,
-    allows_search_focus, arm_hotkey_hold, arm_shell_blind_drag, evaluate_shell_blind_drag_move,
-    finish_shell_blind_drag, handle_hotkey_key_down, input_shield, is_blind_dragging,
-    is_hotkey_held, next_cycle, poll_hotkey_physical_release, render_selectable_text_box,
-    request_active_input_promotion, reset_blind_drag_click_guard, reset_window_input_arbiter,
-    scaled_toggle_track, selected_textarea_snippet, spx, sync_readonly_textarea,
-    take_active_input_promotion_request, textarea_shield, was_blind_drag_consumed,
+    allows_search_focus, arm_hotkey_hold, arm_shell_blind_drag, damped_chrome_font_scale,
+    evaluate_shell_blind_drag_move, finish_shell_blind_drag, fpx, handle_hotkey_key_down,
+    input_shield, is_blind_dragging, is_hotkey_held, next_cycle, poll_hotkey_physical_release,
+    render_selectable_text_box, request_active_input_promotion, reset_blind_drag_click_guard,
+    reset_window_input_arbiter, scaled_toggle_track, selected_textarea_snippet, spx,
+    sync_readonly_textarea, take_active_input_promotion_request, textarea_shield,
+    was_blind_drag_consumed,
 };
 pub use spring::{SpringConfig, SpringState};
 pub use theme::{

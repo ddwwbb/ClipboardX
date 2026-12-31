@@ -160,6 +160,7 @@ impl Render for HistoryPanel {
                 == ListItemStyle::CompactSingleLine,
             has_update_badge,
             ui_scale,
+            font_scale: cfg.font_scale_factor(),
             left_list_width: drawer
                 .drawer_layout
                 .map_or(drawer.left_list_width, |l| l.left_w),

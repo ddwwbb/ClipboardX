@@ -14,9 +14,9 @@ use std::rc::Rc;
 use cbx_domain::{ClipKind, DsRadius, DsType, ListItemStyle, SmartSubtype};
 use cbx_ui_primitives::{
     AppIcon, KeycapTone, KitIcon, SeamlessRowGeometry, ThemePalette, app_icon,
-    extract_color_swatch_hsla, inter_font_family, is_blind_dragging, keycap_pill, kit_icon,
-    micro_type_tag, mono_font_family, reset_blind_drag_click_guard, seamless_list_row_shell, spx,
-    was_blind_drag_consumed,
+    damped_chrome_font_scale, extract_color_swatch_hsla, fpx, inter_font_family, is_blind_dragging,
+    keycap_pill, kit_icon, micro_type_tag, mono_font_family, reset_blind_drag_click_guard,
+    seamless_list_row_shell, spx, was_blind_drag_consumed,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -188,11 +188,12 @@ pub(super) fn render_clip_row(
         DsType::BODY_LH
     };
 
+    let font_scale = props.font_scale;
     let title_div = div()
         .w_full()
         .when(is_mono_title, |el| el.font_family(mono_font_family()))
-        .text_size(px(spx(ui_scale, title_px)))
-        .line_height(px(spx(ui_scale, title_lh)))
+        .text_size(px(fpx(ui_scale, font_scale, title_px)))
+        .line_height(px(fpx(ui_scale, font_scale, title_lh)))
         .font_weight(FontWeight::MEDIUM)
         .text_color(palette.text_primary)
         .truncate()
@@ -218,6 +219,7 @@ pub(super) fn render_clip_row(
         inline_micro_tag,
         tag_pills,
         ui_scale,
+        font_scale,
         palette,
     );
     let right_slot = render_two_line_right_slot(&props, actions, geom, palette);
@@ -327,6 +329,10 @@ struct TwoLineSubtitleText {
     highlights: Vec<(Range<usize>, HighlightStyle)>,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "two-line subtitle row binds text highlights, timestamp, derived indicator, type tag, tag pills, UI/font scales, and palette"
+)]
 fn render_two_line_subtitle_row(
     text: TwoLineSubtitleText,
     rel_time: String,
@@ -334,19 +340,21 @@ fn render_two_line_subtitle_row(
     inline_micro_tag: Option<AnyElement>,
     tag_pills: Vec<AnyElement>,
     ui_scale: f32,
+    font_scale: f32,
     palette: &ThemePalette,
 ) -> AnyElement {
     let TwoLineSubtitleText {
         body: meta_body,
         highlights: subtitle_highlights,
     } = text;
-    let meta_px = spx(ui_scale, DsType::CAPTION_PX);
-    let meta_lh = spx(ui_scale, DsType::CAPTION_LH);
+    let sub_font = damped_chrome_font_scale(font_scale);
+    let meta_px = fpx(ui_scale, sub_font, DsType::CAPTION_PX);
+    let meta_lh = fpx(ui_scale, sub_font, DsType::CAPTION_LH);
     let has_meta_body = !meta_body.is_empty();
     let has_rel_time = !rel_time.is_empty();
     div()
         .w_full()
-        .h(px(spx(ui_scale, 14.0)))
+        .h(px(fpx(ui_scale, sub_font, 14.0)))
         .min_w_0()
         .overflow_hidden()
         .flex()
@@ -677,8 +685,8 @@ pub(super) fn render_clip_row_compact_single(
                         .flex_1()
                         .min_w_0()
                         .when(is_mono, |el| el.font_family(mono_font_family()))
-                        .text_size(px(spx(ui_scale, 10.8)))
-                        .line_height(px(spx(ui_scale, 14.0)))
+                        .text_size(px(fpx(ui_scale, props.font_scale, 10.8)))
+                        .line_height(px(fpx(ui_scale, props.font_scale, 14.0)))
                         .font_weight(if props.is_active || props.is_multi_selected {
                             ui_weight_bold()
                         } else {

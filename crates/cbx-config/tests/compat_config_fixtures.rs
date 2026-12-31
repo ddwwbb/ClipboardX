@@ -504,7 +504,9 @@ fn lite_explicit_ocr_and_empty_slots_survive_missing_key_defaults() -> TestResul
                     cbx_domain::QuickPasteHotkeyPrefix::CtrlAlt
                 );
             }
-            // Check the original Lite field independently of the current UI scale.
+            // Check the independent Lite font_scale_percent field roundtrips alongside ui_scale_percent.
+            assert_eq!(prefs.font_scale_percent, Some(font as u16));
+            assert_eq!(cfg.normalized_font_scale_percent(), font as u16);
             let raw: toml::Value = toml::from_str(&fs::read_to_string(store.path())?)?;
             assert_eq!(raw["font_scale_percent"].as_integer(), Some(font));
             store.save(&cfg)?;

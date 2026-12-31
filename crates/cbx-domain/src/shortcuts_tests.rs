@@ -43,6 +43,9 @@ fn parse_badge_to_keystroke(badge: &str) -> (&'static str, bool, bool, bool) {
                 "A" => "a",
                 "Z" => "z",
                 "\\" => "\\",
+                "+" => "+",
+                "-" => "-",
+                "0" => "0",
                 "1" => "1",
                 "2" => "2",
                 "3" => "3",
@@ -129,6 +132,9 @@ fn property_every_menu_badged_action_roundtrips_to_identical_shortcut_action() {
         ShortcutAction::SelectLast,
         ShortcutAction::NextFilterTab,
         ShortcutAction::PrevFilterTab,
+        ShortcutAction::FontScaleIncrease,
+        ShortcutAction::FontScaleDecrease,
+        ShortcutAction::FontScaleReset,
     ];
 
     for is_cmd in [false, true] {
@@ -377,6 +383,9 @@ fn property_passive_panel_key_event_u64_codec_is_lossless_bijection() {
         ShortcutAction::SelectLast,
         ShortcutAction::NextFilterTab,
         ShortcutAction::PrevFilterTab,
+        ShortcutAction::FontScaleIncrease,
+        ShortcutAction::FontScaleDecrease,
+        ShortcutAction::FontScaleReset,
     ];
 
     let mut seen_encoded = std::collections::HashSet::new();

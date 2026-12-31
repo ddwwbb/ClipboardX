@@ -44,6 +44,9 @@ pub enum ShortcutAction {
     SelectLast,
     NextFilterTab,
     PrevFilterTab,
+    FontScaleIncrease,
+    FontScaleDecrease,
+    FontScaleReset,
 }
 
 /// Declarative SSOT specification row for a fixed (non-indexed) [`ShortcutAction`].
@@ -370,6 +373,30 @@ pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
         false,
         false,
     ),
+    spec(
+        ShortcutAction::FontScaleIncrease,
+        37,
+        ("⌘+", "^+"),
+        ("⌘+", "Ctrl++"),
+        false,
+        false,
+    ),
+    spec(
+        ShortcutAction::FontScaleDecrease,
+        38,
+        ("⌘-", "^-"),
+        ("⌘-", "Ctrl+-"),
+        false,
+        false,
+    ),
+    spec(
+        ShortcutAction::FontScaleReset,
+        39,
+        ("⌘0", "^0"),
+        ("⌘0", "Ctrl+0"),
+        false,
+        false,
+    ),
 ];
 
 const QUICK_PASTE_BADGES_CMD: [&str; 9] = ["⌘1", "⌘2", "⌘3", "⌘4", "⌘5", "⌘6", "⌘7", "⌘8", "⌘9"];
@@ -435,7 +462,10 @@ const fn shortcut_action_eq(a: ShortcutAction, b: ShortcutAction) -> bool {
         | (ShortcutAction::SelectFirst, ShortcutAction::SelectFirst)
         | (ShortcutAction::SelectLast, ShortcutAction::SelectLast)
         | (ShortcutAction::NextFilterTab, ShortcutAction::NextFilterTab)
-        | (ShortcutAction::PrevFilterTab, ShortcutAction::PrevFilterTab) => true,
+        | (ShortcutAction::PrevFilterTab, ShortcutAction::PrevFilterTab)
+        | (ShortcutAction::FontScaleIncrease, ShortcutAction::FontScaleIncrease)
+        | (ShortcutAction::FontScaleDecrease, ShortcutAction::FontScaleDecrease)
+        | (ShortcutAction::FontScaleReset, ShortcutAction::FontScaleReset) => true,
         (ShortcutAction::QuickPasteIndex(x), ShortcutAction::QuickPasteIndex(y)) => x == y,
         _ => false,
     }
@@ -762,6 +792,15 @@ pub const fn cheatsheet_search_and_compact_label(primary_is_command: bool) -> &'
     }
 }
 
+/// Combined cheat-sheet keycap label for display font scale adjustment (`Ctrl/Cmd+-/+/0`).
+pub const fn cheatsheet_font_scale_label(primary_is_command: bool) -> &'static str {
+    if primary_is_command {
+        "⌘- / ⌘+ / ⌘0"
+    } else {
+        "Ctrl+- / + / 0"
+    }
+}
+
 /// Resolves an normalized key name and modifier state into its canonical [`ShortcutAction`].
 ///
 /// Modifier discipline:
@@ -865,6 +904,18 @@ pub fn resolve_panel_shortcut(
             });
         }
         return (!shift).then_some(ShortcutAction::BackspaceDelete);
+    }
+
+    if primary_modifier && !alt {
+        if matches!(k, "=" | "+") || k.eq_ignore_ascii_case("equal") {
+            return Some(ShortcutAction::FontScaleIncrease);
+        }
+        if matches!(k, "-" | "_") || k.eq_ignore_ascii_case("minus") {
+            return Some(ShortcutAction::FontScaleDecrease);
+        }
+        if !shift && k == "0" {
+            return Some(ShortcutAction::FontScaleReset);
+        }
     }
 
     if !primary_modifier || shift || alt {

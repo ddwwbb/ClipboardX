@@ -453,6 +453,7 @@ impl HistoryPanel {
                 ocr_running,
                 highlight_matcher: self.cached_highlight_matcher.as_ref(),
                 ui_scale: cfg.ui_scale_factor(),
+                font_scale: cfg.font_scale_factor(),
                 right_pane_width,
                 selectable_textarea: Some(&self.preview_textarea),
                 selected_snippet,

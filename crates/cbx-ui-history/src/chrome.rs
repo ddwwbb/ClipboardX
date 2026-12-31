@@ -11,8 +11,8 @@ use std::rc::Rc;
 
 use cbx_domain::{DsRadius, DsType, FilterTab, VaultUnlockPolicy};
 use cbx_ui_primitives::{
-    AppIcon, ThemePalette, app_icon, inter_font_family, is_blind_dragging,
-    reset_blind_drag_click_guard, spx, was_blind_drag_consumed,
+    AppIcon, ThemePalette, app_icon, damped_chrome_font_scale, fpx, inter_font_family,
+    is_blind_dragging, reset_blind_drag_click_guard, spx, was_blind_drag_consumed,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -41,6 +41,7 @@ pub(super) struct PanelChromeCtx<'a> {
     pub(super) is_compact_single_line: bool,
     pub(super) has_update_badge: bool,
     pub(super) ui_scale: f32,
+    pub(super) font_scale: f32,
     pub(super) left_list_width: f32,
     pub(super) body_gap: f32,
 }
@@ -184,8 +185,9 @@ impl HistoryPanel {
         let track_pad = spx(ui_scale, 2.0);
         let item_gap = spx(ui_scale, 1.0);
         let pill_r = spx(ui_scale, DsRadius::PILL);
-        let font_sz = spx(ui_scale, DsType::CAPTION_PX);
-        let line_h = spx(ui_scale, DsType::CAPTION_LH);
+        let chrome_font = damped_chrome_font_scale(ctx.font_scale);
+        let font_sz = fpx(ui_scale, chrome_font, DsType::CAPTION_PX);
+        let line_h = fpx(ui_scale, chrome_font, DsType::CAPTION_LH);
 
         let visible_tabs = FilterTab::visible_tabs(self.product_policy);
         let tab_count = visible_tabs.len().max(1) as f32;

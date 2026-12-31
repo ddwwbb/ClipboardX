@@ -73,6 +73,7 @@ pub(super) struct ClipRowProps<'a> {
     is_pin_drop_target: bool,
     list_item_style: ListItemStyle,
     ui_scale: f32,
+    font_scale: f32,
     use_command_mod: bool,
     row_height: f32,
     row_gap: f32,
@@ -517,6 +518,7 @@ impl HistoryPanel {
         let cfg = self.ports.config().snapshot_config();
         let list_item_style = cfg.portable.list_item_style;
         let ui_scale = ctx.ui_scale;
+        let font_scale = ctx.font_scale;
         let slim_visual = ctx.slim_visual;
         let is_accounts = ctx.is_accounts;
         let vault_unlocked = ctx.vault_unlocked;
@@ -675,6 +677,7 @@ impl HistoryPanel {
                             is_pin_drop_target,
                             list_item_style,
                             ui_scale,
+                            font_scale,
                             use_command_mod: use_cmd,
                             row_height: clip_row_height,
                             row_gap: clip_row_gap,

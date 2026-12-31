@@ -4,7 +4,7 @@
 use std::time::Instant;
 
 use cbx_domain::AutofillAction;
-use cbx_domain::{ClipKind, FilterTab, PinMoveDirection, ShortcutAction};
+use cbx_domain::{AppConfig, ClipKind, FilterTab, PinMoveDirection, ShortcutAction};
 use cbx_shell_fsm::SearchFocusTrigger;
 use gpui_kit::{Context, Window};
 
@@ -62,7 +62,10 @@ impl HistoryPanel {
             | ShortcutAction::ClearUnprotectedPrompt
             | ShortcutAction::FocusSearch
             | ShortcutAction::NextFilterTab
-            | ShortcutAction::PrevFilterTab => {
+            | ShortcutAction::PrevFilterTab
+            | ShortcutAction::FontScaleIncrease
+            | ShortcutAction::FontScaleDecrease
+            | ShortcutAction::FontScaleReset => {
                 self.dispatch_panel_action_shortcut(action, window, cx)
             }
         }
@@ -515,6 +518,37 @@ impl HistoryPanel {
             ShortcutAction::PrevFilterTab => {
                 let prev = self.active_tab.prev_for_policy(self.product_policy);
                 self.switch_filter_tab(prev, cx);
+                true
+            }
+            ShortcutAction::FontScaleIncrease
+            | ShortcutAction::FontScaleDecrease
+            | ShortcutAction::FontScaleReset => {
+                let mut next_pct = AppConfig::FONT_SCALE_DEFAULT;
+                self.ports.config().update_config(|c| {
+                    next_pct = match action {
+                        ShortcutAction::FontScaleIncrease => AppConfig::step_font_scale(
+                            c.normalized_font_scale_percent(),
+                            AppConfig::FONT_SCALE_STEP as i16,
+                        ),
+                        ShortcutAction::FontScaleDecrease => AppConfig::step_font_scale(
+                            c.normalized_font_scale_percent(),
+                            -(AppConfig::FONT_SCALE_STEP as i16),
+                        ),
+                        _ => AppConfig::FONT_SCALE_DEFAULT,
+                    };
+                    c.set_font_scale_percent(next_pct);
+                });
+                let cfg = self.ports.config().snapshot_config();
+                let stride = self.current_list_row_stride(&cfg);
+                self.list_state
+                    .reset_with_uniform_height(self.rows.len(), gpui_kit::px(stride));
+                self.show_toast(
+                    format!(
+                        "{} {next_pct}%",
+                        cbx_config::t!("settings.appearance.font_scale_short")
+                    ),
+                    cx,
+                );
                 true
             }
             _ => false,

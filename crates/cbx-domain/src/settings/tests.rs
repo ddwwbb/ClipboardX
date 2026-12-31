@@ -595,3 +595,57 @@ fn settings_tab_policy_disables_account_vault_only_in_lite() {
         }
     }
 }
+
+#[test]
+fn font_scale_percent_clamping_stepping_and_monotone_row_height_without_window_resize() {
+    let mut cfg = AppConfig::default();
+    assert_eq!(cfg.portable.font_scale_percent, None);
+    assert_eq!(cfg.normalized_font_scale_percent(), 100);
+    assert!((cfg.font_scale_factor() - 1.0).abs() < f32::EPSILON);
+
+    cfg.set_font_scale_percent(50);
+    assert_eq!(
+        cfg.normalized_font_scale_percent(),
+        AppConfig::FONT_SCALE_MIN
+    );
+    cfg.set_font_scale_percent(220);
+    assert_eq!(
+        cfg.normalized_font_scale_percent(),
+        AppConfig::FONT_SCALE_MAX
+    );
+    cfg.set_font_scale_percent(135);
+    assert_eq!(cfg.normalized_font_scale_percent(), 135);
+    assert_eq!(cfg.portable.font_scale_percent, Some(135));
+
+    assert_eq!(AppConfig::step_font_scale(100, 5), 105);
+    assert_eq!(AppConfig::step_font_scale(100, -5), 95);
+    assert_eq!(
+        AppConfig::step_font_scale(80, -10),
+        AppConfig::FONT_SCALE_MIN
+    );
+    assert_eq!(
+        AppConfig::step_font_scale(160, 10),
+        AppConfig::FONT_SCALE_MAX
+    );
+
+    let baseline_dual_w = AppConfig::default().effective_dual_width();
+    let mut prev_dual = 0.0_f32;
+    let mut prev_compact = 0.0_f32;
+    for pct in (AppConfig::FONT_SCALE_MIN..=AppConfig::FONT_SCALE_MAX).step_by(5) {
+        let mut dual_cfg = AppConfig::default();
+        dual_cfg.set_font_scale_percent(pct);
+        assert_eq!(dual_cfg.effective_dual_width(), baseline_dual_w);
+        let h_dual = dual_cfg.scaled_list_row_height_for(LayoutSpec::LIST_ROW_HEIGHT);
+        assert!(h_dual >= prev_dual);
+        prev_dual = h_dual;
+
+        let mut compact_cfg = AppConfig::default();
+        compact_cfg.portable.list_item_style = ListItemStyle::CompactSingleLine;
+        compact_cfg.set_font_scale_percent(pct);
+        let h_compact = compact_cfg.scaled_list_row_height_for(LayoutSpec::LIST_ROW_HEIGHT);
+        assert!(h_compact >= prev_compact);
+        prev_compact = h_compact;
+    }
+    assert!(prev_dual > 46.0);
+    assert!(prev_compact > 31.0);
+}

@@ -132,7 +132,7 @@ fn characterization_resolve_panel_shortcut_primary_chords_and_modifier_disciplin
         resolve_panel_shortcut("backslash", true, false, false),
         Some(ShortcutAction::ToggleCompactMode)
     );
-    // Quick paste digits 1..=9 map to 1-based indexes; 0 and other digits are not shortcuts.
+    // Quick paste digits 1..=9 map to 1-based indexes; 0 / - / + adjust display font scale.
     for d in 1u8..=9 {
         let key = d.to_string();
         assert_eq!(
@@ -140,7 +140,27 @@ fn characterization_resolve_panel_shortcut_primary_chords_and_modifier_disciplin
             Some(ShortcutAction::QuickPasteIndex(d))
         );
     }
-    assert_eq!(resolve_panel_shortcut("0", true, false, false), None);
+    assert_eq!(
+        resolve_panel_shortcut("0", true, false, false),
+        Some(ShortcutAction::FontScaleReset)
+    );
+    assert_eq!(resolve_panel_shortcut("0", true, true, false), None);
+    assert_eq!(
+        resolve_panel_shortcut("=", true, false, false),
+        Some(ShortcutAction::FontScaleIncrease)
+    );
+    assert_eq!(
+        resolve_panel_shortcut("+", true, true, false),
+        Some(ShortcutAction::FontScaleIncrease)
+    );
+    assert_eq!(
+        resolve_panel_shortcut("-", true, false, false),
+        Some(ShortcutAction::FontScaleDecrease)
+    );
+    assert_eq!(
+        resolve_panel_shortcut("_", true, true, false),
+        Some(ShortcutAction::FontScaleDecrease)
+    );
     // Escape hides/clears only without modifiers.
     assert_eq!(
         resolve_panel_shortcut("Escape", false, false, false),
