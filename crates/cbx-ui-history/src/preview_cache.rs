@@ -720,12 +720,21 @@ pub fn load_data_uri_image(raw: &str, max_edge: u32) -> Option<(CachedGpuImage, 
 }
 
 /// Returns the localized top search input placeholder string matching `tab`.
-pub(super) fn search_placeholder_for_tab(tab: FilterTab) -> String {
-    search_placeholder_in_locale(tab, cbx_config::i18n::current_locale())
+pub(super) fn search_placeholder_for_tab(
+    tab: FilterTab,
+    policy: cbx_domain::ProductPolicy,
+) -> String {
+    search_placeholder_in_locale(tab, cbx_config::i18n::current_locale(), policy)
 }
 
-fn search_placeholder_in_locale(tab: FilterTab, locale: &str) -> String {
-    let key = if matches!(tab, FilterTab::Accounts) {
+fn search_placeholder_in_locale(
+    tab: FilterTab,
+    locale: &str,
+    policy: cbx_domain::ProductPolicy,
+) -> String {
+    let key = if !policy.password_vault_enabled {
+        "search.placeholder_history"
+    } else if matches!(tab, FilterTab::Accounts) {
         "vault.search_placeholder"
     } else {
         "search.placeholder_slim"
@@ -851,7 +860,18 @@ mod tests {
                 } else {
                     &history
                 };
-                assert_eq!(search_placeholder_in_locale(tab, locale), expected.as_ref());
+                assert_eq!(
+                    search_placeholder_in_locale(tab, locale, cbx_domain::ProductPolicy::FULL),
+                    expected.as_ref()
+                );
+                let lite =
+                    search_placeholder_in_locale(tab, locale, cbx_domain::ProductPolicy::LITE);
+                assert_ne!(lite, history);
+                assert_ne!(lite, vault);
+                assert_eq!(
+                    lite,
+                    cbx_config::i18n::translate_in_locale(locale, "search.placeholder_history")
+                );
             }
         }
     }

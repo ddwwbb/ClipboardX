@@ -441,6 +441,8 @@ impl SettingsTab {
     pub const fn subtitle_i18n_key_for_policy(self, policy: ProductPolicy) -> &'static str {
         if matches!(self, Self::AboutUpdates) && !policy.in_app_updater_enabled {
             "settings.nav.about_sub"
+        } else if matches!(self, Self::WindowSticker) && !policy.floating_capsule_enabled {
+            "settings.nav.window_sticker_sub_lite"
         } else {
             self.subtitle_i18n_key()
         }

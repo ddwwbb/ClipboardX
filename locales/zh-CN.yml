@@ -3,6 +3,7 @@ app:
   startup_failed_message: "ClipboardX 初始化失败，无法启动。\n\n原因：%{error}\n\n日志目录：%{logs_dir}"
   startup_failed_open_logs: "打开日志目录"
 search:
+  placeholder_history: "搜索历史…"
   placeholder_slim: "搜索历史 / 账号..."
   count_items: "%{count} 条"
   empty_title: "暂无匹配记录"
@@ -358,6 +359,7 @@ settings:
     general_paste: "常规与粘贴"
     general_paste_sub: "高频粘贴默认行为、列表整理习惯与系统开机常驻"
     window_sticker: "窗口与贴纸"
+    window_sticker_sub_lite: "主窗唤起策略与桌面置顶贴纸"
     window_sticker_sub: "主窗唤起策略、悬浮胶囊交互与桌面置顶贴纸"
     hotkeys: "快捷键"
     hotkeys_sub: "全局热键录制、智能混合触发与面板内置按键速查"
@@ -419,6 +421,7 @@ settings:
     hotkey_global_section_title: "全局快捷键（点击卡片录入）"
     hotkey_mechanism_section_title: "唤起触发机制"
     hotkey_cheatsheet_section_title: "内置面板快捷速查（只读）"
+    cheatsheet_switch_history_tab: "切换顶部分类（全部 / 收藏 / 文本…）"
     cheatsheet_switch_tab: "切换顶部分类（全部 / 收藏 / 账号…）"
     cheatsheet_1_9: "直贴第 1 ~ 9 条记录"
     cheatsheet_enter: "默认粘贴 / 纯文本直贴"

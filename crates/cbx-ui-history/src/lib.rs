@@ -525,7 +525,7 @@ impl HistoryPanel {
         let focus_handle = cx.focus_handle();
         let search_input = cx.new(|cx| {
             let mut input = InputState::new(window, cx)
-                .placeholder(search_placeholder_for_tab(active_tab).to_string());
+                .placeholder(search_placeholder_for_tab(active_tab, product_policy).to_string());
             if !search_query.is_empty() {
                 input.set_value(search_query.clone(), window, cx);
             }
@@ -1103,7 +1103,7 @@ impl HistoryPanel {
             return;
         }
         self.last_search_placeholder_is_accounts = Some(is_accounts);
-        let placeholder = search_placeholder_for_tab(self.active_tab);
+        let placeholder = search_placeholder_for_tab(self.active_tab, self.product_policy);
         self.search_input
             .update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
     }

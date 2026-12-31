@@ -225,7 +225,7 @@ impl SettingsView {
             (
                 (
                     cbx_domain::cheatsheet_filter_tab_cycle_label(),
-                    "settings.general.cheatsheet_switch_tab",
+                    switch_tab_hint(self.product_policy),
                 ),
                 Some((
                     cbx_domain::cheatsheet_enter_pair_label(),
@@ -800,6 +800,14 @@ fn cheat_sheet_cell(
         .into_any_element()
 }
 
+fn switch_tab_hint(policy: cbx_domain::ProductPolicy) -> &'static str {
+    if policy.password_vault_enabled {
+        "settings.general.cheatsheet_switch_tab"
+    } else {
+        "settings.general.cheatsheet_switch_history_tab"
+    }
+}
+
 fn format_hotkey_display(combo: &str) -> String {
     combo.replace('+', " + ")
 }
@@ -807,6 +815,32 @@ fn format_hotkey_display(combo: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lite_hints_omit_disabled_features_in_both_locales() {
+        use cbx_domain::{ProductPolicy, SettingsTab};
+        let subtitle = |p| SettingsTab::WindowSticker.subtitle_i18n_key_for_policy(p);
+        for locale in ["en-US", "zh-CN"] {
+            for (key, full, disabled) in [
+                (
+                    switch_tab_hint(ProductPolicy::LITE),
+                    switch_tab_hint(ProductPolicy::FULL),
+                    ["账号", "Vault"],
+                ),
+                (
+                    subtitle(ProductPolicy::LITE),
+                    subtitle(ProductPolicy::FULL),
+                    ["胶囊", "capsule"],
+                ),
+            ] {
+                let text = cbx_config::i18n::translate_in_locale(locale, key);
+                let original = cbx_config::i18n::translate_in_locale(locale, full);
+                assert!(disabled.iter().any(|word| original.contains(word)));
+                assert!(disabled.iter().all(|word| !text.contains(word)));
+                assert_ne!(text, key);
+            }
+        }
+    }
 
     #[test]
     fn hotkey_display_formats_plus_delimiters_cleanly() {

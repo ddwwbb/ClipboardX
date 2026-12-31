@@ -3,6 +3,7 @@ app:
   startup_failed_message: "ClipboardX could not finish initializing and will exit.\n\nReason: %{error}\n\nLogs directory: %{logs_dir}"
   startup_failed_open_logs: "Open Logs Folder"
 search:
+  placeholder_history: "Search history…"
   placeholder_slim: "Search history / accounts..."
   count_items: "%{count} items"
   empty_title: "No matching entries"
@@ -358,6 +359,7 @@ settings:
     general_paste: "General & Paste"
     general_paste_sub: "Default paste behavior, timeline habits, and startup tray persistence"
     window_sticker: "Window & Stickers"
+    window_sticker_sub_lite: "Popup positioning and desktop stickers"
     window_sticker_sub: "Popup positioning, floating capsule interactions, and desktop stickers"
     hotkeys: "Shortcuts"
     hotkeys_sub: "Global hotkey capture, smart hybrid trigger, and built-in keymap"
@@ -419,6 +421,7 @@ settings:
     hotkey_global_section_title: "Global Hotkeys (Click Card to Record)"
     hotkey_mechanism_section_title: "Activation Trigger Mode"
     hotkey_cheatsheet_section_title: "Built-in Panel Shortcuts (Read-Only)"
+    cheatsheet_switch_history_tab: "Cycle filter tabs (All / Favorites / Text…)"
     cheatsheet_switch_tab: "Cycle filter tabs (All / Favorites / Vault…)"
     cheatsheet_1_9: "Instant paste item 1 ~ 9"
     cheatsheet_enter: "Default paste / plain-text paste"
