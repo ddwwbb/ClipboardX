@@ -363,6 +363,12 @@ fn verify_full_dual_device_scenario(
     cfg_win_a.window.remembered_window_origin = Some((180, 420));
     let mut cfg_mac_b = AppConfig::default_for_os(OsKind::MacOs);
     cfg_mac_b.window.remembered_window_origin = Some((1240, 88));
+    assert_eq!(cfg_win_a.portable.toggle_hotkey, "Ctrl+`");
+    assert_eq!(cfg_mac_b.portable.toggle_hotkey, "Control+`");
+
+    // Seed distinct legacy user bindings, including the exact leak sentinel checked above.
+    cfg_win_a.portable.toggle_hotkey = "Alt+V".to_owned();
+    cfg_mac_b.portable.toggle_hotkey = "Cmd+Shift+V".to_owned();
     assert_eq!(cfg_win_a.portable.toggle_hotkey, "Alt+V");
     assert_eq!(cfg_mac_b.portable.toggle_hotkey, "Cmd+Shift+V");
 
