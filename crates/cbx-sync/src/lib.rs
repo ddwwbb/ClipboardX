@@ -16,6 +16,7 @@ mod lan_drop_page;
 pub mod plan_budget;
 pub mod qr;
 pub mod status;
+pub mod token_scan;
 pub mod webdav;
 mod webdav_body;
 mod webdav_redirect;

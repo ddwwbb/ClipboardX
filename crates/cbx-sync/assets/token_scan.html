@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ClipboardX · 令牌 / Tokens</title>
+<style>
+*{box-sizing:border-box}body{margin:0;padding:24px;background:#f2f5fb;color:#172646;font:16px/1.6 system-ui;display:grid;place-items:center;min-height:100vh}
+main{width:min(100%,540px);background:white;border-radius:24px;padding:28px;box-shadow:0 16px 64px #25498314}
+strong{color:#245ee6}h1{font-size:24px;margin:.5em 0}p{color:#516483}section{position:relative;border-radius:18px;overflow:hidden;background:#172646;aspect-ratio:4/3}
+video{width:100%;height:100%;object-fit:cover}section:after{content:"";position:absolute;inset:10% 20%;border:2px solid #ffffffda;border-radius:16px;box-shadow:0 0 0 200px #0b163854}
+button{border:0;border-radius:12px;padding:12px 20px;font:inherit;background:#215cd9;color:white;cursor:pointer}
+#stop{background:#edf1fa;color:#1d355d;margin-left:8px}small{display:block;margin:18px 0 0;color:#526381}
+</style>
+<main>
+<strong>ClipboardX</strong>
+<h1 id="title"></h1>
+<section><video autoplay muted playsinline></video></section>
+<p id="status" role="status"></p>
+<button id="start"></button><button id="stop"></button>
+<small id="note"></small>
+</main>
+<script>
+"use strict";
+const zh=navigator.language.toLowerCase().startsWith("zh"), t=(a,b)=>zh?a:b;
+document.documentElement.lang=zh?"zh-CN":"en";
+const el=id=>document.getElementById(id), video=document.querySelector("video"), canvas=document.createElement("canvas");
+const ticket=location.hash.slice(1);
+history.replaceState(null,"","/");
+el("title").textContent=t("扫描手机上的令牌二维码","Scan the code on your phone");
+el("status").textContent=t("Google 身份验证器 → 转移账号 → 导出账号。每次将一个二维码对准方框。","In Google Authenticator, choose Transfer accounts → Export accounts. Center one QR code at a time.");
+el("note").textContent=t("仅在这台电脑上识别。请勿分享本页链接或二维码。","Decoded on this computer only. Keep the link and QR code private.");
+el("start").textContent=t("开启摄像头","Start camera");
+el("stop").textContent=t("取消","Cancel");
+let done=false;
+function post(path,body){return fetch(path,{method:"POST",headers:{"X-CBX":ticket},body,cache:"no-store",redirect:"error",signal:AbortSignal.timeout(5000)})}
+function finish(message,notify=true){
+ if(done)return;
+ done=true;
+ video.srcObject?.getTracks().forEach(track=>track.stop());
+ video.srcObject=null;
+ canvas.width=0;
+ document.querySelector("section").hidden=true;
+ el("start").hidden=el("stop").hidden=true;
+ el("status").textContent=message;
+ if(notify)post("/stop").catch(()=>{});
+}
+const cancel=()=>finish(t("已停止。请返回 ClipboardX。","Stopped. Return to ClipboardX."));
+el("stop").onclick=cancel;
+window.addEventListener("pagehide",cancel);
+setTimeout(cancel,120000);
+el("start").onclick=async()=>{
+ el("start").hidden=true;
+ try{
+  const stream=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:1920},height:{ideal:1080}},audio:false});
+  if(done){stream.getTracks().forEach(track=>track.stop());return}
+  video.srcObject=stream;
+  await video.play();
+  const side=Math.min(video.videoWidth,video.videoHeight);
+  canvas.width=canvas.height=Math.min(1200,side);
+  while(!done){
+   canvas.getContext("2d").drawImage(video,(video.videoWidth-side)/2,(video.videoHeight-side)/2,side,side,0,0,canvas.width,canvas.height);
+   const frame=await new Promise(r=>canvas.toBlob(r,"image/jpeg",0.92));
+   if(done)return;
+   if(!frame)throw Error();
+   const reply=await (await post("/scan",frame)).text();
+   if(reply==="ok"){finish(t("已识别。返回 ClipboardX 核对账号并确认导入。","Scanned. Return to ClipboardX to review and confirm."),false);return}
+   if(reply!=="again")throw Error();
+   await new Promise(r=>setTimeout(r,350));
+  }
+ }catch{finish(t("无法继续。请检查摄像头权限并从 ClipboardX 重试。","Check camera permission and try again from ClipboardX."))}
+};
+if(!/^[0-9a-f]{64}$/.test(ticket))cancel();
+</script>
+</html>
