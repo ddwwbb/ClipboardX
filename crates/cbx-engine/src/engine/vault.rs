@@ -59,7 +59,7 @@ impl CoreEngine {
             if self.ui_visible {
                 self.apply_effects(MutationEffects::VAULT_AND_SNAPSHOT)?;
             } else {
-                let _ = self.store_standby_snapshot();
+                self.store_standby_snapshot();
                 self.publish_first_screen_projection();
             }
             return Ok(true);
