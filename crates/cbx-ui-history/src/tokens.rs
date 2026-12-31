@@ -107,7 +107,11 @@ impl HistoryPanel {
             self.tokens.error(TokenError::Storage);
             return;
         };
-        self.tokens.store = Some((tools.store)());
+        self.tokens.store = Some(if self.passphrase_tokens_selected {
+            (tools.store)()
+        } else {
+            (tools.device)()
+        });
         self.run_token(TokenCommand::Inspect, cx);
     }
 
@@ -145,7 +149,7 @@ impl HistoryPanel {
             return;
         };
         let next = match cmd {
-            TokenCommand::Inspect => Page::Locked,
+            TokenCommand::Inspect if self.passphrase_tokens_selected => Page::Locked,
             TokenCommand::Preview { .. } | TokenCommand::Images(_) => Page::Review,
             _ => Page::List,
         };
@@ -179,7 +183,9 @@ impl HistoryPanel {
                         if !live || error == TokenError::Changed {
                             this.tokens.change(Page::Locked);
                             this.tokens.tick = None;
-                            if let Some(tools) = &this.ports.tokens {
+                            if this.passphrase_tokens_selected
+                                && let Some(tools) = &this.ports.tokens
+                            {
                                 this.tokens.store = Some((tools.store)());
                             }
                         }
@@ -194,7 +200,15 @@ impl HistoryPanel {
                         {
                             this.tokens.change(Page::Add);
                         }
-                        this.tokens.error(error);
+                        match (this.passphrase_tokens_selected, error) {
+                            (false, TokenError::Changed) => {
+                                this.tokens.message = Some("tokens.device_changed")
+                            }
+                            (false, TokenError::Locked | TokenError::Storage) => {
+                                this.tokens.message = Some("tokens.device_error")
+                            }
+                            _ => this.tokens.error(error),
+                        }
                     }
                 }
                 if live && this.tokens.tick.is_none() && this.tokens.page != Page::Locked {
@@ -389,7 +403,10 @@ impl HistoryPanel {
     pub(super) fn escape_tokens(&mut self, cx: &mut Context<'_, Self>) -> bool {
         if let Some(stop) = self.tokens.scanner.take() {
             stop.store(true, Ordering::Release);
-        } else if self.tokens.busy || self.tokens.page == Page::Locked {
+        } else if self.tokens.busy
+            || self.tokens.page == Page::Locked
+            || (self.tokens.page == Page::List && !self.passphrase_tokens_selected)
+        {
             self.switch_filter_tab(FilterTab::All, cx);
         } else if self.tokens.page == Page::List {
             self.begin_tokens(cx);

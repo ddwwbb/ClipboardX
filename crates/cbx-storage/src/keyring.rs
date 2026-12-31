@@ -132,6 +132,56 @@ impl OsSecretStore {
         self.data_dir.as_deref()
     }
 
+    /// Dedicated random key, independent of WebDAV, the vault, and the database master key.
+    /// An existing collection must never provision a replacement for a missing key.
+    pub(crate) fn authenticator_key(
+        &self,
+        salt: &[u8],
+        create: bool,
+    ) -> Result<crate::aead_envelope::AeadEnvelopeKey, StorageError> {
+        let missing = || StorageError::keyring("local authenticator key unavailable".to_owned());
+        let key = match self.policy {
+            SecretStorePolicy::OsKeyring => {
+                let account = format!("authenticator_v1_{}", hex::encode(salt));
+                let entry = Self::entry(&account)?;
+                match entry.get_secret() {
+                    Ok(bytes) => {
+                        decode_master_key_bytes(Zeroizing::new(bytes)).ok_or_else(missing)?
+                    }
+                    Err(keyring::Error::NoEntry) if create => {
+                        let key = generate_random_master_key();
+                        entry.set_secret(&key).map_err(|_| missing())?;
+                        key
+                    }
+                    Err(_) => return Err(missing()),
+                }
+            }
+            SecretStorePolicy::LocalProtectedFileWithKeyringMigration => {
+                let path = self
+                    .data_dir()
+                    .ok_or_else(missing)?
+                    .join(".authenticator.key");
+                match fs::symlink_metadata(&path) {
+                    Ok(meta) if meta.is_file() && meta.len() == MASTER_KEY_LEN as u64 => {
+                        file_migration::read_master_key_file(&path)?.ok_or_else(missing)?
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound && create => {
+                        file_migration::write_master_key_file_if_absent(
+                            &path,
+                            &generate_random_master_key(),
+                        )?
+                    }
+                    _ => return Err(missing()),
+                }
+            }
+        };
+        let hkdf = Hkdf::<Sha256>::new(Some(salt), &key);
+        let mut derived = Zeroizing::new([0u8; MASTER_KEY_LEN]);
+        hkdf.expand(b"clipboardx.authenticator.local.v1", derived.as_mut())
+            .map_err(|_| missing())?;
+        Ok(crate::aead_envelope::AeadEnvelopeKey::from_raw(*derived))
+    }
+
     /// Persists the WebDAV application password and client-side E2EE master passphrase in the
     /// active secret store (native OS credential manager under [`SecretStorePolicy::OsKeyring`],
     /// or `XChaCha20-Poly1305` sealed under `.master.key` inside `<data_dir>/.sync_credentials.enc`
@@ -752,7 +802,9 @@ mod file_migration {
         Ok(tmp_path)
     }
 
-    fn read_master_key_file(path: &Path) -> Result<Option<Zeroizing<Vec<u8>>>, StorageError> {
+    pub(super) fn read_master_key_file(
+        path: &Path,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, StorageError> {
         let bytes = match fs::read(path) {
             Ok(bytes) => Zeroizing::new(bytes),
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),

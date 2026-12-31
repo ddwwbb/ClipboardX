@@ -312,6 +312,7 @@ use self::shared_ui::{ActiveOverlay, preview_text_fingerprint};
 /// multi-select batch actions, in-memory delete undo, and zero-border context menus.
 pub struct HistoryPanel {
     tokens: tokens::TokenPanel,
+    passphrase_tokens_selected: bool,
     pub(crate) ports: HistoryPanelPorts,
     pub(crate) images: Rc<ImageRegistry>,
     pub(crate) on_request: Rc<dyn Fn(PanelRequest)>,
@@ -652,6 +653,7 @@ impl HistoryPanel {
             brand_pin_hovered: false,
             navigation_origin: (data_epoch, privacy_epoch),
             tokens: tokens::TokenPanel::default(),
+            passphrase_tokens_selected: false,
             active_tab,
             last_search_placeholder_is_accounts: Some(active_tab == FilterTab::Accounts),
             tab_spring: SpringState::new(

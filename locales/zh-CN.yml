@@ -986,6 +986,12 @@ sync:
   creds_cleared_ok: "已清除 WebDAV 同步凭据"
 
 tokens:
+  device: "本机令牌"
+  protected: "口令保护的令牌"
+  device_notice: "本机令牌 · 自动加密保存，使用当前系统账号即可查看。"
+  device_error: "无法读取或保存本机令牌。请检查数据目录和密钥是否可用。"
+  device_changed: "本机令牌已更改，请重新加载。"
+  reload: "重新加载"
   title: "身份验证器"
   pass: "独立口令"
   repeat: "再次输入口令"

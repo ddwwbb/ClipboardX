@@ -986,6 +986,12 @@ sync:
   creds_cleared_ok: "Cleared WebDAV synchronization credentials"
 
 tokens:
+  device: "Local tokens"
+  protected: "Passphrase tokens"
+  device_notice: "Local tokens are saved encrypted. Anyone using this system account can view them."
+  device_error: "Cannot read or save local tokens. Check the data directory and the availability of your key."
+  device_changed: "Local tokens have changed. Reload to continue."
+  reload: "Reload"
   title: "Authenticator"
   pass: "Authenticator passphrase"
   repeat: "Repeat passphrase"

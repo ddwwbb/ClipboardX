@@ -32,6 +32,8 @@ fn field(id: &'static str, input: &Entity<InputState>, palette: &ThemePalette) -
 #[derive(Clone, Copy)]
 enum Action {
     Lock,
+    Device,
+    Protected,
     Back,
     Add,
     Scan,
@@ -54,6 +56,10 @@ impl HistoryPanel {
         }
         match action {
             Action::Lock => self.begin_tokens(cx),
+            Action::Device | Action::Protected => {
+                self.passphrase_tokens_selected = matches!(action, Action::Protected);
+                self.begin_tokens(cx);
+            }
             Action::Back => {
                 self.escape_tokens(cx);
             }
@@ -195,6 +201,23 @@ impl HistoryPanel {
             return body.into_any_element();
         };
         match page {
+            Page::Locked if !self.passphrase_tokens_selected => {
+                body = body.child(
+                    bar()
+                        .child(button(
+                            "token-reload",
+                            0,
+                            caption("tokens.reload"),
+                            Action::Device,
+                        ))
+                        .child(button(
+                            "token-protected",
+                            0,
+                            caption("tokens.protected"),
+                            Action::Protected,
+                        )),
+                );
+            }
             Page::Locked => {
                 let exists = self.tokens.initialized;
                 body = body
@@ -207,11 +230,20 @@ impl HistoryPanel {
                     .when(!exists, |b| {
                         b.child(field("token-repeat", &fields.second, p))
                     })
-                    .child(bar().child(submit(if exists {
-                        "tokens.unlock"
-                    } else {
-                        "tokens.create"
-                    })));
+                    .child(
+                        bar()
+                            .child(submit(if exists {
+                                "tokens.unlock"
+                            } else {
+                                "tokens.create"
+                            }))
+                            .child(button(
+                                "token-device",
+                                0,
+                                caption("tokens.device"),
+                                Action::Device,
+                            )),
+                    );
             }
             Page::Add => {
                 body = body
@@ -284,12 +316,16 @@ impl HistoryPanel {
                 body = body.child(
                     bar()
                         .justify_between()
-                        .child(button(
-                            "token-lock",
-                            0,
-                            caption("tokens.lock"),
-                            Action::Lock,
-                        ))
+                        .child(if self.passphrase_tokens_selected {
+                            button("token-lock", 0, caption("tokens.lock"), Action::Lock)
+                        } else {
+                            button(
+                                "token-protected",
+                                0,
+                                caption("tokens.protected"),
+                                Action::Protected,
+                            )
+                        })
                         .when(self.tokens.message == Some("tokens.copied"), |el| {
                             el.child(
                                 div()
@@ -456,6 +492,15 @@ impl HistoryPanel {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(caption("tokens.title")),
             )
+            .when(!self.passphrase_tokens_selected, |root| {
+                root.child(
+                    div()
+                        .debug_selector(|| "token-device-notice".into())
+                        .flex_shrink_0()
+                        .text_color(p.accent_amber_ink)
+                        .child(caption("tokens.device_notice")),
+                )
+            })
             .child(content)
             .into_any_element()
     }

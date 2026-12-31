@@ -527,9 +527,10 @@ fn token_entry_is_separate_from_history_filters_in_both_layouts(cx: &mut TestApp
             vcx.run_until_parked();
             redraw_headless(&mut vcx);
             assert_eq!(
-                vcx.debug_bounds("token-pass").is_some(),
+                vcx.debug_bounds("token-add-0").is_some(),
                 selector == "tab-filter.tokens"
             );
+            assert!(vcx.debug_bounds("token-pass").is_none());
         }
         runtime.shell().shutdown_gracefully();
         runtime.history().shutdown();

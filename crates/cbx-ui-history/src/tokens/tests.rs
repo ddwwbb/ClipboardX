@@ -13,6 +13,19 @@ use gpui_kit::{Modifiers, VisualTestContext, size};
 fn token_preview_requires_confirmation_and_hiding_locks_before_reopen(
     cx: &mut gpui_kit::TestAppContext,
 ) {
+    token_flow(cx, false);
+}
+
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug selectors are stripped in release"
+)]
+#[gpui_kit::test]
+fn device_tokens_need_no_passphrase_and_survive_panel_reopen(cx: &mut gpui_kit::TestAppContext) {
+    token_flow(cx, true);
+}
+
+fn token_flow(cx: &mut gpui_kit::TestAppContext, device: bool) {
     let _lock = acquire_headless_ui_test_lock();
     cx.update(gpui_kit::init);
     let dir = IsolatedTestDir::new("token-ui");
@@ -63,22 +76,31 @@ fn token_preview_requires_confirmation_and_hiding_locks_before_reopen(
         });
     };
     click(&mut vcx, "tab-filter.tokens");
-    assert!(vcx.debug_bounds("token-repeat").is_some());
-    click(&mut vcx, "token-pass");
-    vcx.simulate_input("a");
-    vcx.run_until_parked();
-    vcx.read(|cx| {
-        let h = panel.read(cx);
-        assert!(
-            h.tokens
-                .fields
-                .as_ref()
-                .is_some_and(|f| !f.first.read(cx).value().is_empty())
-        );
-        assert!(h.search_input.read(cx).value().is_empty());
-    });
-    fill(&mut vcx, "example-pass", "example-pass");
-    click(&mut vcx, "token-submit-0");
+    let encrypted_path = runtime.data_dir().join("authenticator.enc");
+    assert!(
+        vcx.debug_bounds("token-pass").is_none(),
+        "local mode must not prompt for a passphrase"
+    );
+    assert!(vcx.debug_bounds("token-device-notice").is_some());
+    if !device {
+        click(&mut vcx, "token-protected-0");
+        assert!(vcx.debug_bounds("token-repeat").is_some());
+        click(&mut vcx, "token-pass");
+        vcx.simulate_input("a");
+        vcx.run_until_parked();
+        vcx.read(|cx| {
+            let h = panel.read(cx);
+            assert!(
+                h.tokens
+                    .fields
+                    .as_ref()
+                    .is_some_and(|f| !f.first.read(cx).value().is_empty())
+            );
+            assert!(h.search_input.read(cx).value().is_empty());
+        });
+        fill(&mut vcx, "example-pass", "example-pass");
+        click(&mut vcx, "token-submit-0");
+    }
     click(&mut vcx, "token-add-0");
     assert!(vcx.debug_bounds("token-camera-0").is_some());
     assert!(vcx.debug_bounds("token-image-0").is_some());
@@ -103,11 +125,32 @@ fn token_preview_requires_confirmation_and_hiding_locks_before_reopen(
     vcx.update(|window, cx| panel.update(cx, |h, cx| h.reclaim_light_idle_caches(window, cx)));
     vcx.run_until_parked();
     redraw_headless(&mut vcx);
-    assert!(vcx.debug_bounds("token-code-0").is_none());
-    assert!(vcx.debug_bounds("token-pass").is_some());
-    assert!(vcx.debug_bounds("token-repeat").is_none());
-    fill(&mut vcx, "example-pass", "");
-    click(&mut vcx, "token-submit-0");
+    if device {
+        assert!(vcx.debug_bounds("token-code-0").is_some());
+        click(&mut vcx, "tab-filter.files");
+        click(&mut vcx, "tab-filter.tokens");
+        assert!(vcx.debug_bounds("token-code-0").is_some());
+        assert!(
+            !encrypted_path
+                .try_exists()
+                .expect("inspect isolated test directory")
+        );
+        assert!(
+            runtime.data_dir().join("authenticator.local.enc").is_file(),
+            "confirmed tokens must survive application exit"
+        );
+        click(&mut vcx, "token-protected-0");
+        assert!(vcx.debug_bounds("token-code-0").is_none());
+        assert!(vcx.debug_bounds("token-repeat").is_some());
+        click(&mut vcx, "token-device-0");
+    } else {
+        assert!(vcx.debug_bounds("token-code-0").is_none());
+        assert!(vcx.debug_bounds("token-pass").is_some());
+        assert!(vcx.debug_bounds("token-repeat").is_none());
+        fill(&mut vcx, "example-pass", "");
+        click(&mut vcx, "token-submit-0");
+        assert!(vcx.debug_bounds("token-code-0").is_some());
+    }
     assert!(vcx.debug_bounds("token-code-0").is_some());
     click(&mut vcx, "token-account-0");
     assert_eq!(pasted.get(), 0);
@@ -131,8 +174,27 @@ fn token_preview_requires_confirmation_and_hiding_locks_before_reopen(
     vcx.run_until_parked();
     redraw_headless(&mut vcx);
     assert_eq!(pasted.get(), 1);
-    assert!(vcx.debug_bounds("token-code-0").is_none());
+    if !device {
+        assert!(vcx.debug_bounds("token-code-0").is_none());
+    }
     click(&mut vcx, "tab-filter.files");
+    if !device {
+        let before = std::fs::read(&encrypted_path).expect("isolated encrypted tokens");
+        click(&mut vcx, "tab-filter.tokens");
+        assert!(vcx.debug_bounds("token-pass").is_some());
+        click(&mut vcx, "token-device-0");
+        assert!(vcx.debug_bounds("token-code-0").is_none());
+        click(&mut vcx, "token-add-0");
+        fill(&mut vcx, "Local", "JBSWY3DPEHPK3PXP");
+        click(&mut vcx, "token-submit-0");
+        click(&mut vcx, "token-submit-0");
+        assert!(vcx.debug_bounds("token-code-0").is_some());
+        assert_eq!(
+            before,
+            std::fs::read(&encrypted_path).expect("original file")
+        );
+        click(&mut vcx, "tab-filter.files");
+    }
     vcx.read(|cx| assert!(panel.read(cx).tokens.store.is_none()));
     assert!(runtime.history().render_snapshot().clips.is_empty());
     runtime.shell().shutdown_gracefully();

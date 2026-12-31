@@ -59,6 +59,9 @@ const EXISTING_DATASET_MARKERS: &[&str] = &[
     "config.toml",
     ".master.key",
     ".sync_credentials.enc",
+    "authenticator.enc",
+    "authenticator.local.enc",
+    ".authenticator.key",
 ];
 
 static PROBE_SEQ: AtomicU64 = AtomicU64::new(1);

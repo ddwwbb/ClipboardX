@@ -1127,7 +1127,15 @@ impl DesktopPort for PlatformDesktop {
 impl HostPorts for AppRuntime {
     fn token_tools(&self) -> Option<cbx_ipc::host::TokenTools> {
         let root = self.data_dir().to_owned();
+        let device_root = root.clone();
+        let keys = self.sync_credentials.0.clone();
         Some(cbx_ipc::host::TokenTools {
+            device: Arc::new(move || {
+                Box::new(cbx_storage::authenticator::LocalTokens::device(
+                    &device_root,
+                    keys.clone(),
+                ))
+            }),
             store: Arc::new(move || Box::new(cbx_storage::authenticator::LocalTokens::new(&root))),
             scanner: cbx_sync::token_scan::open,
         })

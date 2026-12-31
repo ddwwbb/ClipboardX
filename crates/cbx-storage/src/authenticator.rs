@@ -1,6 +1,7 @@
-//! Independent, passphrase-sealed local TOTP collection. No history, archive or sync rows.
+//! Separate device-key and passphrase-sealed TOTP collections. No history, archive or sync rows.
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use cbx_domain::authenticator::{TokenCommand, TokenError, TokenPreview, TokenRow, TokenStore};
@@ -79,7 +80,8 @@ impl Account {
 }
 
 struct Session {
-    key: AeadEnvelopeKey,
+    key: Option<AeadEnvelopeKey>,
+    device: bool,
     accounts: Vec<Account>,
     original: Vec<u8>,
     opened: Instant,
@@ -89,12 +91,15 @@ struct Session {
 
 impl Session {
     fn live(&self) -> bool {
-        self.opened.elapsed() < LIFETIME && self.wall.elapsed().is_ok_and(|age| age < LIFETIME)
+        self.device
+            || (self.opened.elapsed() < LIFETIME
+                && self.wall.elapsed().is_ok_and(|age| age < LIFETIME))
     }
 }
 
 pub struct LocalTokens {
     path: PathBuf,
+    device_keys: Option<Arc<crate::OsSecretStore>>,
     initialized: bool,
     session: Option<Session>,
 }
@@ -136,21 +141,52 @@ impl LocalTokens {
     pub fn new(root: &Path) -> Self {
         Self {
             path: root.join("authenticator.enc"),
+            device_keys: None,
             initialized: false,
             session: None,
         }
     }
 
-    fn open(&mut self, pass: &[u8], create: bool) -> Result<(), TokenError> {
+    pub fn device(root: &Path, keys: Arc<crate::OsSecretStore>) -> Self {
+        Self {
+            path: root.join("authenticator.local.enc"),
+            device_keys: Some(keys),
+            initialized: false,
+            session: None,
+        }
+    }
+
+    fn open(&mut self, pass: Option<&[u8]>, create: bool) -> Result<(), TokenError> {
         self.session = None;
         let original = read_existing(&self.path)?;
         self.initialized = original.is_some();
-        if create == self.initialized {
+        if pass.is_some() && create == self.initialized {
             return Err(TokenError::Changed);
+        }
+        // A fresh local list has no on-disk side effects until the first confirmed import.
+        if !self.initialized && self.device_keys.is_some() {
+            self.session = Some(Session {
+                key: None,
+                device: true,
+                original: Vec::new(),
+                accounts: Vec::new(),
+                opened: Instant::now(),
+                wall: SystemTime::now(),
+                pending: import::Pending::default(),
+            });
+            return Ok(());
         }
         let mut original = original.unwrap_or_else(|| generate_aead_salt().to_vec());
         let salt = original.get(..AEAD_SALT_LEN).ok_or(TokenError::Storage)?;
-        let key = AeadEnvelopeKey::derive_argon2id(pass, salt).map_err(|_| TokenError::Locked)?;
+        let key = match (&self.device_keys, pass) {
+            (Some(keys), None) => keys
+                .authenticator_key(salt, false)
+                .map_err(|_| TokenError::Storage)?,
+            (None, Some(pass)) => {
+                AeadEnvelopeKey::derive_argon2id(pass, salt).map_err(|_| TokenError::Locked)?
+            }
+            _ => return Err(TokenError::Invalid),
+        };
         let accounts: Vec<Account> = if create {
             original = seal(&key, salt, &[])?;
             let _guard = COMMIT.lock().map_err(|_| TokenError::Storage)?;
@@ -173,7 +209,8 @@ impl LocalTokens {
             account.validate()?;
         }
         self.session = Some(Session {
-            key,
+            key: Some(key),
+            device: self.device_keys.is_some(),
             accounts,
             original,
             opened: Instant::now(),
@@ -187,12 +224,16 @@ impl LocalTokens {
 impl TokenStore for LocalTokens {
     fn execute(&mut self, action: TokenCommand) -> Result<(), TokenError> {
         match action {
+            TokenCommand::Inspect if self.device_keys.is_some() => return self.open(None, false),
+            TokenCommand::Create(_) | TokenCommand::Unlock(_) if self.device_keys.is_some() => {
+                return Err(TokenError::Invalid);
+            }
             TokenCommand::Inspect => {
                 self.initialized = read_existing(&self.path)?.is_some();
                 return Ok(());
             }
-            TokenCommand::Create(pass) => return self.open(pass.as_bytes(), true),
-            TokenCommand::Unlock(pass) => return self.open(pass.as_bytes(), false),
+            TokenCommand::Create(pass) => return self.open(Some(pass.as_bytes()), true),
+            TokenCommand::Unlock(pass) => return self.open(Some(pass.as_bytes()), false),
             _ => {}
         }
         let s = self
@@ -238,16 +279,29 @@ impl TokenStore for LocalTokens {
         if next.len() > LIMIT {
             return Err(TokenError::TooLarge);
         }
-        let encoded = seal(&s.key, &s.original[..AEAD_SALT_LEN], &next)?;
         let _guard = COMMIT.lock().map_err(|_| TokenError::Storage)?;
-        if read_existing(&self.path)?.as_deref() != Some(&s.original) {
+        let expected = s.key.as_ref().map(|_| s.original.as_slice());
+        if read_existing(&self.path)?.as_deref() != expected {
             return Err(TokenError::Changed);
         }
+        let (key, encoded) = if let Some(key) = &s.key {
+            (key.clone(), seal(key, &s.original[..AEAD_SALT_LEN], &next)?)
+        } else {
+            let salt = generate_aead_salt();
+            let keys = self.device_keys.as_ref().ok_or(TokenError::Locked)?;
+            let key = keys
+                .authenticator_key(&salt, true)
+                .map_err(|_| TokenError::Storage)?;
+            let encoded = seal(&key, &salt, &next)?;
+            (key, encoded)
+        };
         if !s.live() {
             return Err(TokenError::Locked);
         }
         cbx_config::write_bytes_atomic_owner_only(&self.path, &encoded)
             .map_err(|_| TokenError::Storage)?;
+        self.initialized = true;
+        s.key = Some(key);
         s.original = encoded;
         s.accounts = next;
         s.pending = import::Pending::default();

@@ -24,6 +24,9 @@ pub const KNOWN_DATA_DIR_ATOMIC_BASENAMES: &[&str] = &[
     "webdav_sync_cache.json",
     "pending_update.json",
     ".sync_credentials.enc",
+    "authenticator.enc",
+    "authenticator.local.enc",
+    ".authenticator.key",
     ".master.key",
     ".cbx-migration-in-progress",
 ];
