@@ -9,7 +9,7 @@ use super::{CoreEngine, MutationEffects};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StandbyVaultOutcome {
     Unchanged,
-    Expired,
+    Expired(cbx_domain::VaultEpoch),
     RevokedInFlight,
 }
 
@@ -44,9 +44,9 @@ impl CoreEngine {
                 outcome = StandbyVaultOutcome::RevokedInFlight;
                 false
             } else if !raw_vault_unlocked && prior.vault_unlocked {
-                gate.bump_vault_epoch();
+                let expired_epoch = gate.bump_vault_epoch();
                 self.clear_vault_rows_cache();
-                outcome = StandbyVaultOutcome::Expired;
+                outcome = StandbyVaultOutcome::Expired(expired_epoch);
                 false
             } else {
                 raw_vault_unlocked

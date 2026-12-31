@@ -748,8 +748,7 @@ impl AppRuntime {
     /// caches, then purges the engine thread's own allocator caches (`malloc_trim` / Apple zones).
     pub fn reclaim_storage_memory(&self) {
         let system = Arc::clone(&self.platform.system);
-        if let Err(err) = self.engine.send_background_task(64, move |e| {
-            e.shrink_memory();
+        if let Err(err) = self.engine.shrink_memory_then(move || {
             system.trim_allocator_caches();
         }) {
             tracing::debug!(error = %err, "reclaim_storage_memory skipped under backpressure");

@@ -704,12 +704,29 @@ impl CoreEngineActor {
     }
 
     pub fn shrink_memory(&self) -> Result<(), ClipboardXError> {
+        self.shrink_memory_then(|| {})
+    }
+
+    /// Shrinks caches on the engine actor thread, propagates hidden vault expiry into
+    /// `VaultLockReason::IdleTimeout` if no newer revocation superseded it, and runs `after`
+    /// on the same actor thread (e.g. `system.trim_allocator_caches()`).
+    pub fn shrink_memory_then(
+        &self,
+        after: impl FnOnce() + Send + 'static,
+    ) -> Result<(), ClipboardXError> {
         let control_state = Arc::clone(&self.control_state);
         self.send_background_task(64, move |e| {
-            if e.shrink_memory_with_expiry() {
-                let _gen = control_state
-                    .request_lock_vault_with_reason(cbx_domain::VaultLockReason::IdleTimeout);
+            if let Some(expired_epoch) = e.shrink_memory_with_expiry() {
+                let handle = e.snapshot_handle();
+                handle.gate().with_vault_transition_lock(|| {
+                    if handle.gate().current_epochs().vault == expired_epoch {
+                        control_state.request_lock_vault_with_reason(
+                            cbx_domain::VaultLockReason::IdleTimeout,
+                        );
+                    }
+                });
             }
+            after();
         })
     }
 

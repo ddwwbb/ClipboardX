@@ -661,3 +661,74 @@ fn hidden_shrink_never_republishes_revoked_vault_as_unlocked()
     assert!(!engine.current_snapshot().vault_unlocked);
     Ok(())
 }
+
+#[test]
+fn actor_shrink_memory_then_propagates_idle_timeout_and_runs_after_hook()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = TempDirGuard::new("actor-shrink-idle-timeout")?;
+    let blobs = Arc::new(BlobStore::new(dir.path().join("blobs"))?);
+    let store = HistoryStore::open(&dir.path().join("history.db"), blobs)?;
+    let vault_store = VaultStore::new(dir.path().join("vault.db"));
+    vault_store.set_lock_config(VaultUnlockPolicy::PromptWithTimeout, 15);
+    vault_store.init_with_passphrase(b"ActorShrinkPass#2026", None)?;
+    let vault_service = VaultService::new(
+        vault_store.clone(),
+        Arc::new(OsSecretStore::local_file_only(dir.path().to_path_buf())),
+    );
+    let mut cfg = AppConfig::default();
+    cfg.local.vault_unlock_policy = VaultUnlockPolicy::PromptWithTimeout;
+    cfg.local.vault_timeout_minutes = 15;
+    let mut engine =
+        CoreEngine::new_for_policy(cbx_domain::ProductPolicy::FULL, store, vault_service, cfg)?;
+    engine.create_text_item("history payload before actor shrink", "", None)?;
+    let epoch_before = engine.current_snapshot().vault_epoch;
+    assert!(engine.current_snapshot().vault_unlocked);
+    let actor = cbx_engine::CoreEngineActor::spawn(engine)?;
+
+    let _ = actor.set_ui_visible_with_receipt(false);
+    actor.sync_barrier()?;
+    // Note: VaultLockConfig clamps idle_timeout() to >= 60s and backdate_last_active_for_test
+    // is crate-private to cbx-storage, so drop the session directly to simulate timeout expiry.
+    vault_store.lock();
+    let after_called = Arc::new(AtomicBool::new(false));
+    let after_flag = Arc::clone(&after_called);
+    actor.shrink_memory_then(move || {
+        after_flag.store(true, Ordering::Release);
+    })?;
+    actor.sync_barrier()?;
+    assert!(
+        after_called.load(Ordering::Acquire),
+        "actor shrink callback (trim_allocator_caches) must run on the engine thread"
+    );
+    assert_eq!(
+        actor.vault_lock_reason(),
+        cbx_domain::VaultLockReason::IdleTimeout
+    );
+    let standby = actor.snapshot_handle().load_full();
+    assert!(!standby.vault_unlocked);
+    assert!(standby.vault_epoch > epoch_before);
+    assert!(standby.clips.is_empty());
+    assert!(standby.vault_rows.is_empty());
+    assert_eq!(standby.projected_bytes, 0);
+
+    // Re-unlock, then ensure a manual lock revocation is never overwritten by IdleTimeout.
+    actor.unlock_vault_with_passphrase(b"ActorShrinkPass#2026", false)?;
+    let _ = actor.set_ui_visible_with_receipt(false);
+    actor.sync_barrier()?;
+    let _ = actor.lock_vault_with_reason_receipt(cbx_domain::VaultLockReason::ManualUserLock);
+    let after_revoked = Arc::new(AtomicBool::new(false));
+    let after_revoked_flag = Arc::clone(&after_revoked);
+    actor.shrink_memory_then(move || {
+        after_revoked_flag.store(true, Ordering::Release);
+    })?;
+    actor.sync_barrier()?;
+    assert!(after_revoked.load(Ordering::Acquire));
+    assert_eq!(
+        actor.vault_lock_reason(),
+        cbx_domain::VaultLockReason::ManualUserLock
+    );
+    assert!(!actor.snapshot_handle().load_full().vault_unlocked);
+    Ok(())
+}

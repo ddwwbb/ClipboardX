@@ -442,10 +442,10 @@ impl CoreEngine {
     }
 
     pub fn shrink_memory(&mut self) {
-        let _ = self.shrink_memory_with_expiry();
+        self.shrink_memory_with_expiry();
     }
 
-    pub(crate) fn shrink_memory_with_expiry(&mut self) -> bool {
+    pub(crate) fn shrink_memory_with_expiry(&mut self) -> Option<cbx_domain::VaultEpoch> {
         self.first_screen_redaction_cache.clear();
         self.first_screen_redaction_cache.shrink_to_fit();
         self.hot_index.shrink_to_fit();
@@ -457,9 +457,13 @@ impl CoreEngine {
             if outcome != vault::StandbyVaultOutcome::Unchanged {
                 self.publish_first_screen_projection();
             }
-            return outcome == vault::StandbyVaultOutcome::Expired;
+            return match outcome {
+                vault::StandbyVaultOutcome::Expired(epoch) => Some(epoch),
+                vault::StandbyVaultOutcome::Unchanged
+                | vault::StandbyVaultOutcome::RevokedInFlight => None,
+            };
         }
-        false
+        None
     }
 
     pub fn reload_from_storage(&mut self) -> Result<(), ClipboardXError> {
