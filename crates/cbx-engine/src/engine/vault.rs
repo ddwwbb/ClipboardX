@@ -66,6 +66,32 @@ impl CoreEngine {
         outcome
     }
 
+    /// Shrinks caches while hidden without losing authoritative vault status or republishing
+    /// a revoked vault session as unlocked. Returns the bumped `VaultEpoch` on idle expiry.
+    pub(crate) fn shrink_memory_with_expiry(&mut self) -> Option<cbx_domain::VaultEpoch> {
+        self.first_screen_redaction_cache.clear();
+        self.first_screen_redaction_cache.shrink_to_fit();
+        self.hot_index.shrink_to_fit();
+        self.store.shrink_memory();
+        self.vault.shrink_memory();
+        if !self.ui_visible {
+            self.view_filter.limit = self
+                .view_filter
+                .limit
+                .min(super::DEFAULT_SNAPSHOT_QUERY_LIMIT);
+            let outcome = self.store_standby_snapshot();
+            if outcome != StandbyVaultOutcome::Unchanged {
+                let force_locked = outcome == StandbyVaultOutcome::RevokedInFlight;
+                self.publish_first_screen_projection_inner(force_locked);
+            }
+            return match outcome {
+                StandbyVaultOutcome::Expired(epoch) => Some(epoch),
+                StandbyVaultOutcome::Unchanged | StandbyVaultOutcome::RevokedInFlight => None,
+            };
+        }
+        None
+    }
+
     /// Passively checks whether the active vault session has timed out, zeroing its DEK and
     /// publishing a locked snapshot immediately when an unlocked session transitions to locked.
     pub fn expire_vault_if_timed_out(&mut self) -> Result<bool, ClipboardXError> {
@@ -77,7 +103,7 @@ impl CoreEngine {
                 self.apply_effects(MutationEffects::VAULT_AND_SNAPSHOT)?;
             } else {
                 self.store_standby_snapshot();
-                self.publish_first_screen_projection();
+                self.publish_first_screen_projection_inner(true);
             }
             return Ok(true);
         }

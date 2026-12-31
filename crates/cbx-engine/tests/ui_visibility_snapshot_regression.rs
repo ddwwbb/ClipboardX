@@ -654,6 +654,15 @@ fn hidden_shrink_never_republishes_revoked_vault_as_unlocked()
     );
     assert!(standby.vault_rows.is_empty());
     assert!(standby.clips.is_empty());
+    let first = engine.current_first_screen();
+    assert!(
+        !first.vault_unlocked,
+        "first-screen projection must never republish a revoked vault session as unlocked"
+    );
+    assert_eq!(
+        first.vault_epoch, revoked_epoch,
+        "first-screen projection must reuse the revocation epoch without double-bumping"
+    );
     // Underlying vault stays unlocked until drain_pending_lock_vault() locks it.
     assert!(engine.is_vault_unlocked());
     engine.lock_vault()?;

@@ -445,27 +445,6 @@ impl CoreEngine {
         self.shrink_memory_with_expiry();
     }
 
-    pub(crate) fn shrink_memory_with_expiry(&mut self) -> Option<cbx_domain::VaultEpoch> {
-        self.first_screen_redaction_cache.clear();
-        self.first_screen_redaction_cache.shrink_to_fit();
-        self.hot_index.shrink_to_fit();
-        self.store.shrink_memory();
-        self.vault.shrink_memory();
-        if !self.ui_visible {
-            self.view_filter.limit = self.view_filter.limit.min(DEFAULT_SNAPSHOT_QUERY_LIMIT);
-            let outcome = self.store_standby_snapshot();
-            if outcome != vault::StandbyVaultOutcome::Unchanged {
-                self.publish_first_screen_projection();
-            }
-            return match outcome {
-                vault::StandbyVaultOutcome::Expired(epoch) => Some(epoch),
-                vault::StandbyVaultOutcome::Unchanged
-                | vault::StandbyVaultOutcome::RevokedInFlight => None,
-            };
-        }
-        None
-    }
-
     pub fn reload_from_storage(&mut self) -> Result<(), ClipboardXError> {
         self.first_screen_redaction_cache.clear();
         self.revocation_gate.bump_dataset_epoch();
@@ -810,6 +789,10 @@ impl CoreEngine {
     /// `<= 128 KiB`) directly from in-memory [`HotIndex`] without touching SQLite so hidden-mode
     /// captures keep the instant summon projection fresh and redacted.
     pub(super) fn publish_first_screen_projection(&mut self) {
+        self.publish_first_screen_projection_inner(false);
+    }
+
+    pub(super) fn publish_first_screen_projection_inner(&mut self, force_vault_locked: bool) {
         let pre_vault_epoch = self.revocation_gate.current_epochs().vault;
         let hide_favorites = self.config.portable.hide_favorites_in_all;
         let mask_sensitive = self.config.portable.mask_sensitive_preview;
@@ -865,7 +848,10 @@ impl CoreEngine {
         let data_rev = DataRevision(self.data_revision);
         let vault_exists = self.vault.exists();
         let vault_has_passphrase = self.vault.has_passphrase_envelope();
-        let raw_vault_unlocked = self.vault.is_unlocked();
+        let raw_vault_unlocked = !force_vault_locked && self.vault.is_unlocked();
+        if force_vault_locked {
+            self.clear_vault_rows_cache();
+        }
         let mut proj = FirstScreenProjection::build_bounded(
             self.revocation_gate.current_epochs().dataset,
             pre_vault_epoch,
@@ -885,21 +871,17 @@ impl CoreEngine {
             let live = self.revocation_gate.current_epochs();
             proj.dataset_epoch = live.dataset;
             proj.privacy_epoch = live.privacy;
-            if raw_vault_unlocked && live.vault != pre_vault_epoch {
-                proj.vault_epoch = live.vault;
+            proj.vault_epoch = live.vault;
+            let revoked = raw_vault_unlocked && live.vault != pre_vault_epoch;
+            if revoked {
                 proj.vault_unlocked = false;
-                self.first_screen_cell.store(Arc::new(proj));
-                true
-            } else {
-                proj.vault_epoch = live.vault;
-                self.first_screen_cell.store(Arc::new(proj));
-                false
             }
+            self.first_screen_cell.store(Arc::new(proj));
+            revoked
         });
         if revoked_during_build {
             self.vault.lock();
-            self.vault_rows_cache = Arc::from([]);
-            self.vault_cache_query = None;
+            self.clear_vault_rows_cache();
         }
     }
 
