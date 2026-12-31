@@ -36,6 +36,7 @@ pub use passive_session::{
     HookStreamModifierTracker, PASSIVE_SUMMON_VISIBILITY_GRACE_MS, PassiveFontScaleGate,
     PassiveHookSessionEval, PassiveOverlayEpoch, PassiveOverlaySession, PassiveSessionPhase,
     RECENT_SUMMON_MODIFIER_INHERIT_MS, decode_hotkey_modifiers, encode_hotkey_modifiers,
+    is_input_mutating_passive_key,
 };
 pub use paste_chord::{
     ChordKey, ChordKeyStep, HeldModifierKeys, has_conflicting_paste_modifiers,
@@ -462,6 +463,9 @@ pub trait InputBackend: Send + Sync {
     ) {
         self.set_passive_overlay_font_scale_enabled(enabled);
     }
+
+    /// Acknowledges one input-mutating passive event after the UI thread finishes handling it.
+    fn ack_passive_overlay_input_event(&self) {}
 
     /// Immediately disarms passive-overlay keyboard capture and drains any unread queued keys.
     fn disarm_passive_overlay_capture(&self) {}

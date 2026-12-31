@@ -540,21 +540,37 @@ impl PassiveOverlaySession {
     }
 }
 
-/// Lock-free single-word permit gate coordinating passive-overlay font-scale chords
-/// (`Ctrl+=/-/`0) between the low-level hook thread and the UI thread.
+/// Returns `true` when `event` mutates passive panel text/IME input state and must be
+/// acknowledged by the UI thread after handling before font-scale chords may re-arm.
+pub const fn is_input_mutating_passive_key(event: cbx_domain::PassivePanelKeyEvent) -> bool {
+    matches!(
+        event,
+        cbx_domain::PassivePanelKeyEvent::TypeToSearch(_)
+            | cbx_domain::PassivePanelKeyEvent::TextInputHandoff
+            | cbx_domain::PassivePanelKeyEvent::TextInputSettled
+    )
+}
+
+const PASSIVE_FONT_SCALE_MAX_EPOCH: u64 = u64::MAX >> 1;
+
+/// Lock-free permit gate coordinating passive-overlay font-scale chords (`Ctrl+=/-/`0)
+/// between the low-level hook thread and the UI thread.
 ///
-/// Bit 0 stores `enabled` and bits `1..64` hold a monotonic epoch bumped on every
-/// text/IME invalidation, summon, or disarm. A UI thread writing back `enabled = true`
-/// with an older epoch cannot re-arm consumption after unread input arrived.
+/// Bit 0 of `state` stores `enabled` and bits `1..64` hold a saturating monotonic epoch
+/// bumped on every text/IME invalidation, summon, or disarm. `pending_input_events` counts
+/// queued input-mutating events not yet acknowledged by the UI thread; enabling requires
+/// `pending_input_events == 0`, an unsaturated matching epoch, and bit 0 currently clear.
 #[derive(Debug, Default)]
 pub struct PassiveFontScaleGate {
     state: AtomicU64,
+    pending_input_events: AtomicU64,
 }
 
 impl PassiveFontScaleGate {
     pub const fn new() -> Self {
         Self {
             state: AtomicU64::new(0),
+            pending_input_events: AtomicU64::new(0),
         }
     }
 
@@ -566,11 +582,18 @@ impl PassiveFontScaleGate {
         (self.state.load(Ordering::Acquire) & 1) != 0
     }
 
-    /// Disables font-scale consumption immediately and advances the epoch.
+    pub fn pending_input_count(&self) -> u64 {
+        self.pending_input_events.load(Ordering::Acquire)
+    }
+
+    /// Disables font-scale consumption immediately and saturating-advances the epoch.
+    /// Once `PASSIVE_FONT_SCALE_MAX_EPOCH` is reached the gate stays disabled permanently.
     pub fn invalidate(&self) -> u64 {
         loop {
             let cur = self.state.load(Ordering::Acquire);
-            let next_epoch = (cur >> 1).wrapping_add(1);
+            let next_epoch = (cur >> 1)
+                .saturating_add(1)
+                .min(PASSIVE_FONT_SCALE_MAX_EPOCH);
             let next = next_epoch << 1;
             if self
                 .state
@@ -582,12 +605,50 @@ impl PassiveFontScaleGate {
         }
     }
 
+    /// Marks one input-mutating event as enqueued before pushing it into the passive ring.
+    /// Increments `pending_input_events` before bumping the epoch so the UI cannot observe
+    /// the new epoch together with `pending_input_events == 0`.
+    pub fn begin_pending_input(&self) -> u64 {
+        self.pending_input_events.fetch_add(1, Ordering::AcqRel);
+        self.invalidate()
+    }
+
+    /// Acknowledges one input-mutating event after the UI thread finishes processing it.
+    pub fn ack_pending_input(&self) {
+        let mut cur = self.pending_input_events.load(Ordering::Acquire);
+        while cur > 0 {
+            match self.pending_input_events.compare_exchange_weak(
+                cur,
+                cur - 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(observed) => cur = observed,
+            }
+        }
+    }
+
+    /// Disables font-scale consumption, bumps the epoch, and clears pending input tracking
+    /// after the passive key ring itself has been cleared.
+    pub fn reset_for_cleared_queue(&self) -> u64 {
+        let epoch = self.invalidate();
+        self.pending_input_events.store(0, Ordering::Release);
+        epoch
+    }
+
     /// Applies a UI-computed permit. Disabling always succeeds; enabling succeeds only
-    /// when `observed_epoch` still matches the gate's live epoch.
+    /// when `observed_epoch` is unsaturated, matches the live epoch, and all queued
+    /// input-mutating events have been acknowledged.
     pub fn set_enabled_for_epoch(&self, enabled: bool, observed_epoch: u64) -> bool {
         if !enabled {
             self.state.fetch_and(!1, Ordering::AcqRel);
             return true;
+        }
+        if observed_epoch >= PASSIVE_FONT_SCALE_MAX_EPOCH
+            || self.pending_input_events.load(Ordering::Acquire) != 0
+        {
+            return false;
         }
         let disabled = observed_epoch << 1;
         let enabled_word = disabled | 1;
@@ -651,6 +712,45 @@ mod tests {
         // Fresh UI sync at e1 after draining an empty search may re-enable consumption.
         assert!(gate.set_enabled_for_epoch(true, e1));
         assert!(gate.is_enabled());
+    }
+
+    #[test]
+    fn passive_font_scale_gate_blocks_enable_until_pending_input_acked_and_saturates() {
+        let gate = PassiveFontScaleGate::new();
+        let e0 = gate.current_epoch();
+        assert!(gate.set_enabled_for_epoch(true, e0));
+
+        // Hook receives 'a' (e0 -> e1) and enqueues it without UI consuming it yet.
+        let e1 = gate.begin_pending_input();
+        assert!(e1 > e0);
+        assert!(!gate.is_enabled());
+        assert_eq!(gate.pending_input_count(), 1);
+
+        // Even if UI reads the fresh epoch e1 while search still looks empty, unacked input
+        // blocks re-enabling so a following Ctrl+= stays unsuppressed.
+        assert!(!gate.set_enabled_for_epoch(true, e1));
+        assert!(!gate.is_enabled());
+
+        // After UI consumes 'a' and acknowledges it (and search is empty again), e1 may enable.
+        gate.ack_pending_input();
+        assert_eq!(gate.pending_input_count(), 0);
+        // Extra ack saturates at 0 without underflow.
+        gate.ack_pending_input();
+        assert_eq!(gate.pending_input_count(), 0);
+        assert!(gate.set_enabled_for_epoch(true, e1));
+        assert!(gate.is_enabled());
+
+        // Saturation guard: once epoch reaches MAX, gate stays disabled and never wraps.
+        let saturated = PassiveFontScaleGate {
+            state: AtomicU64::new((PASSIVE_FONT_SCALE_MAX_EPOCH - 1) << 1),
+            pending_input_events: AtomicU64::new(0),
+        };
+        let max_ep = saturated.invalidate();
+        assert_eq!(max_ep, PASSIVE_FONT_SCALE_MAX_EPOCH);
+        assert!(!saturated.is_enabled());
+        assert!(!saturated.set_enabled_for_epoch(true, max_ep));
+        assert_eq!(saturated.invalidate(), PASSIVE_FONT_SCALE_MAX_EPOCH);
+        assert!(!saturated.is_enabled());
     }
 
     #[test]

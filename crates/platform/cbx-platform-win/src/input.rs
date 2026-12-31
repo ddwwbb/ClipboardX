@@ -334,6 +334,10 @@ impl InputBackend for WinInputBackend {
         win_hotkey::set_passive_overlay_font_scale_enabled_for_epoch(enabled, observed_epoch);
     }
 
+    fn ack_passive_overlay_input_event(&self) {
+        win_hotkey::ack_passive_overlay_input_event();
+    }
+
     fn disarm_passive_overlay_capture(&self) {
         win_hotkey::disarm_passive_overlay_capture();
     }

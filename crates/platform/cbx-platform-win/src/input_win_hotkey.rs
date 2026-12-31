@@ -43,6 +43,10 @@ pub(super) fn set_passive_overlay_font_scale_enabled_for_epoch(enabled: bool, ob
     PASSIVE_OVERLAY_FONT_SCALE_GATE.set_enabled_for_epoch(enabled, observed_epoch);
 }
 
+pub(super) fn ack_passive_overlay_input_event() {
+    PASSIVE_OVERLAY_FONT_SCALE_GATE.ack_pending_input();
+}
+
 pub(super) fn arm_passive_overlay_summon() -> PassiveOverlayEpoch {
     PASSIVE_OVERLAY_FONT_SCALE_GATE.invalidate();
     request_runtime_hook_chain_refresh();
@@ -65,6 +69,7 @@ pub(super) fn disarm_passive_overlay_capture() {
     PASSIVE_OVERLAY_FONT_SCALE_GATE.invalidate();
     let _ = PASSIVE_OVERLAY_SESSION.disarm();
     PASSIVE_OVERLAY_KEY_RING.clear();
+    PASSIVE_OVERLAY_FONT_SCALE_GATE.reset_for_cleared_queue();
     request_text_handoff_reset();
     set_raw_keyboard_watch_from_any_thread(true);
 }
@@ -151,8 +156,8 @@ impl LowLevelKeyHandler for RuntimeHookHandler {
             || now_ms,
         );
         if session_eval.fail_open_disarmed {
-            PASSIVE_OVERLAY_FONT_SCALE_GATE.invalidate();
             PASSIVE_OVERLAY_KEY_RING.clear();
+            PASSIVE_OVERLAY_FONT_SCALE_GATE.reset_for_cleared_queue();
             crate::ffi::kbd_hook::request_text_handoff_reset();
             crate::ffi::kbd_hook::set_raw_keyboard_watch_from_any_thread(true);
         }
@@ -196,12 +201,12 @@ impl LowLevelKeyHandler for RuntimeHookHandler {
     }
 
     fn on_text_handoff_started(&mut self) {
-        PASSIVE_OVERLAY_FONT_SCALE_GATE.invalidate();
+        PASSIVE_OVERLAY_FONT_SCALE_GATE.begin_pending_input();
         push_passive_overlay_key(PassivePanelKeyEvent::TextInputHandoff);
     }
 
     fn on_text_handoff_settled(&mut self) {
-        PASSIVE_OVERLAY_FONT_SCALE_GATE.invalidate();
+        PASSIVE_OVERLAY_FONT_SCALE_GATE.begin_pending_input();
         push_passive_overlay_key(PassivePanelKeyEvent::TextInputSettled);
     }
 
@@ -221,10 +226,12 @@ impl LowLevelKeyHandler for RuntimeHookHandler {
             }
             if let KeyText::Text(text) = translate_key(key.vk, key.scan, mods, false, layout) {
                 for ch in text.chars() {
+                    PASSIVE_OVERLAY_FONT_SCALE_GATE.begin_pending_input();
                     PASSIVE_OVERLAY_KEY_RING.push(PassivePanelKeyEvent::TypeToSearch(ch));
                 }
             }
         }
+        PASSIVE_OVERLAY_FONT_SCALE_GATE.begin_pending_input();
         PASSIVE_OVERLAY_KEY_RING.push(PassivePanelKeyEvent::TextInputSettled);
         signal_passive_wake_lock_free();
     }
@@ -293,9 +300,9 @@ impl RuntimeHookHandler {
         if action.text_handoff.is_some() {
             PASSIVE_OVERLAY_FONT_SCALE_GATE.invalidate();
         } else if let Some(chars) = consume_text {
-            PASSIVE_OVERLAY_FONT_SCALE_GATE.invalidate();
             self.engine.latch_swallowed(text.vk);
             for ch in chars.chars() {
+                PASSIVE_OVERLAY_FONT_SCALE_GATE.begin_pending_input();
                 PASSIVE_OVERLAY_KEY_RING.push(PassivePanelKeyEvent::TypeToSearch(ch));
             }
             signal_passive_wake_lock_free();
@@ -628,10 +635,14 @@ mod tests {
             gate.is_enabled(),
         );
         assert!(type_dec.passive_text.is_some());
-        let e1 = gate.invalidate();
+        let e1 = gate.begin_pending_input();
         assert!(e1 > e0);
 
-        // 2. Ctrl+= arrives immediately before UI processes 'a'; must NOT be suppressed.
+        // 2. UI reads e1 BEFORE consuming 'a' and tries to enable: must stay disabled.
+        assert!(!gate.set_enabled_for_epoch(true, e1));
+        assert!(!gate.is_enabled());
+
+        // 3. Ctrl+= arrives immediately before UI processes 'a'; must NOT be suppressed.
         let eq_dec = engine.process_with_font_scale(
             RawKeyInput {
                 vk: 0xBB,
@@ -651,11 +662,12 @@ mod tests {
         assert!(!eq_dec.suppress);
         assert_eq!(eq_dec.passive_key, None);
 
-        // 3. Stale UI sync computed at e0 must not re-enable consumption.
+        // 4. Stale UI sync computed at e0 must not re-enable consumption even after ack.
+        gate.ack_pending_input();
         assert!(!gate.set_enabled_for_epoch(true, e0));
         assert!(!gate.is_enabled());
 
-        // 4. Fresh UI sync at e1 after clearing search may re-enable consumption.
+        // 5. Fresh UI sync at e1 after acknowledging 'a' (when search is empty) may re-enable.
         assert!(gate.set_enabled_for_epoch(true, e1));
         assert!(gate.is_enabled());
     }

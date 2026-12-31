@@ -314,19 +314,25 @@ impl ShellController {
                 self.close_external_context_menu(cx);
                 continue;
             }
-            if let PassivePanelKeyEvent::TypeToSearch(ch) = key
-                && matches!(
-                    handle_hotkey_key_down(&ch.to_string()),
-                    HotkeyKeyDecision::SwallowRepeat
-                )
-            {
-                continue;
+            let is_input_event = cbx_platform_shared::is_input_mutating_passive_key(key);
+            let swallowed_repeat = matches!(
+                key,
+                PassivePanelKeyEvent::TypeToSearch(ch)
+                    if matches!(
+                        handle_hotkey_key_down(&ch.to_string()),
+                        HotkeyKeyDecision::SwallowRepeat
+                    )
+            );
+            if !swallowed_repeat {
+                let session = self.input.current_session();
+                let settled = key == PassivePanelKeyEvent::TextInputSettled;
+                self.run_input(InputEvent::PassiveKey { session, key }, cx);
+                if settled && self.deferred_editor_probe.take() == Some(session) {
+                    self.probe_activation(session, cx);
+                }
             }
-            let session = self.input.current_session();
-            let settled = key == PassivePanelKeyEvent::TextInputSettled;
-            self.run_input(InputEvent::PassiveKey { session, key }, cx);
-            if settled && self.deferred_editor_probe.take() == Some(session) {
-                self.probe_activation(session, cx);
+            if is_input_event {
+                self.ports.platform.input.ack_passive_overlay_input_event();
             }
         }
         if take_active_input_promotion_request() {
