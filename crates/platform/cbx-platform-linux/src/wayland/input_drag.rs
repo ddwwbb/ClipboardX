@@ -14,7 +14,7 @@ use cbx_domain::{
 };
 use cbx_domain::{NativeDragBadgeVisual, NativeDragData, NativeDragOutcome};
 use cbx_platform_shared::{
-    DragBackend, GlobalHotkeySlots, HotkeyRegistrationIssue, HotkeyRegistrationIssueCallback,
+    DragBackend, GlobalHotkeySlots, HotkeyRegistrationReport, HotkeyRegistrationReportCallback,
     HotkeySubscription, InputBackend, OrdinaryPasteDispatch, PasteShortcut,
     validate_global_hotkey_slots,
 };
@@ -43,7 +43,7 @@ const WAYLAND_HOTKEY_LIMITATION_REASON: &str = "Wayland compositor lacks GlobalS
 /// Isolated pure-safe Linux native Wayland input and XDG Portal hotkey/EIS backend.
 #[derive(Debug, Clone)]
 pub struct LinuxWaylandInputBackend {
-    toggle_held: Arc<AtomicBool>,
+    toggle_held: Arc<std::sync::Mutex<Arc<AtomicBool>>>,
     portal_enabled: bool,
 }
 
@@ -56,7 +56,7 @@ impl Default for LinuxWaylandInputBackend {
 impl LinuxWaylandInputBackend {
     pub fn new() -> Self {
         Self {
-            toggle_held: Arc::new(AtomicBool::new(false)),
+            toggle_held: Arc::default(),
             portal_enabled: true,
         }
     }
@@ -65,7 +65,7 @@ impl LinuxWaylandInputBackend {
     /// deterministic headless unit tests so host desktop authorization dialogs never pop up).
     pub fn without_portal() -> Self {
         Self {
-            toggle_held: Arc::new(AtomicBool::new(false)),
+            toggle_held: Arc::default(),
             portal_enabled: false,
         }
     }
@@ -124,15 +124,21 @@ fn shortcut_for_requested_slot(
 
 impl InputBackend for LinuxWaylandInputBackend {
     fn is_hotkey_modifier_held(&self, _hotkey_spec: &str) -> bool {
-        self.toggle_held.load(Ordering::Acquire)
+        self.toggle_held
+            .lock()
+            .is_ok_and(|held| held.load(Ordering::Acquire))
     }
 
     fn is_hotkey_main_key_held(&self, _hotkey_spec: &str) -> bool {
-        self.toggle_held.load(Ordering::Acquire)
+        self.toggle_held
+            .lock()
+            .is_ok_and(|held| held.load(Ordering::Acquire))
     }
 
     fn are_any_modifiers_held(&self) -> bool {
-        self.toggle_held.load(Ordering::Acquire)
+        self.toggle_held
+            .lock()
+            .is_ok_and(|held| held.load(Ordering::Acquire))
     }
 
     fn is_left_mouse_button_down(&self) -> bool {
@@ -198,7 +204,7 @@ impl InputBackend for LinuxWaylandInputBackend {
         &self,
         slots: &GlobalHotkeySlots,
         required_slot: Option<HotkeyEventKind>,
-        on_issue: HotkeyRegistrationIssueCallback,
+        on_issue: HotkeyRegistrationReportCallback,
     ) -> Result<Box<dyn HotkeySubscription>, PlatformError> {
         validate_global_hotkey_slots(slots)?;
 
@@ -213,13 +219,18 @@ impl InputBackend for LinuxWaylandInputBackend {
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
+            let held = Arc::new(AtomicBool::new(false));
+            *self
+                .toggle_held
+                .lock()
+                .map_err(|_| PlatformError::hotkey("portal key state poisoned".to_owned()))? =
+                Arc::clone(&held);
             match crate::ffi::portal::try_register_portal_hotkeys_with_queue(
                 &slots.toggle,
                 compact_spec,
                 pause_spec,
                 queue_trimmed,
-                required_slot,
-                Arc::clone(&self.toggle_held),
+                held,
                 Arc::clone(&on_issue),
             ) {
                 Ok(sub) => return Ok(sub),
@@ -231,7 +242,8 @@ impl InputBackend for LinuxWaylandInputBackend {
 
         let shortcut = shortcut_for_requested_slot(slots, required_slot);
         let reason = WAYLAND_HOTKEY_LIMITATION_REASON.to_owned();
-        on_issue(HotkeyRegistrationIssue {
+        on_issue(HotkeyRegistrationReport {
+            outcome: cbx_platform_shared::input::RegistrationOutcome::Unsupported,
             slot: required_slot,
             shortcut,
             reason: reason.clone(),
@@ -364,7 +376,7 @@ mod tests {
 
         let issues = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&issues);
-        let cb: HotkeyRegistrationIssueCallback = Arc::new(move |issue| {
+        let cb: HotkeyRegistrationReportCallback = Arc::new(move |issue| {
             if let Ok(mut g) = sink.lock() {
                 g.push(issue);
             }
@@ -673,10 +685,10 @@ mod tests {
     #[test]
     fn counterexample_wayland_hotkeys_reject_reserved_and_invalid_specs_before_portal() {
         let backend = LinuxWaylandInputBackend::without_portal();
-        let issues = Arc::new(Mutex::new(Vec::<HotkeyRegistrationIssue>::new()));
+        let issues = Arc::new(Mutex::new(Vec::<HotkeyRegistrationReport>::new()));
         let make_cb = || {
             let slot = Arc::clone(&issues);
-            Arc::new(move |issue: HotkeyRegistrationIssue| {
+            Arc::new(move |issue: HotkeyRegistrationReport| {
                 if let Ok(mut guard) = slot.lock() {
                     guard.push(issue);
                 }
@@ -746,7 +758,7 @@ mod tests {
         ];
 
         let backend = LinuxWaylandInputBackend::without_portal();
-        let noop_cb: HotkeyRegistrationIssueCallback = Arc::new(|_| {});
+        let noop_cb: HotkeyRegistrationReportCallback = Arc::new(|_| {});
         let mut seed: u64 = 0x2026_1213_0001_55AA;
         for _ in 0..192 {
             seed = seed

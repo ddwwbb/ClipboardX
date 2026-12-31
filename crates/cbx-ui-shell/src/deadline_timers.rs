@@ -460,7 +460,7 @@ mod tests {
         use cbx_host::platform_bundle::resolve_headless_test_platform_bundle;
         use cbx_host::test_support::IsolatedTestDir;
         use cbx_platform::{
-            GlobalHotkeySlots, HotkeyRegistrationIssueCallback, HotkeySubscription, InputBackend,
+            GlobalHotkeySlots, HotkeyRegistrationReportCallback, HotkeySubscription, InputBackend,
             PasteShortcut, PlatformBackends, PlatformBundle,
         };
         use cbx_platform_shared::{FullscreenChange, PointerButton, PointerButtonEvent};
@@ -526,7 +526,7 @@ mod tests {
                 &self,
                 _slots: &GlobalHotkeySlots,
                 _required_slot: Option<cbx_domain::HotkeyEventKind>,
-                _on_issue: HotkeyRegistrationIssueCallback,
+                _on_issue: HotkeyRegistrationReportCallback,
             ) -> Result<Box<dyn HotkeySubscription>, cbx_domain::PlatformError> {
                 Ok(Box::new(EmptyHotkeySubscription))
             }

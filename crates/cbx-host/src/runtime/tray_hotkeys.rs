@@ -4,13 +4,13 @@ use std::sync::Arc;
 
 use cbx_domain::HotkeyCaptureSubscription;
 use cbx_domain::{HotkeyEventKind, NativeTrayLabels, TrayAction};
-use cbx_platform::{GlobalHotkeySlots, HotkeyRegistrationIssueCallback, HotkeySubscription};
+use cbx_platform::{GlobalHotkeySlots, HotkeyRegistrationReportCallback, HotkeySubscription};
 
 use super::config_persister::push_toast_to_slot;
 use super::{AppRuntime, UiEvent, WorkerOwnedHotkeySubscription, trigger_ui_wakeup};
 
 impl AppRuntime {
-    fn build_hotkey_issue_callback(&self, generation: u64) -> HotkeyRegistrationIssueCallback {
+    fn build_hotkey_issue_callback(&self, generation: u64) -> HotkeyRegistrationReportCallback {
         Self::hotkey_issue_callback(
             Arc::clone(&self.registration),
             generation,
@@ -26,25 +26,33 @@ impl AppRuntime {
         toast_slot: super::PendingToastSlot,
         ui_tx: std::sync::mpsc::Sender<UiEvent>,
         wakeup: super::UiWakeupSlot,
-    ) -> HotkeyRegistrationIssueCallback {
+    ) -> HotkeyRegistrationReportCallback {
         Arc::new(move |issue| {
-            tracing::warn!(
-                slot = ?issue.slot,
-                shortcut = %issue.shortcut,
-                reason = %issue.reason,
-                "global hotkey registration reported issue"
-            );
-            if !sink.lock().is_ok_and(|mut state| {
-                state.report(
-                    generation,
-                    issue.slot,
-                    cbx_ipc::host::hotkey::HotkeyStatus::Rejected,
-                    format!("{}: {}", issue.shortcut, issue.reason),
-                )
-            }) {
+            use cbx_ipc::host::hotkey::HotkeyStatus;
+            use cbx_platform_shared::input::RegistrationOutcome;
+            let status = match issue.outcome {
+                RegistrationOutcome::Bound => HotkeyStatus::Bound,
+                RegistrationOutcome::Rejected => HotkeyStatus::Rejected,
+                RegistrationOutcome::Unsupported => HotkeyStatus::Unsupported,
+                RegistrationOutcome::Failed => HotkeyStatus::Failed,
+            };
+            let reason = if issue.shortcut.is_empty() {
+                issue.reason.clone()
+            } else {
+                format!("{}: {}", issue.shortcut, issue.reason)
+            };
+            if !sink
+                .lock()
+                .is_ok_and(|mut state| state.report(generation, issue.slot, status, reason))
+            {
                 return;
             }
-            if issue.slot == Some(HotkeyEventKind::TogglePanelPressed) {
+            if status != HotkeyStatus::Bound {
+                tracing::warn!(slot=?issue.slot,reason=%issue.reason,"global hotkey registration reported issue");
+            }
+            if status == HotkeyStatus::Rejected
+                && issue.slot == Some(HotkeyEventKind::TogglePanelPressed)
+            {
                 let msg = cbx_config::t!(
                     "toast.toggle_hotkey_conflict",
                     shortcut = issue.shortcut.as_str()
@@ -141,10 +149,25 @@ impl AppRuntime {
                         trigger_ui_wakeup(&wakeup);
                     },
                 );
-                let _ = proxy.set_wakeup_callback(Arc::new(move || {
-                    trigger_ui_wakeup(&wakeup_on_event);
-                }));
-                Some(Box::new(proxy))
+                match proxy {
+                    Ok(proxy) => {
+                        let _ = proxy.set_wakeup_callback(Arc::new(move || {
+                            trigger_ui_wakeup(&wakeup_on_event)
+                        }));
+                        Some(Box::new(proxy))
+                    }
+                    Err(err) => {
+                        if let Ok(mut state) = self.registration.lock() {
+                            state.report(
+                                generation,
+                                None,
+                                cbx_ipc::host::hotkey::HotkeyStatus::Failed,
+                                err.to_string(),
+                            );
+                        }
+                        None
+                    }
+                }
             } else {
                 match self.register_hotkeys_with_slot(&slots, None) {
                     Ok(sub) => Some(sub),

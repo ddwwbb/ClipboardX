@@ -57,17 +57,26 @@ const VK_SPACE: u32 = 0x20;
 const VK_TAB: u32 = 0x09;
 const VK_W: u32 = 0x57;
 
-/// Asynchronous global hotkey registration issue surfaced to UI diagnostics (e.g. Wayland Portal
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegistrationOutcome {
+    Bound,
+    Rejected,
+    Unsupported,
+    Failed,
+}
+
+/// Global hotkey registration update surfaced to UI diagnostics (e.g. Wayland Portal
 /// cancellation, partial shortcut binding, or secondary slot occupation).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HotkeyRegistrationIssue {
+pub struct HotkeyRegistrationReport {
+    pub outcome: RegistrationOutcome,
     pub slot: Option<HotkeyEventKind>,
     pub shortcut: String,
     pub reason: String,
 }
 
-pub type HotkeyRegistrationIssueCallback =
-    Arc<dyn Fn(HotkeyRegistrationIssue) + Send + Sync + 'static>;
+pub type HotkeyRegistrationReportCallback =
+    Arc<dyn Fn(HotkeyRegistrationReport) + Send + Sync + 'static>;
 
 /// Callback invoked when a passive-overlay keystroke is queued from an OS low-level hook thread.
 pub type PassiveOverlayWakeupCallback = Arc<dyn Fn() + Send + Sync + 'static>;
@@ -397,7 +406,7 @@ pub trait InputBackend: Send + Sync {
         &self,
         slots: &GlobalHotkeySlots,
         required_slot: Option<HotkeyEventKind>,
-        on_issue: HotkeyRegistrationIssueCallback,
+        on_issue: HotkeyRegistrationReportCallback,
     ) -> Result<Box<dyn HotkeySubscription>, PlatformError>;
 
     fn start_hotkey_capture(
@@ -622,7 +631,7 @@ pub fn plan_and_register_global_hotkeys<R, U>(
     slots: &GlobalHotkeySlots,
     required_slot: Option<HotkeyEventKind>,
     allow_windows_hook_fallback: bool,
-    on_issue: &HotkeyRegistrationIssueCallback,
+    on_issue: &HotkeyRegistrationReportCallback,
     mut register_fn: R,
     mut rollback_fn: U,
 ) -> Result<SlotRegistrationPlan, PlatformError>
@@ -650,7 +659,8 @@ where
                 slot,
                 "quick-paste slot duplicates an existing primary hotkey; skipping slot"
             );
-            on_issue(HotkeyRegistrationIssue {
+            on_issue(HotkeyRegistrationReport {
+                outcome: RegistrationOutcome::Rejected,
                 slot: Some(event),
                 shortcut: spec,
                 reason: "duplicate shortcut with primary action".to_owned(),
@@ -700,7 +710,8 @@ where
                     error = %err,
                     "global hotkey registration failed; skipping optional slot"
                 );
-                on_issue(HotkeyRegistrationIssue {
+                on_issue(HotkeyRegistrationReport {
+                    outcome: RegistrationOutcome::Rejected,
                     slot: Some(entry.event),
                     shortcut: entry.spec,
                     reason: err,
@@ -827,9 +838,9 @@ mod tests {
             TriggerOutcome::Hide
         );
 
-        let issues: Arc<Mutex<Vec<HotkeyRegistrationIssue>>> = Arc::new(Mutex::new(Vec::new()));
+        let issues: Arc<Mutex<Vec<HotkeyRegistrationReport>>> = Arc::new(Mutex::new(Vec::new()));
         let issues_sink = Arc::clone(&issues);
-        let cb: HotkeyRegistrationIssueCallback = Arc::new(move |issue| {
+        let cb: HotkeyRegistrationReportCallback = Arc::new(move |issue| {
             if let Ok(mut guard) = issues_sink.lock() {
                 guard.push(issue);
             }
@@ -871,9 +882,9 @@ mod tests {
     #[test]
     fn fourth_queue_hotkey_slot_validates_conflicts_degrades_gracefully_and_supports_win_hooks()
     -> Result<(), PlatformError> {
-        let issues: Arc<Mutex<Vec<HotkeyRegistrationIssue>>> = Arc::new(Mutex::new(Vec::new()));
+        let issues: Arc<Mutex<Vec<HotkeyRegistrationReport>>> = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&issues);
-        let cb: HotkeyRegistrationIssueCallback = Arc::new(move |issue| {
+        let cb: HotkeyRegistrationReportCallback = Arc::new(move |issue| {
             if let Ok(mut guard) = sink.lock() {
                 guard.push(issue);
             }

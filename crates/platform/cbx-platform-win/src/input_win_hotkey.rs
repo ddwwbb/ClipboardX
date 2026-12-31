@@ -7,7 +7,7 @@ use cbx_domain::{HotkeyEventKind, PassivePanelKeyEvent, PlatformError};
 use cbx_platform_shared::input::TimedHotkey;
 use cbx_platform_shared::{
     GlobalHotkeyDispatchSlot, GlobalHotkeySlots, HeldKey, HotkeyModifiers,
-    HotkeyRegistrationIssueCallback, HotkeySubscription, NativeWindowHandle, PassiveOverlayEpoch,
+    HotkeyRegistrationReportCallback, HotkeySubscription, NativeWindowHandle, PassiveOverlayEpoch,
     PassiveOverlaySession, PassiveOverlayWakeupCallback, PlannedHookBinding, global_window_roles,
     is_reserved_system_key, parse_global_hotkey_spec, plan_and_register_global_hotkeys,
     requires_native_text_input, resolve_hotkey_event,
@@ -453,7 +453,7 @@ pub(super) fn resolve_effective_hook_bindings(
 pub(super) fn register_global_hotkeys(
     slots: &GlobalHotkeySlots,
     required_slot: Option<HotkeyEventKind>,
-    on_issue: HotkeyRegistrationIssueCallback,
+    on_issue: HotkeyRegistrationReportCallback,
 ) -> Result<Box<dyn HotkeySubscription>, PlatformError> {
     let slots_owned = slots.clone();
     let toggle_spec = slots.toggle.trim().to_owned();

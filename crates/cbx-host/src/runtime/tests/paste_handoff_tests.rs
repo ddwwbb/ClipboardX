@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use cbx_domain::{HotkeyEventKind, PlatformCapabilities, SimulatedKey};
 use cbx_platform_shared::{
-    GlobalHotkeySlots, HotkeyRegistrationIssueCallback, HotkeySubscription, InputBackend,
+    GlobalHotkeySlots, HotkeyRegistrationReportCallback, HotkeySubscription, InputBackend,
     OrdinaryPasteDispatch, PasteShortcut, SystemBackend, WindowFocusBackend,
 };
 
@@ -105,7 +105,7 @@ impl InputBackend for TestDesktop {
         &self,
         _: &GlobalHotkeySlots,
         _: Option<HotkeyEventKind>,
-        _: HotkeyRegistrationIssueCallback,
+        _: HotkeyRegistrationReportCallback,
     ) -> Result<Box<dyn HotkeySubscription>, PlatformError> {
         Err(PlatformError::unsupported(
             "test desktop has no native shortcut hook",

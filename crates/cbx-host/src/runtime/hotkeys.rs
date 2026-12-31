@@ -58,7 +58,15 @@ impl Registration {
                 *state = status;
             }
         }
-        self.issue = Some(reason);
+        if status != HotkeyStatus::Bound {
+            self.issue = Some(reason);
+        } else if self
+            .states
+            .iter()
+            .all(|s| matches!(s, HotkeyStatus::Unbound | HotkeyStatus::Bound))
+        {
+            self.issue = None;
+        }
         true
     }
     pub fn finish(&mut self, generation: u64, portal: bool, error: Option<&PlatformError>) {
@@ -350,6 +358,24 @@ mod tests {
             .is_ok()
         );
         assert_eq!(active, None);
+    }
+
+    #[test]
+    fn portal_hotkey_changes_clear_stale_conflicts_and_ignore_retired_sessions() {
+        let slots = GlobalHotkeySlots::from_config(&AppConfig::default());
+        let mut state = Registration::new(&slots);
+        let generation = state.generation;
+        state.report(generation, None, HotkeyStatus::Rejected, "cancelled".into());
+        assert_eq!(state.states, [HotkeyStatus::Rejected; 4]);
+        for event in EVENTS {
+            state.report(generation, Some(event), HotkeyStatus::Bound, String::new());
+        }
+        assert!(state.issue.is_none());
+        state.report(generation, None, HotkeyStatus::Failed, "timed out".into());
+        assert_eq!(state.states, [HotkeyStatus::Failed; 4]);
+        state.begin(&GlobalHotkeySlots::default());
+        assert!(!state.report(generation, None, HotkeyStatus::Bound, String::new()));
+        assert_eq!(state.states, [HotkeyStatus::Unbound; 4]);
     }
 
     #[test]

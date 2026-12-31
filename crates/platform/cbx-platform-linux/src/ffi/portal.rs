@@ -2,7 +2,7 @@
 
 use cbx_domain::HotkeyEventKind;
 use cbx_platform_shared::{
-    CanonicalKey, HotkeyRegistrationIssue, is_reserved_system_hotkey, parse_hotkey_spec,
+    CanonicalKey, HotkeyRegistrationReport, is_reserved_system_hotkey, parse_hotkey_spec,
 };
 
 pub use super::portal_desktop::{
@@ -159,56 +159,39 @@ pub fn map_portal_shortcut_signal(shortcut_id: &str, activated: bool) -> Option<
     }
 }
 
-/// Evaluates a Portal `BindShortcuts` response (`response_code`, `bound_ids`) against the
-/// requested shortcut slots, surfacing user cancellation (`response_code == 1`), primary toggle
-/// failure, or partial secondary slot omissions as structured [`HotkeyRegistrationIssue`] items.
+/// A listed id alone does not mean that the user assigned a trigger.
+#[cfg(any(target_os = "linux", test))]
+fn has_trigger(description: Option<&str>) -> bool {
+    description.is_some_and(|d| !d.trim().is_empty())
+}
+
+/// Cancellation and denial apply to the whole session. A successful reply may
+/// omit any individual slot, including the panel toggle.
 pub fn evaluate_portal_bound_shortcuts(
     requested: &[(&str, HotkeyEventKind, &str)],
     bound_ids: &[&str],
     response_code: u32,
-) -> Result<Vec<HotkeyRegistrationIssue>, (Option<HotkeyEventKind>, String, String)> {
-    let primary_shortcut = requested
-        .first()
-        .map(|(_, _, spec)| (*spec).to_owned())
-        .unwrap_or_default();
-    if response_code == 1 {
-        return Err((
-            Some(HotkeyEventKind::TogglePanelPressed),
-            primary_shortcut,
-            "Wayland GlobalShortcuts portal prompt was cancelled by the user".to_owned(),
-        ));
-    }
+) -> Result<Vec<HotkeyRegistrationReport>, (Option<HotkeyEventKind>, String, String)> {
     if response_code != 0 {
-        return Err((
-            Some(HotkeyEventKind::TogglePanelPressed),
-            primary_shortcut,
+        let reason = if response_code == 1 {
+            "Wayland GlobalShortcuts portal prompt was cancelled by the user".to_owned()
+        } else {
             format!(
                 "Wayland GlobalShortcuts portal rejected shortcut binding (code {response_code})"
-            ),
-        ));
+            )
+        };
+        return Err((None, String::new(), reason));
     }
-
-    let mut partial_issues = Vec::new();
-    for &(id, slot, spec) in requested {
-        let is_bound = bound_ids.contains(&id);
-        if !is_bound {
-            if id == PORTAL_SHORTCUT_ID_TOGGLE {
-                return Err((
-                    Some(slot),
-                    spec.to_owned(),
-                    format!("primary toggle shortcut '{spec}' was not bound by the desktop portal"),
-                ));
-            }
-            partial_issues.push(HotkeyRegistrationIssue {
-                slot: Some(slot),
-                shortcut: spec.to_owned(),
-                reason: format!(
-                    "secondary shortcut '{spec}' was left unbound or conflicted in the desktop portal"
-                ),
-            });
-        }
-    }
-    Ok(partial_issues)
+    Ok(requested
+        .iter()
+        .filter(|(id, _, _)| !bound_ids.contains(id))
+        .map(|&(_, slot, spec)| HotkeyRegistrationReport {
+            outcome: cbx_platform_shared::input::RegistrationOutcome::Rejected,
+            slot: Some(slot),
+            shortcut: spec.to_owned(),
+            reason: "No trigger assigned by the desktop portal".to_owned(),
+        })
+        .collect())
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -224,7 +207,7 @@ pub(crate) use linux_imp::{
 
 #[cfg(target_os = "linux")]
 mod linux_imp {
-    use cbx_platform_shared::input::TimedHotkey;
+    use cbx_platform_shared::input::{RegistrationOutcome, TimedHotkey};
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
@@ -233,7 +216,7 @@ mod linux_imp {
 
     use cbx_domain::{HotkeyEventKind, PlatformError};
     use cbx_platform_shared::{
-        HotkeyRegistrationIssue, HotkeyRegistrationIssueCallback, HotkeySubscription,
+        HotkeyRegistrationReport, HotkeyRegistrationReportCallback, HotkeySubscription,
     };
     use crossbeam_channel::{Receiver, Sender};
     use zbus::blocking::{Connection, MessageIterator, Proxy};
@@ -393,14 +376,9 @@ mod linux_imp {
     ) -> zbus::Result<MessageIterator> {
         let rule = zbus::MatchRule::builder()
             .msg_type(MessageType::Signal)
-            .interface(iface)
-            .and_then(|b| b.sender(PORTAL_DEST))
-            .map(|b| b.build())
-            .unwrap_or_else(|_| {
-                zbus::MatchRule::builder()
-                    .msg_type(MessageType::Signal)
-                    .build()
-            });
+            .interface(iface)?
+            .sender(PORTAL_DEST)?
+            .build();
         MessageIterator::for_match_rule(rule, conn, Some(64))
     }
 
@@ -471,14 +449,17 @@ mod linux_imp {
         Err("timed out waiting for XDG Desktop Portal response".to_owned())
     }
 
-    fn extract_bound_shortcut_ids(results: &HashMap<String, OwnedValue>) -> Vec<String> {
-        let Some(val) = results.get("shortcuts") else {
-            return Vec::new();
-        };
-        if let Ok(entries) = <Vec<(String, HashMap<String, OwnedValue>)>>::try_from(val.clone()) {
-            return entries.into_iter().map(|(id, _)| id).collect();
-        }
-        Vec::new()
+    type ShortcutEntries = Vec<(String, HashMap<String, OwnedValue>)>;
+    fn bound_ids(entries: ShortcutEntries) -> Vec<String> {
+        entries
+            .into_iter()
+            .filter_map(|(id, props)| {
+                let trigger = props
+                    .get("trigger_description")
+                    .and_then(|v| <&str>::try_from(v).ok());
+                super::has_trigger(trigger).then_some(id)
+            })
+            .collect()
     }
 
     pub(crate) fn extract_session_handle(results: &HashMap<String, OwnedValue>) -> Option<String> {
@@ -560,30 +541,72 @@ mod linux_imp {
         }
     }
 
+    struct EmptySubscription;
+    impl HotkeySubscription for EmptySubscription {
+        fn poll_event(&self) -> Option<TimedHotkey> {
+            None
+        }
+    }
+
+    struct Shortcut {
+        id: &'static str,
+        desc: &'static str,
+        kind: HotkeyEventKind,
+        spec: String,
+        trigger: String,
+    }
+
     pub(crate) fn try_register_portal_hotkeys_with_queue(
         toggle_spec: &str,
         compact_spec: &str,
         pause_spec: &str,
         queue_spec: Option<&str>,
-        required_slot: Option<HotkeyEventKind>,
         toggle_held: Arc<AtomicBool>,
-        on_issue: HotkeyRegistrationIssueCallback,
+        on_issue: HotkeyRegistrationReportCallback,
     ) -> Result<Box<dyn HotkeySubscription>, PlatformError> {
-        let toggle_trigger = to_xdg_portal_preferred_trigger(toggle_spec)
-            .ok_or_else(|| PlatformError::hotkey(format!("unsupported hotkey '{toggle_spec}'")))?;
-        let compact_trigger = to_xdg_portal_preferred_trigger(compact_spec)
-            .ok_or_else(|| PlatformError::hotkey(format!("unsupported hotkey '{compact_spec}'")))?;
-        let pause_trigger = to_xdg_portal_preferred_trigger(pause_spec)
-            .ok_or_else(|| PlatformError::hotkey(format!("unsupported hotkey '{pause_spec}'")))?;
-        let queue_pair = match queue_spec.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(q_spec) => {
-                let q_trigger = to_xdg_portal_preferred_trigger(q_spec).ok_or_else(|| {
-                    PlatformError::hotkey(format!("unsupported hotkey '{q_spec}'"))
-                })?;
-                Some((q_spec.to_owned(), q_trigger))
-            }
-            None => None,
-        };
+        let specs = [
+            (
+                PORTAL_SHORTCUT_ID_TOGGLE,
+                "Toggle ClipboardX Panel",
+                HotkeyEventKind::TogglePanelPressed,
+                toggle_spec,
+            ),
+            (
+                PORTAL_SHORTCUT_ID_COMPACT,
+                "Toggle Compact Mode",
+                HotkeyEventKind::ToggleCompactPressed,
+                compact_spec,
+            ),
+            (
+                PORTAL_SHORTCUT_ID_PAUSE,
+                "Pause or Resume Capture",
+                HotkeyEventKind::TogglePausePressed,
+                pause_spec,
+            ),
+            (
+                PORTAL_SHORTCUT_ID_QUEUE,
+                "Advance Paste Queue",
+                HotkeyEventKind::AdvancePasteQueuePressed,
+                queue_spec.unwrap_or_default(),
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, _, _, spec)| !spec.trim().is_empty())
+        .map(|(id, desc, kind, spec)| {
+            let trigger = to_xdg_portal_preferred_trigger(spec)
+                .ok_or_else(|| PlatformError::hotkey(format!("unsupported hotkey '{spec}'")))?;
+            Ok(Shortcut {
+                id,
+                desc,
+                kind,
+                spec: spec.to_owned(),
+                trigger,
+            })
+        })
+        .collect::<Result<Vec<_>, PlatformError>>()?;
+        if specs.is_empty() {
+            return Ok(Box::new(EmptySubscription));
+        }
 
         if !has_live_dbus_session_bus() {
             return Err(PlatformError::unsupported(
@@ -623,24 +646,13 @@ mod linux_imp {
         let worker_held = Arc::clone(&toggle_held);
         let worker_req = Arc::clone(&active_request_path);
         let worker_sess = Arc::clone(&active_session_path);
-        let specs_owned = (
-            toggle_spec.to_owned(),
-            toggle_trigger,
-            compact_spec.to_owned(),
-            compact_trigger,
-            pause_spec.to_owned(),
-            pause_trigger,
-        );
-
         let active_conn = Arc::new(Mutex::new(conn.clone()));
         let wakeup: HotkeyWakeupSlot = Arc::new(Mutex::new(None));
         let params = PortalWorkerParams {
             conn,
             active_conn: Arc::clone(&active_conn),
             desktop_entry_changed,
-            specs: specs_owned,
-            queue: queue_pair,
-            required_slot,
+            specs,
             tx,
             stop_flag: worker_stop,
             toggle_held: worker_held,
@@ -675,134 +687,63 @@ mod linux_imp {
         conn: Connection,
         active_conn: Arc<Mutex<Connection>>,
         desktop_entry_changed: bool,
-        specs: (String, String, String, String, String, String),
-        queue: Option<(String, String)>,
-        required_slot: Option<HotkeyEventKind>,
+        specs: Vec<Shortcut>,
         tx: Sender<TimedHotkey>,
         stop_flag: Arc<AtomicBool>,
         toggle_held: Arc<AtomicBool>,
         active_request_path: Arc<Mutex<Option<String>>>,
         active_session_path: Arc<Mutex<Option<String>>>,
         wakeup: HotkeyWakeupSlot,
-        on_issue: HotkeyRegistrationIssueCallback,
+        on_issue: HotkeyRegistrationReportCallback,
     }
 
     struct PortalSessionBindCtx<'a> {
         conn: &'a Connection,
-        specs: &'a (String, String, String, String, String, String),
-        queue: Option<&'a (String, String)>,
-        required_slot: Option<HotkeyEventKind>,
+        specs: &'a [Shortcut],
         stop_flag: &'a AtomicBool,
         active_request_path: &'a Mutex<Option<String>>,
         active_session_path: &'a Mutex<Option<String>>,
     }
 
-    fn build_portal_shortcuts_arg<'a>(
-        toggle_trig: &'a str,
-        compact_trig: &'a str,
-        pause_trig: &'a str,
-        queue_trig: Option<&'a str>,
-    ) -> Vec<(&'static str, HashMap<&'static str, Value<'a>>)> {
-        fn build_entry<'a>(desc: &'static str, trig: &'a str) -> HashMap<&'static str, Value<'a>> {
-            let mut m = HashMap::new();
-            m.insert("description", Value::from(desc));
-            m.insert("preferred_trigger", Value::from(trig));
-            m
-        }
-        let mut shortcuts_arg = vec![
-            (
-                PORTAL_SHORTCUT_ID_TOGGLE,
-                build_entry("Toggle ClipboardX Panel", toggle_trig),
-            ),
-            (
-                PORTAL_SHORTCUT_ID_COMPACT,
-                build_entry("Toggle Compact Mode", compact_trig),
-            ),
-            (
-                PORTAL_SHORTCUT_ID_PAUSE,
-                build_entry("Pause or Resume Capture", pause_trig),
-            ),
-        ];
-        if let Some(queue_trig) = queue_trig {
-            shortcuts_arg.push((
-                PORTAL_SHORTCUT_ID_QUEUE,
-                build_entry("Advance Paste Queue", queue_trig),
-            ));
-        }
-        shortcuts_arg
-    }
-
-    fn build_requested_portal_shortcuts<'a>(
-        toggle_spec: &'a str,
-        compact_spec: &'a str,
-        pause_spec: &'a str,
-        queue_spec: Option<&'a str>,
-    ) -> Vec<(&'static str, HotkeyEventKind, &'a str)> {
-        let mut requested_table = vec![
-            (
-                PORTAL_SHORTCUT_ID_TOGGLE,
-                HotkeyEventKind::TogglePanelPressed,
-                toggle_spec,
-            ),
-            (
-                PORTAL_SHORTCUT_ID_COMPACT,
-                HotkeyEventKind::ToggleCompactPressed,
-                compact_spec,
-            ),
-            (
-                PORTAL_SHORTCUT_ID_PAUSE,
-                HotkeyEventKind::TogglePausePressed,
-                pause_spec,
-            ),
-        ];
-        if let Some(queue_spec) = queue_spec {
-            requested_table.push((
-                PORTAL_SHORTCUT_ID_QUEUE,
-                HotkeyEventKind::AdvancePasteQueuePressed,
-                queue_spec,
-            ));
-        }
-        requested_table
-    }
-
     fn try_create_and_bind_portal_session(
         ctx: PortalSessionBindCtx<'_>,
-    ) -> Result<(String, Vec<HotkeyRegistrationIssue>), HotkeyRegistrationIssue> {
+    ) -> Result<(String, Vec<String>), HotkeyRegistrationReport> {
         let PortalSessionBindCtx {
             conn,
             specs,
-            queue,
-            required_slot,
             stop_flag,
             active_request_path,
             active_session_path,
         } = ctx;
-        let (toggle_spec, toggle_trig, compact_spec, compact_trig, pause_spec, pause_trig) = specs;
+
         let portal_proxy = Proxy::new(
             conn,
             PORTAL_DEST,
             PORTAL_OBJECT_PATH,
             PORTAL_GLOBAL_SHORTCUTS_IFACE,
         )
-        .map_err(|err| HotkeyRegistrationIssue {
-            slot: required_slot,
-            shortcut: toggle_spec.clone(),
+        .map_err(|err| HotkeyRegistrationReport {
+            outcome: RegistrationOutcome::Failed,
+            slot: None,
+            shortcut: String::new(),
             reason: format!("Portal proxy failed: {err}"),
         })?;
 
         let create_token = next_portal_token("req_create");
         let session_token = next_portal_token("sess");
         let Some(expected_create_req) = expected_request_path(conn, &create_token) else {
-            return Err(HotkeyRegistrationIssue {
-                slot: required_slot,
-                shortcut: toggle_spec.clone(),
+            return Err(HotkeyRegistrationReport {
+                outcome: RegistrationOutcome::Failed,
+                slot: None,
+                shortcut: String::new(),
                 reason: "D-Bus connection lacks unique sender name".to_owned(),
             });
         };
         let mut sig_iter = subscribe_portal_signals(conn, PORTAL_REQUEST_IFACE).map_err(|err| {
-            HotkeyRegistrationIssue {
-                slot: required_slot,
-                shortcut: toggle_spec.clone(),
+            HotkeyRegistrationReport {
+                outcome: RegistrationOutcome::Failed,
+                slot: None,
+                shortcut: String::new(),
                 reason: format!("Portal signal subscription failed: {err}"),
             }
         })?;
@@ -818,9 +759,10 @@ mod linux_imp {
         let actual_create_path = portal_proxy
             .call::<_, _, OwnedObjectPath>("CreateSession", &(create_opts,))
             .map(|p| p.as_str().to_owned())
-            .map_err(|err| HotkeyRegistrationIssue {
-                slot: required_slot,
-                shortcut: toggle_spec.clone(),
+            .map_err(|err| HotkeyRegistrationReport {
+                outcome: RegistrationOutcome::Failed,
+                slot: None,
+                shortcut: String::new(),
                 reason: format!("Portal CreateSession failed: {err}"),
             })?;
         if let Ok(mut g) = active_request_path.lock() {
@@ -837,24 +779,31 @@ mod linux_imp {
             Ok((0, results)) => match extract_session_handle(&results) {
                 Some(s) => s,
                 None => {
-                    return Err(HotkeyRegistrationIssue {
-                        slot: required_slot,
-                        shortcut: toggle_spec.clone(),
+                    return Err(HotkeyRegistrationReport {
+                        outcome: RegistrationOutcome::Failed,
+                        slot: None,
+                        shortcut: String::new(),
                         reason: "Portal CreateSession returned empty session_handle".to_owned(),
                     });
                 }
             },
             Ok((code, _)) => {
-                return Err(HotkeyRegistrationIssue {
-                    slot: required_slot,
-                    shortcut: toggle_spec.clone(),
-                    reason: format!("Portal CreateSession rejected (code {code})"),
+                return Err(HotkeyRegistrationReport {
+                    outcome: RegistrationOutcome::Rejected,
+                    slot: None,
+                    shortcut: String::new(),
+                    reason: if code == 1 {
+                        "Portal CreateSession cancelled".into()
+                    } else {
+                        format!("Portal CreateSession rejected (code {code})")
+                    },
                 });
             }
             Err(err) => {
-                return Err(HotkeyRegistrationIssue {
-                    slot: required_slot,
-                    shortcut: toggle_spec.clone(),
+                return Err(HotkeyRegistrationReport {
+                    outcome: RegistrationOutcome::Failed,
+                    slot: None,
+                    shortcut: String::new(),
                     reason: err,
                 });
             }
@@ -865,9 +814,10 @@ mod linux_imp {
         }
         if stop_flag.load(Ordering::Acquire) {
             close_portal_object_best_effort(conn, &session_path, PORTAL_SESSION_IFACE);
-            return Err(HotkeyRegistrationIssue {
-                slot: required_slot,
-                shortcut: toggle_spec.clone(),
+            return Err(HotkeyRegistrationReport {
+                outcome: RegistrationOutcome::Failed,
+                slot: None,
+                shortcut: String::new(),
                 reason: "Wayland portal request cancelled".to_owned(),
             });
         }
@@ -882,21 +832,28 @@ mod linux_imp {
             *g = Some(exp_bind);
         }
 
-        let shortcuts_arg = build_portal_shortcuts_arg(
-            toggle_trig,
-            compact_trig,
-            pause_trig,
-            queue.map(|(_, trig)| trig.as_str()),
-        );
+        let shortcuts_arg: Vec<_> = specs
+            .iter()
+            .map(|spec| {
+                (
+                    spec.id,
+                    HashMap::from([
+                        ("description", Value::from(spec.desc)),
+                        ("preferred_trigger", Value::from(spec.trigger.as_str())),
+                    ]),
+                )
+            })
+            .collect();
         let mut bind_opts: HashMap<&str, Value<'_>> = HashMap::new();
         bind_opts.insert("handle_token", Value::from(bind_token.as_str()));
 
         let Ok(session_obj_path) = zbus::zvariant::ObjectPath::try_from(session_path.as_str())
         else {
             close_portal_object_best_effort(conn, &session_path, PORTAL_SESSION_IFACE);
-            return Err(HotkeyRegistrationIssue {
-                slot: required_slot,
-                shortcut: toggle_spec.clone(),
+            return Err(HotkeyRegistrationReport {
+                outcome: RegistrationOutcome::Failed,
+                slot: None,
+                shortcut: String::new(),
                 reason: "invalid Portal session object path".to_owned(),
             });
         };
@@ -908,9 +865,10 @@ mod linux_imp {
             Ok(p) => p.as_str().to_owned(),
             Err(err) => {
                 close_portal_object_best_effort(conn, &session_path, PORTAL_SESSION_IFACE);
-                return Err(HotkeyRegistrationIssue {
-                    slot: required_slot,
-                    shortcut: toggle_spec.clone(),
+                return Err(HotkeyRegistrationReport {
+                    outcome: RegistrationOutcome::Failed,
+                    slot: None,
+                    shortcut: String::new(),
                     reason: format!("Portal BindShortcuts failed: {err}"),
                 });
             }
@@ -930,34 +888,39 @@ mod linux_imp {
             *g = None;
         }
 
-        let requested_table = build_requested_portal_shortcuts(
-            toggle_spec.as_str(),
-            compact_spec.as_str(),
-            pause_spec.as_str(),
-            queue.map(|(spec, _)| spec.as_str()),
-        );
-
         match bind_outcome {
-            Ok((code, results)) => {
-                let bound_owned = extract_bound_shortcut_ids(&results);
-                let bound_refs: Vec<&str> = bound_owned.iter().map(String::as_str).collect();
-                match evaluate_portal_bound_shortcuts(&requested_table, &bound_refs, code) {
-                    Ok(partial_issues) => Ok((session_path, partial_issues)),
-                    Err((slot, shortcut, reason)) => {
-                        close_portal_object_best_effort(conn, &session_path, PORTAL_SESSION_IFACE);
-                        Err(HotkeyRegistrationIssue {
-                            slot: slot.or(required_slot),
-                            shortcut,
-                            reason,
-                        })
-                    }
+            Ok((0, results)) => {
+                let entries = results
+                    .get("shortcuts")
+                    .and_then(|v| ShortcutEntries::try_from(v.clone()).ok());
+                if let Some(entries) = entries {
+                    return Ok((session_path, bound_ids(entries)));
                 }
-            }
-            Err(reason) => {
                 close_portal_object_best_effort(conn, &session_path, PORTAL_SESSION_IFACE);
-                Err(HotkeyRegistrationIssue {
-                    slot: required_slot,
-                    shortcut: toggle_spec.clone(),
+                Err(HotkeyRegistrationReport {
+                    outcome: RegistrationOutcome::Failed,
+                    slot: None,
+                    shortcut: String::new(),
+                    reason: "Malformed BindShortcuts response".into(),
+                })
+            }
+            other => {
+                close_portal_object_best_effort(conn, &session_path, PORTAL_SESSION_IFACE);
+                let (outcome, reason) = match other {
+                    Err(reason) => (RegistrationOutcome::Failed, reason),
+                    Ok((code, _)) => (
+                        RegistrationOutcome::Rejected,
+                        if code == 1 {
+                            "Portal BindShortcuts cancelled".into()
+                        } else {
+                            format!("Portal BindShortcuts rejected (code {code})")
+                        },
+                    ),
+                };
+                Err(HotkeyRegistrationReport {
+                    outcome,
+                    slot: None,
+                    shortcut: String::new(),
                     reason,
                 })
             }
@@ -970,8 +933,6 @@ mod linux_imp {
             active_conn,
             desktop_entry_changed,
             specs,
-            queue,
-            required_slot,
             tx,
             stop_flag,
             toggle_held,
@@ -982,22 +943,27 @@ mod linux_imp {
         } = params;
 
         let mut attempt = 0usize;
-        let session_path = loop {
+        let (session_path, mut bound, mut shortcut_signals) = loop {
+            let signals = match subscribe_portal_signals(&conn, PORTAL_GLOBAL_SHORTCUTS_IFACE) {
+                Ok(signals) => signals,
+                Err(err) => {
+                    on_issue(HotkeyRegistrationReport {
+                        outcome: RegistrationOutcome::Failed,
+                        slot: None,
+                        shortcut: String::new(),
+                        reason: err.to_string(),
+                    });
+                    return;
+                }
+            };
             match try_create_and_bind_portal_session(PortalSessionBindCtx {
                 conn: &conn,
                 specs: &specs,
-                queue: queue.as_ref(),
-                required_slot,
                 stop_flag: &stop_flag,
                 active_request_path: &active_request_path,
                 active_session_path: &active_session_path,
             }) {
-                Ok((path, partial_issues)) => {
-                    for issue in partial_issues {
-                        on_issue(issue);
-                    }
-                    break path;
-                }
+                Ok((path, ids)) => break (path, ids, signals),
                 Err(issue) => {
                     if let Ok(mut g) = active_request_path.lock() {
                         *g = None;
@@ -1037,13 +1003,32 @@ mod linux_imp {
             }
         };
 
-        let Ok(mut shortcut_signals) =
-            subscribe_portal_signals(&conn, PORTAL_GLOBAL_SHORTCUTS_IFACE)
-        else {
-            close_portal_object_best_effort(&conn, &session_path, PORTAL_SESSION_IFACE);
-            return;
+        let publish = |ids: &[String]| {
+            if stop_flag.load(Ordering::Acquire) {
+                return;
+            }
+            let requested: Vec<_> = specs
+                .iter()
+                .map(|s| (s.id, s.kind, s.spec.as_str()))
+                .collect();
+            let refs: Vec<_> = ids.iter().map(String::as_str).collect();
+            for spec in &specs {
+                if refs.contains(&spec.id) {
+                    on_issue(HotkeyRegistrationReport {
+                        outcome: RegistrationOutcome::Bound,
+                        slot: Some(spec.kind),
+                        shortcut: spec.spec.clone(),
+                        reason: String::new(),
+                    });
+                }
+            }
+            if let Ok(missing) = evaluate_portal_bound_shortcuts(&requested, &refs, 0) {
+                for report in missing {
+                    on_issue(report);
+                }
+            }
         };
-
+        publish(&bound);
         while !stop_flag.load(Ordering::Acquire) {
             let Some(msg_res) = shortcut_signals.next() else {
                 break;
@@ -1052,12 +1037,26 @@ mod linux_imp {
                 break;
             }
             let Ok(msg) = msg_res else {
-                continue;
+                break;
             };
             let header = msg.header();
             let Some(member) = header.member().map(|m| m.as_str()) else {
                 continue;
             };
+            if member == "ShortcutsChanged" {
+                if let Ok((path, entries)) = msg
+                    .body()
+                    .deserialize::<(OwnedObjectPath, ShortcutEntries)>()
+                    && path.as_str() == session_path
+                {
+                    bound = bound_ids(entries);
+                    if !bound.iter().any(|id| id == PORTAL_SHORTCUT_ID_TOGGLE) {
+                        toggle_held.store(false, Ordering::Release);
+                    }
+                    publish(&bound);
+                }
+                continue;
+            }
             let is_activated = match member {
                 "Activated" => true,
                 "Deactivated" => false,
@@ -1067,6 +1066,8 @@ mod linux_imp {
                 msg.body()
                     .deserialize::<(OwnedObjectPath, String, u64, HashMap<String, OwnedValue>)>()
                 && sess_obj.as_str() == session_path
+                && bound.contains(&shortcut_id)
+                && specs.iter().any(|s| s.id == shortcut_id)
             {
                 if shortcut_id == PORTAL_SHORTCUT_ID_TOGGLE {
                     toggle_held.store(is_activated, Ordering::Release);
@@ -1081,8 +1082,52 @@ mod linux_imp {
             }
         }
 
+        if !stop_flag.load(Ordering::Acquire) {
+            on_issue(HotkeyRegistrationReport {
+                outcome: RegistrationOutcome::Failed,
+                slot: None,
+                shortcut: String::new(),
+                reason: "Portal shortcut signal stream closed".to_owned(),
+            });
+        }
         toggle_held.store(false, Ordering::Release);
         close_portal_object_best_effort(&conn, &session_path, PORTAL_SESSION_IFACE);
         let _ = conn.close();
+    }
+}
+
+#[cfg(test)]
+mod binding_tests {
+    use super::*;
+    #[test]
+    fn portal_trigger_is_required_even_for_a_listed_id() {
+        assert!(!has_trigger(None));
+        assert!(!has_trigger(Some("  ")));
+        assert!(has_trigger(Some("Ctrl+F5")));
+    }
+    #[test]
+    fn portal_partial_binding_keeps_other_shortcuts_when_toggle_is_missing() {
+        let requested = [
+            (
+                PORTAL_SHORTCUT_ID_TOGGLE,
+                HotkeyEventKind::TogglePanelPressed,
+                "Ctrl+F5",
+            ),
+            (
+                PORTAL_SHORTCUT_ID_PAUSE,
+                HotkeyEventKind::TogglePausePressed,
+                "Ctrl+F7",
+            ),
+        ];
+        let result = evaluate_portal_bound_shortcuts(&requested, &[PORTAL_SHORTCUT_ID_PAUSE], 0);
+        assert!(
+            matches!(result,Ok(issues) if issues.len()==1 && issues[0].slot==Some(HotkeyEventKind::TogglePanelPressed))
+        );
+        for (code, word) in [(1, "cancelled"), (2, "rejected")] {
+            assert!(
+                evaluate_portal_bound_shortcuts(&requested[1..], &[], code)
+                    .is_err_and(|(slot, _, reason)| slot.is_none() && reason.contains(word))
+            );
+        }
     }
 }

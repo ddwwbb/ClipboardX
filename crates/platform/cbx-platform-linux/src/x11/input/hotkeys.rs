@@ -10,7 +10,7 @@ use std::{
 use cbx_domain::{HotkeyEventKind, PlatformError};
 use cbx_platform_shared::{
     CanonicalKey, GlobalHotkeyDispatchSlot, GlobalHotkeySlots, HotkeyDispatchGenerationGuard,
-    HotkeyRegistrationIssueCallback, HotkeySubscription, input::TimedHotkey,
+    HotkeyRegistrationReportCallback, HotkeySubscription, input::TimedHotkey,
     plan_and_register_global_hotkeys, resolve_hotkey_event, x11_keysym_for_key,
 };
 use crossbeam_channel::Receiver;
@@ -217,7 +217,7 @@ fn setup_error(e: impl std::fmt::Display) -> PlatformError {
 pub(super) fn register_global_hotkeys(
     slots: &GlobalHotkeySlots,
     required_slot: Option<HotkeyEventKind>,
-    on_issue: HotkeyRegistrationIssueCallback,
+    on_issue: HotkeyRegistrationReportCallback,
 ) -> Result<Box<dyn HotkeySubscription>, PlatformError> {
     crate::ffi::x11::init_x11_threads_if_available();
     let (conn, screen) = RustConnection::connect(None).map_err(setup_error)?;

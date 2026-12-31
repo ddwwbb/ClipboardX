@@ -5,7 +5,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use super::*;
 
 #[test]
-fn worker_owned_hotkey_subscription_bridges_non_send_handle_without_blocking_caller() {
+fn worker_owned_hotkey_subscription_bridges_non_send_handle_without_blocking_caller()
+-> std::io::Result<()> {
     struct NonSendStubSub {
         _not_send: Rc<()>,
         fired: AtomicBool,
@@ -51,7 +52,7 @@ fn worker_owned_hotkey_subscription_bridges_non_send_handle_without_blocking_cal
         move || {
             let _ = ready_tx.send(());
         },
-    );
+    )?;
 
     assert_eq!(proxy.poll_event(), None);
     assert!(!proxy.is_system_hook_active());
@@ -72,6 +73,7 @@ fn worker_owned_hotkey_subscription_bridges_non_send_handle_without_blocking_cal
         thread::sleep(Duration::from_millis(5));
     }
     assert!(dropped.load(Ordering::Acquire));
+    Ok(())
 }
 
 #[test]
@@ -279,7 +281,8 @@ fn counterexample_ocr_provider_cache_reuses_warm_instance_across_requests_and_dr
 }
 
 #[test]
-fn counterexample_worker_hotkey_subscription_push_callback_wakes_and_drains_queue() {
+fn counterexample_worker_hotkey_subscription_push_callback_wakes_and_drains_queue()
+-> std::io::Result<()> {
     use std::collections::VecDeque;
     use std::sync::atomic::AtomicUsize;
 
@@ -328,7 +331,7 @@ fn counterexample_worker_hotkey_subscription_push_callback_wakes_and_drains_queu
         move || {
             let _ = ready_tx.send(());
         },
-    );
+    )?;
     let wake_hits = Arc::new(AtomicUsize::new(0));
     let wake_hits_cb = Arc::clone(&wake_hits);
     assert!(proxy.set_wakeup_callback(Arc::new(move || {
@@ -366,6 +369,7 @@ fn counterexample_worker_hotkey_subscription_push_callback_wakes_and_drains_queu
         Some(HotkeyEventKind::TogglePausePressed)
     );
     assert_eq!(proxy.poll_event(), None);
+    Ok(())
 }
 
 #[test]

@@ -14,7 +14,7 @@ pub use cbx_platform_shared::HotkeyDispatchGenerationGuard;
 #[cfg(target_os = "linux")]
 use cbx_platform_shared::should_use_linux_wayland_backends_from_process;
 use cbx_platform_shared::{
-    ChordKey, GlobalHotkeySlots, HeldModifierKeys, HotkeyRegistrationIssueCallback,
+    ChordKey, GlobalHotkeySlots, HeldModifierKeys, HotkeyRegistrationReportCallback,
     HotkeySubscription, InputBackend, PasteShortcut, plan_modifier_aware_paste_steps,
 };
 
@@ -622,7 +622,7 @@ impl InputBackend for LinuxX11InputBackend {
         &self,
         slots: &GlobalHotkeySlots,
         required_slot: Option<HotkeyEventKind>,
-        on_issue: HotkeyRegistrationIssueCallback,
+        on_issue: HotkeyRegistrationReportCallback,
     ) -> Result<Box<dyn HotkeySubscription>, PlatformError> {
         #[cfg(target_os = "linux")]
         {
@@ -760,7 +760,7 @@ mod tests {
     -> Result<(), PlatformError> {
         let issues = Arc::new(Mutex::new(Vec::new()));
         let issues_sink = Arc::clone(&issues);
-        let cb: HotkeyRegistrationIssueCallback = Arc::new(move |issue| {
+        let cb: HotkeyRegistrationReportCallback = Arc::new(move |issue| {
             if let Ok(mut g) = issues_sink.lock() {
                 g.push(issue);
             }

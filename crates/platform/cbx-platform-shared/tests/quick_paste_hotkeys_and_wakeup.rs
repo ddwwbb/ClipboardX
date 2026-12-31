@@ -7,22 +7,22 @@ use cbx_domain::{
     AppConfig, HotkeyEventKind, PlatformError, QuickPasteHotkeyPrefix, SingleInstanceWakeup,
 };
 use cbx_platform_shared::{
-    FileWakeupInbox, GlobalHotkeySlots, HotkeyRegistrationIssue, HotkeyRegistrationIssueCallback,
+    FileWakeupInbox, GlobalHotkeySlots, HotkeyRegistrationReport, HotkeyRegistrationReportCallback,
     plan_and_register_global_hotkeys, resolve_hotkey_event, send_single_instance_wakeup,
     validate_global_hotkey_slots,
 };
 
-fn noop_issue_cb() -> HotkeyRegistrationIssueCallback {
+fn noop_issue_cb() -> HotkeyRegistrationReportCallback {
     Arc::new(|_| {})
 }
 
 fn recording_issue_cb() -> (
-    Arc<Mutex<Vec<HotkeyRegistrationIssue>>>,
-    HotkeyRegistrationIssueCallback,
+    Arc<Mutex<Vec<HotkeyRegistrationReport>>>,
+    HotkeyRegistrationReportCallback,
 ) {
     let sink = Arc::new(Mutex::new(Vec::new()));
     let cloned = Arc::clone(&sink);
-    let cb: HotkeyRegistrationIssueCallback = Arc::new(move |issue| {
+    let cb: HotkeyRegistrationReportCallback = Arc::new(move |issue| {
         if let Ok(mut guard) = cloned.lock() {
             guard.push(issue);
         }

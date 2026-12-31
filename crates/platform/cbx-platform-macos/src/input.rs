@@ -21,7 +21,7 @@ use cbx_platform_shared::{
     parse_hotkey_spec, resolve_hotkey_event,
 };
 use cbx_platform_shared::{
-    GlobalHotkeySlots, HotkeyModifiers, HotkeyRegistrationIssueCallback, HotkeySubscription,
+    GlobalHotkeySlots, HotkeyModifiers, HotkeyRegistrationReportCallback, HotkeySubscription,
     InputBackend, MACOS_VK_RETURN, MACOS_VK_TAB, PasteShortcut,
 };
 #[cfg(any(test, target_os = "macos"))]
@@ -308,7 +308,7 @@ impl Drop for MacosHotkeySubscription {
 fn register_hotkey_slots(
     slots: &GlobalHotkeySlots,
     required_slot: Option<HotkeyEventKind>,
-    on_issue: HotkeyRegistrationIssueCallback,
+    on_issue: HotkeyRegistrationReportCallback,
 ) -> Result<Box<dyn HotkeySubscription>, PlatformError> {
     let manager = GlobalHotKeyManager::new()
         .map_err(|err| PlatformError::hotkey(format!("init hotkey manager failed: {err}")))?;
@@ -364,7 +364,7 @@ fn register_hotkey_slots(
 fn plan_macos_hotkey_registration(
     slots: &GlobalHotkeySlots,
     required_slot: Option<HotkeyEventKind>,
-    on_issue: &HotkeyRegistrationIssueCallback,
+    on_issue: &HotkeyRegistrationReportCallback,
     mut register: impl FnMut(HotKey) -> Result<(), String>,
     rollback: impl FnMut(&[HotKey]),
 ) -> Result<SlotRegistrationPlan, PlatformError> {
@@ -563,7 +563,7 @@ impl InputBackend for MacosInputBackend {
         &self,
         slots: &GlobalHotkeySlots,
         required_slot: Option<HotkeyEventKind>,
-        on_issue: HotkeyRegistrationIssueCallback,
+        on_issue: HotkeyRegistrationReportCallback,
     ) -> Result<Box<dyn HotkeySubscription>, PlatformError> {
         register_hotkey_slots(slots, required_slot, on_issue)
     }
@@ -619,7 +619,7 @@ impl InputBackend for MacosInputBackend {
         &self,
         _slots: &GlobalHotkeySlots,
         _required_slot: Option<HotkeyEventKind>,
-        _on_issue: HotkeyRegistrationIssueCallback,
+        _on_issue: HotkeyRegistrationReportCallback,
     ) -> Result<Box<dyn HotkeySubscription>, PlatformError> {
         Err(PlatformError::unsupported(
             "macOS input backend requires macOS".to_owned(),
@@ -632,7 +632,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use cbx_domain::QuickPasteHotkeyPrefix;
-    use cbx_platform_shared::{HotkeyRegistrationIssue, resolve_hotkey_event};
+    use cbx_platform_shared::{HotkeyRegistrationReport, resolve_hotkey_event};
 
     use super::*;
 
@@ -775,9 +775,9 @@ mod tests {
                 reserved
             ));
             let mut attempts = Vec::new();
-            let issues = Arc::new(Mutex::new(Vec::<HotkeyRegistrationIssue>::new()));
+            let issues = Arc::new(Mutex::new(Vec::<HotkeyRegistrationReport>::new()));
             let sink = Arc::clone(&issues);
-            let note_issue: HotkeyRegistrationIssueCallback = Arc::new(move |issue| {
+            let note_issue: HotkeyRegistrationReportCallback = Arc::new(move |issue| {
                 if let Ok(mut issues) = sink.lock() {
                     issues.push(issue);
                 }
@@ -828,9 +828,9 @@ mod tests {
     #[test]
     fn macos_four_slot_planner_disables_windows_hook_fallback_and_tolerates_queue_conflict()
     -> Result<(), PlatformError> {
-        let issues: Arc<Mutex<Vec<HotkeyRegistrationIssue>>> = Arc::new(Mutex::new(Vec::new()));
+        let issues: Arc<Mutex<Vec<HotkeyRegistrationReport>>> = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&issues);
-        let cb: HotkeyRegistrationIssueCallback = Arc::new(move |issue| {
+        let cb: HotkeyRegistrationReportCallback = Arc::new(move |issue| {
             if let Ok(mut guard) = sink.lock() {
                 guard.push(issue);
             }

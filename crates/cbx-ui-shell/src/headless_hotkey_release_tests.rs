@@ -20,7 +20,7 @@ mod tests {
     use cbx_host::runtime::AppRuntime;
     use cbx_host::test_support::IsolatedTestDir;
     use cbx_platform::{
-        GlobalHotkeySlots, HotkeyRegistrationIssueCallback, HotkeyReleaseEvent, HotkeyReleaseSink,
+        GlobalHotkeySlots, HotkeyRegistrationReportCallback, HotkeyReleaseEvent, HotkeyReleaseSink,
         HotkeySubscription, InputBackend, PasteShortcut, PlatformBackends, PlatformBundle,
     };
     use cbx_ui_core::test_support::acquire_headless_ui_test_lock;
@@ -184,7 +184,7 @@ mod tests {
             &self,
             _slots: &GlobalHotkeySlots,
             _required_slot: Option<HotkeyEventKind>,
-            _on_issue: HotkeyRegistrationIssueCallback,
+            _on_issue: HotkeyRegistrationReportCallback,
         ) -> Result<Box<dyn HotkeySubscription>, PlatformError> {
             Ok(Box::new(MockHotkeySub {
                 state: Arc::clone(&self.state),

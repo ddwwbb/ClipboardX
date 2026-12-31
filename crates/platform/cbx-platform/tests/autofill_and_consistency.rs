@@ -18,7 +18,7 @@ use cbx_domain::{NativeDragData, NativeDragOutcome};
 use cbx_platform::{
     AutofillTargetDriver, CaptureGate, ClipboardBackend, ClipboardWatchSubscription,
     ClipboardWriteReceipt, DesktopBackend, DisplayBackend, DragBackend, ForegroundWindowProbe,
-    HotkeyRegistrationIssueCallback, HotkeySubscription, InputBackend, OrdinaryPasteDispatch,
+    HotkeyRegistrationReportCallback, HotkeySubscription, InputBackend, OrdinaryPasteDispatch,
     PasteShortcut, PlatformBackends, PlatformBundle, SelfWriteSuppressor, ShutdownFlushHook,
     ShutdownHookGuard, SystemBackend, TrayController, WindowFocusBackend, WindowFrameBackend,
 };
@@ -354,7 +354,7 @@ impl InputBackend for MockBackend {
         &self,
         _: &cbx_platform_shared::GlobalHotkeySlots,
         _: Option<HotkeyEventKind>,
-        _: HotkeyRegistrationIssueCallback,
+        _: HotkeyRegistrationReportCallback,
     ) -> Result<Box<dyn HotkeySubscription>, PlatformError> {
         Err(PlatformError::unsupported("mock".to_owned()))
     }

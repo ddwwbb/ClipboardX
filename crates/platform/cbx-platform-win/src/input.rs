@@ -9,7 +9,7 @@ use cbx_domain::{
 };
 use cbx_domain::{HotkeyEventKind, MouseTriggerButton, PlatformError, SimulatedKey};
 use cbx_platform_shared::{
-    GlobalHotkeySlots, HotkeyRegistrationIssueCallback, HotkeySubscription, InputBackend,
+    GlobalHotkeySlots, HotkeyRegistrationReportCallback, HotkeySubscription, InputBackend,
     PasteShortcut,
 };
 #[cfg(target_os = "windows")]
@@ -294,7 +294,7 @@ impl InputBackend for WinInputBackend {
         &self,
         slots: &GlobalHotkeySlots,
         required_slot: Option<HotkeyEventKind>,
-        on_issue: HotkeyRegistrationIssueCallback,
+        on_issue: HotkeyRegistrationReportCallback,
     ) -> Result<Box<dyn HotkeySubscription>, PlatformError> {
         win_hotkey::register_global_hotkeys(slots, required_slot, on_issue)
     }
@@ -407,7 +407,7 @@ impl InputBackend for WinInputBackend {
         &self,
         _slots: &GlobalHotkeySlots,
         _required_slot: Option<HotkeyEventKind>,
-        _on_issue: HotkeyRegistrationIssueCallback,
+        _on_issue: HotkeyRegistrationReportCallback,
     ) -> Result<Box<dyn HotkeySubscription>, PlatformError> {
         Err(PlatformError::unsupported(
             "Windows input backend is unavailable on non-Windows targets".to_owned(),

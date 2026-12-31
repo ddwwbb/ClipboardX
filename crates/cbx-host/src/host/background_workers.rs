@@ -82,7 +82,10 @@ pub struct WorkerOwnedHotkeySubscription {
 }
 
 impl WorkerOwnedHotkeySubscription {
-    pub fn spawn<F>(register_fn: F, on_ready: impl FnOnce() + Send + 'static) -> Self
+    pub fn spawn<F>(
+        register_fn: F,
+        on_ready: impl FnOnce() + Send + 'static,
+    ) -> std::io::Result<Self>
     where
         F: FnOnce() -> Result<Box<dyn HotkeySubscription>, cbx_domain::PlatformError>
             + Send
@@ -100,7 +103,7 @@ impl WorkerOwnedHotkeySubscription {
         let wakeup_worker = Arc::clone(&wakeup);
         let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerHotkeyCommand>();
 
-        if let Err(err) = thread::Builder::new()
+        thread::Builder::new()
             .name("clipboardx-portal-hotkey-init".to_owned())
             .spawn(move || {
                 let sub = match register_fn() {
@@ -110,6 +113,7 @@ impl WorkerOwnedHotkeySubscription {
                             error = %err,
                             "asynchronous global hotkey registration partially unavailable"
                         );
+                        on_ready();
                         return;
                     }
                 };
@@ -166,22 +170,15 @@ impl WorkerOwnedHotkeySubscription {
                     }
                 }
                 drop(sub);
-            })
-        {
-            tracing::warn!(
-                error = %err,
-                "failed to spawn portal global hotkey registration worker thread"
-            );
-        }
-
-        Self {
+            })?;
+        Ok(Self {
             ready,
             hook_active,
             push_supported,
             pending_event,
             wakeup,
             cmd_tx: Mutex::new(cmd_tx),
-        }
+        })
     }
 }
 
