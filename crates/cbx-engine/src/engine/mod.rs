@@ -94,7 +94,7 @@ pub struct CoreEngine {
     pub(super) groups_cache: Arc<[Group]>,
     pub(super) tags_cache: Arc<[TagSummary]>,
     pub(super) pending_eviction_cache: PendingEvictionStats,
-    pub(super) first_screen_redaction_cache: HashMap<ClipItemId, (u64, Option<String>)>,
+    pub(super) first_screen_redaction_cache: HashMap<ClipItemId, (u64, Option<String>, bool)>,
     pub(super) snapshot_cell: Arc<ArcSwap<RenderSnapshot>>,
     pub(super) first_screen_cell: Arc<ArcSwap<FirstScreenProjection>>,
     pub(super) revocation_gate: Arc<SnapshotRevocationGate>,
@@ -825,23 +825,28 @@ impl CoreEngine {
             if self.revocation_gate.is_clip_suppressed(summary.id) {
                 continue;
             }
-            let redacted = if mask_sensitive {
+            let (redacted, sensitive_ocr) = if mask_sensitive {
                 let fp = first_screen_redaction_fingerprint(&summary);
-                let computed = match self.first_screen_redaction_cache.get(&summary.id) {
-                    Some((cached_fp, cached_redacted)) if *cached_fp == fp => {
-                        cached_redacted.clone()
-                    }
-                    _ => redact_summary_if_sensitive(&summary, true),
+                let entry = match self.first_screen_redaction_cache.get(&summary.id) {
+                    Some(cached) if cached.0 == fp => cached.clone(),
+                    _ => (
+                        fp,
+                        redact_summary_if_sensitive(&summary, true),
+                        cbx_content::redaction::sensitive_ocr(&summary.ocr_text),
+                    ),
                 };
-                next_redaction_cache.insert(summary.id, (fp, computed.clone()));
-                computed
+                let result = (entry.1.clone(), entry.2);
+                next_redaction_cache.insert(summary.id, entry);
+                result
             } else {
-                None
+                (None, false)
             };
-            projected_rows.push(project_summary_for_first_screen(
-                &summary,
-                redacted.as_deref(),
-            ));
+            let mut safe = project_summary_for_first_screen(&summary, redacted.as_deref());
+            if sensitive_ocr {
+                safe.ocr_text = String::new();
+                safe.match_snippet = None;
+            }
+            projected_rows.push(safe);
         }
         self.first_screen_redaction_cache = next_redaction_cache;
         let data_rev = DataRevision(self.data_revision);
@@ -1249,6 +1254,7 @@ fn first_screen_redaction_fingerprint(summary: &ClipSummary) -> u64 {
     };
     feed(&mut hash, summary.content_hash.as_bytes());
     feed(&mut hash, summary.preview_text.as_bytes());
+    feed(&mut hash, summary.ocr_text.as_bytes());
     if let Some(dt) = summary.derived_text.as_deref() {
         feed(&mut hash, &[1]);
         feed(&mut hash, dt.as_bytes());

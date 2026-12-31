@@ -450,3 +450,49 @@ fn ingest_eviction_restore_and_first_screen_redaction_cache_stay_consistent()
     );
     Ok(())
 }
+
+#[test]
+fn sensitive_image_ocr_never_enters_masked_first_screen() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = TempDirGuard::new("masked-ocr")?;
+    let mut engine = open_test_engine(dir.path(), b"ImageOCR#2026")?;
+    let mut cfg = AppConfig::default();
+    cfg.portable.mask_sensitive_preview = true;
+    engine.update_config(cfg.clone())?;
+    let id = engine
+        .ingest_event(CapturedClipboardEvent {
+            payload: ClipboardPayload::Image {
+                png_bytes: include_bytes!("../../../assets/brand/tray_icon_64.png").to_vec(),
+                width: 64,
+                height: 64,
+            },
+            native_formats: vec![],
+            source_app_name: None,
+            source_app_id: None,
+            source_window_title: None,
+            captured_at_ms: 1_766_000_001_000,
+        })?
+        .ok_or("image missing")?;
+    engine.update_ocr_text(id, "ordinary caption")?;
+    let plain = engine.current_first_screen();
+    assert_eq!(plain.clips[0].ocr_text, "ordinary caption");
+    let secret = "ghp_AbCdEfGhIjKlMnOpQrStUvWxYz1234567890";
+    for raw in [
+        secret,
+        "Your verification code is 123456",
+        "password=ExamplePassw0rd!",
+    ] {
+        engine.update_ocr_text(id, raw)?;
+        let safe = engine.current_first_screen();
+        assert!(safe.clips[0].ocr_text.is_empty());
+        assert_eq!(safe.clips[0].preview_text, plain.clips[0].preview_text);
+        assert_eq!(engine.load_cold_clip(id)?.summary.ocr_text, raw);
+    }
+    cfg.portable.mask_sensitive_preview = false;
+    engine.update_config(cfg)?;
+    assert_eq!(
+        engine.current_first_screen().clips[0].ocr_text,
+        "password=ExamplePassw0rd!"
+    );
+    Ok(())
+}

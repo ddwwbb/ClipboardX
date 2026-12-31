@@ -186,6 +186,7 @@ struct ImageCanvasView<'a> {
 struct ImageOcrView<'a> {
     item_id: ClipItemId,
     ocr_text: &'a str,
+    display_ocr: &'a str,
     has_ocr: bool,
     ocr_copied: bool,
     ocr_running: bool,
@@ -243,6 +244,7 @@ pub(super) fn render_image_main(
     let ocr_view = ImageOcrView {
         item_id: item.summary.id,
         ocr_text: &ocr_text,
+        display_ocr: prep.display_ocr(&ocr_text, props.mask_sensitive && !props.reveal_sensitive),
         has_ocr,
         ocr_copied,
         ocr_running: props.ocr_running,
@@ -656,7 +658,7 @@ fn render_image_ocr_subcard(view: &ImageOcrView<'_>) -> AnyElement {
                     palette.text_muted
                 })
                 .child(if has_ocr {
-                    ocr_text.to_owned()
+                    view.display_ocr.to_owned()
                 } else if ocr_running {
                     cbx_config::t!("preview.ocr_running").to_string()
                 } else if !ocr_enabled {

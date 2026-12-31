@@ -155,6 +155,7 @@ fn row_display_fingerprint(
     fnv1a_feed_bytes(&mut hash, summary.content_hash.as_bytes());
     fnv1a_feed_bytes(&mut hash, summary.preview_text.as_bytes());
     fnv1a_feed_bytes(&mut hash, summary.alias.as_bytes());
+    fnv1a_feed_bytes(&mut hash, summary.ocr_text.as_bytes());
     if let Some(dt) = summary.derived_text.as_deref() {
         fnv1a_feed_bytes(&mut hash, &[1]);
         fnv1a_feed_bytes(&mut hash, dt.as_bytes());
@@ -231,7 +232,9 @@ pub fn resolve_display_preview_with_mode(
     } else {
         None
     };
-    let is_sensitive = redaction.is_some();
+    let is_sensitive = redaction.is_some()
+        || ((mask_sensitive || detect_sensitivity)
+            && cbx_content::redaction::sensitive_ocr(&summary.ocr_text));
     let alias_trimmed = summary.alias.trim();
     if !alias_trimmed.is_empty() {
         return (alias_trimmed.to_owned(), is_sensitive);
@@ -313,7 +316,9 @@ pub fn build_two_line_meta_parts(
     let source = summary.source_app_name.as_deref().unwrap_or("System");
     let rel_time = format_relative_time(summary.updated_at_ms);
 
-    if let Some(snippet) = summary.match_snippet.as_deref() {
+    if let Some(snippet) = summary.match_snippet.as_deref()
+        && !(mask_sensitive && is_sensitive_row && !summary.ocr_text.is_empty())
+    {
         if !mask_sensitive {
             return (format!("{source} · {snippet}"), rel_time, true);
         }
@@ -1013,6 +1018,24 @@ mod tests {
         assert_eq!(
             resolve_display_preview(&derived_row, false).0,
             "联系手机 13812345678"
+        );
+    }
+
+    #[test]
+    fn sensitive_image_ocr_invalidates_row_display_cache_and_hides_snippets() {
+        let mut row = dummy_clip_item(10, 0).summary;
+        row.kind = ClipKind::Image;
+        row.preview_text = "Screenshot".into();
+        let mut cache = BoundedRowDisplayCache::new();
+        assert!(!cache.resolve(&row, true, false).1);
+        row.ocr_text = "ghp_AbCdEfGhIjKlMnOpQrStUvWxYz1234567890".into();
+        row.match_snippet = Some("AbCdEfGhIjKl".into());
+        let (_, sensitive) = cache.resolve(&row, true, false);
+        assert!(sensitive);
+        assert!(
+            !build_two_line_meta_parts(&row, None, true, sensitive)
+                .0
+                .contains("AbCdEfGhIjKl")
         );
     }
 

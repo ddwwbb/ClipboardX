@@ -187,6 +187,15 @@ pub fn redact_preview_text(raw: &str) -> Option<PreviewRedaction> {
         .redact(raw)
 }
 
+/// Inspect the complete OCR result independently of the image caption. A partial
+/// snippet can lose the assignment name or OTP context, so hide the entire field.
+pub fn sensitive_ocr(text: &str) -> bool {
+    !text.is_empty()
+        && (redact_preview_text(text).is_some()
+            || crate::detect_sensitive_credential(text).is_some()
+            || cbx_domain::detect_otp_code(text).is_some())
+}
+
 /// Normalizes, deduplicates, and merges candidate spans into non-overlapping UTF-8-safe ranges
 /// and synthesizes the partial-redaction display string.
 pub fn build_preview_redaction(

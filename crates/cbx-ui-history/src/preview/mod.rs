@@ -165,9 +165,18 @@ pub struct PreparedPreview {
     pub base64_raw_truncated: String,
     pub source_window_title: Option<String>,
     pub semantic: SemanticInsights,
+    pub sensitive_ocr: bool,
 }
 
 impl PreparedPreview {
+    pub(super) fn display_ocr<'a>(&self, raw: &'a str, mask: bool) -> &'a str {
+        if mask && self.sensitive_ocr {
+            "••••••••"
+        } else {
+            raw
+        }
+    }
+
     pub fn from_item(item: &ClipItem) -> Self {
         let meta: serde_json::Value =
             serde_json::from_str(&item.summary.meta_json).unwrap_or_default();
@@ -192,6 +201,7 @@ impl PreparedPreview {
             };
 
         let mut prep = Self {
+            sensitive_ocr: cbx_content::redaction::sensitive_ocr(&item.summary.ocr_text),
             item_id: item.summary.id,
             char_count,
             line_count,
@@ -798,6 +808,15 @@ mod tests {
             formats: Vec::new(),
         };
 
+        let mut image = make_item("Screenshot", SmartSubtype::Plain);
+        image.summary.kind = ClipKind::Image;
+        image.summary.ocr_text = "Your verification code is 123456".into();
+        let prep = PreparedPreview::from_item(&image);
+        assert_eq!(prep.display_ocr(&image.summary.ocr_text, true), "••••••••");
+        assert_eq!(
+            prep.display_ocr(&image.summary.ocr_text, false),
+            "Your verification code is 123456"
+        );
         let cron_prep = PreparedPreview::from_item(&make_item("0 9 * * 1-5", SmartSubtype::Plain));
         assert!(cron_prep.semantic.cron.is_some());
 
