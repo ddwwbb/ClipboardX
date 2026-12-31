@@ -601,3 +601,63 @@ fn hidden_shrink_preserves_full_vault_timeout_state_while_freeing_history_rows()
     assert!(shrunk_expired.clips.is_empty());
     Ok(())
 }
+
+#[test]
+fn hidden_shrink_never_republishes_revoked_vault_as_unlocked()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDirGuard::new("hidden-shrink-vault-revoked")?;
+    let blobs = Arc::new(BlobStore::new(dir.path().join("blobs"))?);
+    let store = HistoryStore::open(&dir.path().join("history.db"), blobs)?;
+    let vault_store = VaultStore::new(dir.path().join("vault.db"));
+    vault_store.set_lock_config(VaultUnlockPolicy::PromptWithTimeout, 15);
+    vault_store.init_with_passphrase(b"VaultRevokePass#2026", None)?;
+    let vault_service = VaultService::new(
+        vault_store,
+        Arc::new(OsSecretStore::local_file_only(dir.path().to_path_buf())),
+    );
+    let mut cfg = AppConfig::default();
+    cfg.local.vault_unlock_policy = VaultUnlockPolicy::PromptWithTimeout;
+    cfg.local.vault_timeout_minutes = 15;
+    let mut engine =
+        CoreEngine::new_for_policy(cbx_domain::ProductPolicy::FULL, store, vault_service, cfg)?;
+
+    engine.create_text_item("history payload before revocation", "", None)?;
+    engine.create_vault_entry(&VaultEntryDraft {
+        title: "Bank".to_owned(),
+        username: "user@example.com".to_owned(),
+        password: "secret-password".to_owned(),
+        login_url: "https://bank.example.com".to_owned(),
+        category: VaultCategory::Work,
+        totp_secret: String::new(),
+        note: String::new(),
+        auto_submit: false,
+    })?;
+    let epoch_before = engine.current_snapshot().vault_epoch;
+    assert!(engine.current_snapshot().vault_unlocked);
+
+    // Hide, then simulate lock_vault_with_reason_receipt() bumping vault_epoch before the actor
+    // has drained ControlCommand::LockVault (so the underlying vault is still unlocked).
+    engine.set_ui_visible(false)?;
+    let revoked_epoch = engine.snapshot_handle().gate().bump_vault_epoch();
+    assert!(revoked_epoch > epoch_before);
+    assert!(engine.is_vault_unlocked());
+
+    engine.shrink_memory();
+    let standby = engine.current_snapshot();
+    assert!(
+        !standby.vault_unlocked,
+        "hidden shrink must never republish a revoked vault session as unlocked"
+    );
+    assert_eq!(
+        standby.vault_epoch, revoked_epoch,
+        "hidden shrink must reuse the revocation epoch without double-bumping"
+    );
+    assert!(standby.vault_rows.is_empty());
+    assert!(standby.clips.is_empty());
+    // Underlying vault stays unlocked until drain_pending_lock_vault() locks it.
+    assert!(engine.is_vault_unlocked());
+    engine.lock_vault()?;
+    assert!(!engine.is_vault_unlocked());
+    assert!(!engine.current_snapshot().vault_unlocked);
+    Ok(())
+}

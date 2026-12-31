@@ -453,11 +453,11 @@ impl CoreEngine {
         self.vault.shrink_memory();
         if !self.ui_visible {
             self.view_filter.limit = self.view_filter.limit.min(DEFAULT_SNAPSHOT_QUERY_LIMIT);
-            let expired = self.store_standby_snapshot();
-            if expired {
+            let outcome = self.store_standby_snapshot();
+            if outcome != vault::StandbyVaultOutcome::Unchanged {
                 self.publish_first_screen_projection();
             }
-            return expired;
+            return outcome == vault::StandbyVaultOutcome::Expired;
         }
         false
     }

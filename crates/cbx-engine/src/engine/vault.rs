@@ -6,6 +6,13 @@ use cbx_domain::{
 
 use super::{CoreEngine, MutationEffects};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StandbyVaultOutcome {
+    Unchanged,
+    Expired,
+    RevokedInFlight,
+}
+
 impl CoreEngine {
     pub(crate) fn adopt_vault_policy(&mut self, config: &AppConfig) -> bool {
         self.config.local.vault_unlock_policy = config.local.vault_unlock_policy;
@@ -18,22 +25,32 @@ impl CoreEngine {
 
     /// Replaces `snapshot_cell` with a row-free standby snapshot while keeping authoritative
     /// vault flags so background timeout sweeps keep running while hidden.
-    /// Returns `true` when an unlocked snapshot transitioned to locked/expired.
-    pub(super) fn store_standby_snapshot(&mut self) -> bool {
+    /// When `vault_epoch` moved ahead of `prior` (revocation already fired before the actor
+    /// drained `LockVault`), force `vault_unlocked = false` without double-bumping the epoch.
+    pub(super) fn store_standby_snapshot(&mut self) -> StandbyVaultOutcome {
         self.snapshot_dirty = true;
-        let mut expired = false;
+        let mut outcome = StandbyVaultOutcome::Unchanged;
         let gate = std::sync::Arc::clone(&self.revocation_gate);
         gate.with_vault_transition_lock(|| {
             let prior = self.snapshot_cell.load();
             let current_vault_epoch = gate.current_epochs().vault;
             let vault_exists = self.vault.exists();
             let vault_has_passphrase = self.vault.has_passphrase_envelope();
-            let vault_unlocked = self.vault.is_unlocked();
-            if !vault_unlocked && prior.vault_unlocked && prior.vault_epoch == current_vault_epoch {
+            let raw_vault_unlocked = self.vault.is_unlocked();
+            let vault_unlocked = if prior.vault_epoch != current_vault_epoch {
+                if prior.vault_unlocked || raw_vault_unlocked {
+                    self.clear_vault_rows_cache();
+                }
+                outcome = StandbyVaultOutcome::RevokedInFlight;
+                false
+            } else if !raw_vault_unlocked && prior.vault_unlocked {
                 gate.bump_vault_epoch();
                 self.clear_vault_rows_cache();
-                expired = true;
-            }
+                outcome = StandbyVaultOutcome::Expired;
+                false
+            } else {
+                raw_vault_unlocked
+            };
             let epochs = gate.current_epochs();
             let mut standby = cbx_domain::RenderSnapshot::empty();
             standby.dataset_epoch = epochs.dataset;
@@ -46,7 +63,7 @@ impl CoreEngine {
             standby.vault_unlocked = vault_unlocked;
             self.snapshot_cell.store(std::sync::Arc::new(standby));
         });
-        expired
+        outcome
     }
 
     /// Passively checks whether the active vault session has timed out, zeroing its DEK and
