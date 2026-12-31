@@ -109,6 +109,7 @@ preview:
   save_and_paste: "保存并粘贴"
   idle_title: "悬停或点击左侧条目预览"
   idle_hint: "左键单击直接粘贴 · 右键更多操作"
+  idle_hint_dual_preview: "单击预览 · 双击粘贴 · 右键更多操作"
   image_loading: "图片加载中..."
   original_unavailable: "无法显示原图，可另存查看"
   semantic_cron: "定时表达式"

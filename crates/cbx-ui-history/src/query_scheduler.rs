@@ -859,6 +859,7 @@ impl HistoryPanel {
                 0
             };
             self.image_load_attempted = None;
+            self.image_load_failed = None;
             self.warm_visible_thumbnails(start, cx);
             self.load_preview_entry(cx);
         }
@@ -916,6 +917,8 @@ impl HistoryPanel {
             }
         }
         self.replace_cached_image(None, false);
+        self.image_load_attempted = None;
+        self.image_load_failed = None;
         self.image_viewport.reset();
         if self.is_slim {
             (self.on_request)(PanelRequest::HoverPreview(None));

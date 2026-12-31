@@ -109,6 +109,7 @@ preview:
   save_and_paste: "Save & Paste"
   idle_title: "Hover or click an item to preview"
   idle_hint: "Left-click to paste · Right-click for more"
+  idle_hint_dual_preview: "Click to preview · Double-click to paste · Right-click for more"
   image_loading: "Loading image..."
   original_unavailable: "Original preview unavailable. Save the image to open it."
   semantic_cron: "Cron Schedule"

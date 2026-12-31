@@ -34,6 +34,7 @@ fn pause(barrier: &InjectionBarrier) {
 struct TestDesktop {
     target: AtomicIsize,
     trusted: AtomicBool,
+    auto_paste_supported: AtomicBool,
     foreground_capture: AtomicBool,
     deliveries: Mutex<Vec<ForegroundWindowToken>>,
     blocked_injection: InjectionBarrier,
@@ -116,6 +117,7 @@ impl InputBackend for TestDesktop {
 impl SystemBackend for TestDesktop {
     fn detect_capabilities(&self) -> PlatformCapabilities {
         let mut caps = PlatformCapabilities::windows_desktop();
+        caps.auto_paste = self.auto_paste_supported.load(Ordering::Acquire);
         caps.accessibility_granted = self.trusted.load(Ordering::Acquire);
         caps.foreground_window_capture = self.foreground_capture.load(Ordering::Acquire);
         caps
@@ -161,6 +163,7 @@ fn isolated_target_runtime(
     let desktop = Arc::new(TestDesktop {
         target: AtomicIsize::new(alpha.0),
         trusted: AtomicBool::new(true),
+        auto_paste_supported: AtomicBool::new(true),
         foreground_capture: AtomicBool::new(true),
         deliveries: Mutex::new(Vec::new()),
         blocked_injection: Mutex::new(None),
@@ -483,6 +486,73 @@ fn isolated_stage_one_and_stage_two_reject_stale_wrong_or_revoked_targets() {
         .expect("UI returned before native send resumed");
     flush(&runtime);
     assert_eq!(desktop.deliveries.lock().expect("delivery trace").len(), 4);
+
+    runtime.shutdown_gracefully();
+}
+
+#[test]
+fn unsupported_auto_paste_emits_manual_paste_toast_while_copy_only_stays_silent() {
+    let _lock = acquire_headless_ui_test_lock();
+    let directory = IsolatedTestDir::new("unsupported_auto_paste_toast");
+    let alpha = ForegroundWindowToken(1);
+    let (runtime, desktop) = isolated_target_runtime(&directory, alpha);
+    desktop.auto_paste_supported.store(false, Ordering::Release);
+    desktop.trusted.store(true, Ordering::Release);
+    runtime.update_config(|cfg| cfg.portable.paste_mode = cbx_domain::PasteActionMode::AutoPaste);
+    crate::test_support::ingest_text(
+        &runtime,
+        "manual-paste-fallback-item",
+        "Editor",
+        1_700_000_201_000,
+    );
+    let _ = runtime.engine.sync_barrier();
+
+    // 1. Out-of-panel quick-paste slot on unsupported platform writes clipboard and pushes
+    //    `footer.manual_paste` toast without injecting keystrokes.
+    runtime.execute_quick_paste_slot(1, None);
+    flush(&runtime);
+    assert_eq!(
+        runtime.take_pending_toast().as_deref(),
+        Some(cbx_config::t!("footer.manual_paste").as_ref())
+    );
+    assert!(
+        desktop
+            .deliveries
+            .lock()
+            .expect("delivery trace")
+            .is_empty()
+    );
+
+    // 2. Panel paste dispatch in AutoPaste mode emits `footer.manual_paste` toast.
+    let origin = runtime.pending_paste_handoff();
+    let dispatched = runtime.handle_auto_paste_dispatch(
+        false,
+        cbx_domain::PasteActionMode::AutoPaste,
+        origin,
+        Some(alpha),
+        "panel-paste",
+    );
+    assert!(!dispatched);
+    assert_eq!(
+        runtime.take_pending_toast().as_deref(),
+        Some(cbx_config::t!("footer.manual_paste").as_ref())
+    );
+
+    // 3. Explicit CopyOnly mode (both panel dispatch and quick-paste slot) must stay silent.
+    let origin = runtime.pending_paste_handoff();
+    assert!(!runtime.handle_auto_paste_dispatch(
+        true,
+        cbx_domain::PasteActionMode::AutoPaste,
+        origin,
+        Some(alpha),
+        "panel-copy-only",
+    ));
+    assert_eq!(runtime.take_pending_toast(), None);
+
+    runtime.update_config(|cfg| cfg.portable.paste_mode = cbx_domain::PasteActionMode::CopyOnly);
+    runtime.execute_quick_paste_slot(1, None);
+    flush(&runtime);
+    assert_eq!(runtime.take_pending_toast(), None);
 
     runtime.shutdown_gracefully();
 }

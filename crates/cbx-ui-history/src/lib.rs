@@ -423,6 +423,10 @@ pub struct HistoryPanel {
         ClipItemId,
         cbx_ui_core::image_registry::ImagePreviewLoadTier,
     )>,
+    pub(crate) image_load_failed: Option<(
+        ClipItemId,
+        cbx_ui_core::image_registry::ImagePreviewLoadTier,
+    )>,
     pub(crate) last_panel_height: f32,
     pub(crate) copied_feedback: Option<(String, Instant)>,
     pub(crate) copied_clear_task: Option<Task<()>>,
@@ -711,6 +715,7 @@ impl HistoryPanel {
             cached_image: None,
             cached_image_full_res: false,
             image_load_attempted: None,
+            image_load_failed: None,
             last_panel_height: cfg.effective_window_height(),
             copied_feedback: None,
             copied_clear_task: None,

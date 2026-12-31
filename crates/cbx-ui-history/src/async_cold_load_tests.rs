@@ -86,6 +86,7 @@ mod tests {
         pub(crate) peak_inflight_cold_reads: AtomicUsize,
         pub(crate) fail_next_queue_full: AtomicBool,
         pub(crate) fail_next_read_error: AtomicBool,
+        pub(crate) fail_image_blob_reads: AtomicBool,
         pub(crate) on_cold_clip_read: Mutex<Option<ColdReadHook>>,
         pub(crate) per_clip_gates: Mutex<HashMap<ClipItemId, Arc<ColdReadGate>>>,
     }
@@ -103,6 +104,7 @@ mod tests {
                 peak_inflight_cold_reads: AtomicUsize::new(0),
                 fail_next_queue_full: AtomicBool::new(false),
                 fail_next_read_error: AtomicBool::new(false),
+                fail_image_blob_reads: AtomicBool::new(false),
                 on_cold_clip_read: Mutex::new(None),
                 per_clip_gates: Mutex::new(HashMap::new()),
             })
@@ -241,6 +243,9 @@ mod tests {
             id: cbx_domain::ClipItemId,
             hash: String,
         ) -> Result<Option<Vec<u8>>, cbx_domain::ClipboardXError> {
+            if self.faults.fail_image_blob_reads.load(Ordering::Acquire) {
+                return Ok(None);
+            }
             self.inner.load_preview_source(id, hash)
         }
         fn load_blob_png(&self, blob_ref: String) -> Result<Vec<u8>, ClipboardXError> {
@@ -252,6 +257,11 @@ mod tests {
                 self.faults
                     .async_bg_blob_png_calls
                     .fetch_add(1, Ordering::AcqRel);
+            }
+            if self.faults.fail_image_blob_reads.load(Ordering::Acquire) {
+                return Err(ClipboardXError::Storage(StorageError::database(
+                    "simulated missing image blob".to_owned(),
+                )));
             }
             self.inner.load_blob_png(blob_ref)
         }
@@ -1072,6 +1082,126 @@ mod tests {
             "in-flight cold reads exceeded registered bound: {}",
             faults.peak_inflight_cold_reads.load(Ordering::Acquire)
         );
+
+        runtime.history().shutdown();
+    }
+
+    #[gpui_kit::test]
+    fn missing_or_corrupt_image_blob_sets_image_load_failed_separately_from_cold_read_error(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let _serial_guard = acquire_headless_ui_test_lock();
+        cx.update(gpui_kit::init);
+        let dir = IsolatedTestDir::new("image_decode_failure_state");
+        let root = dir.path();
+        let paths = cbx_config::AppPaths::from_root_with_meta(
+            root.clone(),
+            root,
+            cbx_config::DataDirSource::Portable,
+        );
+        let Ok(runtime) = AppRuntime::new_for_headless_ui_test_with_paths(paths) else {
+            panic!("failed to construct headless runtime");
+        };
+        runtime.config().update_config(|c| {
+            c.window.is_compact_mode = false;
+        });
+
+        let png = include_bytes!("../../../assets/brand/tray_icon_64.png").to_vec();
+        let _ = runtime.history().ingest_event(CapturedClipboardEvent {
+            payload: ClipboardPayload::Image {
+                png_bytes: png,
+                width: 64,
+                height: 64,
+            },
+            source_app_name: Some("Preview".to_owned()),
+            source_app_id: None,
+            source_window_title: None,
+            captured_at_ms: 1_700_000_030_000,
+            native_formats: Vec::new(),
+        });
+        let _ = runtime.history().sync_barrier();
+        let snap = runtime.history().render_snapshot();
+        let img_id = snap.clips[0].id;
+
+        let faults = ColdReadFaultState::new();
+        faults.fail_image_blob_reads.store(true, Ordering::Release);
+        let (mut vcx, panel) = open_instrumented_panel(cx, &runtime, &faults);
+        vcx.run_until_parked();
+
+        // 1. Missing/corrupt image blob must set `image_load_failed` without polluting
+        //    `preview_load_error` so the preview canvas shows `preview.original_unavailable`.
+        vcx.read(|cx| {
+            let p = panel.read(cx);
+            assert!(p.selected_item_hydrated);
+            assert!(p.cached_image.is_none());
+            assert!(p.test_preview_load_error().is_none());
+            assert_eq!(
+                p.test_image_load_failed(),
+                Some((
+                    img_id,
+                    cbx_ui_core::image_registry::ImagePreviewLoadTier::PreviewFit,
+                ))
+            );
+        });
+
+        // 2. A SQLite cold-read failure (e.g. queue busy) sets `preview_load_error` without
+        //    claiming `image_load_failed`.
+        faults.fail_next_queue_full.store(true, Ordering::Release);
+        vcx.update(|_window, cx| {
+            panel.update(cx, |p, cx| {
+                p.item_cache.clear();
+                p.replace_selected_item_with_state(None, false);
+                p.load_preview_entry(cx);
+            });
+        });
+        vcx.run_until_parked();
+        vcx.read(|cx| {
+            let p = panel.read(cx);
+            assert!(p.test_preview_load_error().is_some());
+            assert!(p.test_image_load_failed().is_none());
+        });
+
+        // 3. Recover thumbnail in Fit mode, then fail FullResolutionOnDemand (1:1 mode):
+        //    the thumbnail remains displayed while `image_load_failed` and toast surface failure.
+        faults.fail_image_blob_reads.store(false, Ordering::Release);
+        vcx.update(|_window, cx| {
+            panel.update(cx, |p, cx| {
+                p.load_preview_entry(cx);
+            });
+        });
+        vcx.run_until_parked();
+        vcx.read(|cx| {
+            let p = panel.read(cx);
+            assert!(p.cached_image.is_some());
+            assert!(p.test_image_load_failed().is_none());
+        });
+
+        faults.fail_image_blob_reads.store(true, Ordering::Release);
+        vcx.update(|_window, cx| {
+            panel.update(cx, |p, cx| {
+                p.image_viewport.toggle_actual_size();
+                p.sync_active_image_resolution(cx);
+            });
+        });
+        vcx.run_until_parked();
+        vcx.read(|cx| {
+            let p = panel.read(cx);
+            assert!(
+                p.cached_image.is_some(),
+                "thumbnail must stay visible when on-demand full-res load fails"
+            );
+            assert_eq!(
+                p.test_image_load_failed(),
+                Some((
+                    img_id,
+                    cbx_ui_core::image_registry::ImagePreviewLoadTier::FullResolutionOnDemand,
+                ))
+            );
+            assert_eq!(
+                p.test_toast_message().as_deref(),
+                Some(cbx_config::t!("preview.original_unavailable").as_ref())
+            );
+        });
 
         runtime.history().shutdown();
     }

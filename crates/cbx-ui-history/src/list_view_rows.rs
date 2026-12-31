@@ -737,6 +737,61 @@ pub(super) struct ListEmptyState<'a> {
     pub(super) waiting_for_rows: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ListEmptyTone {
+    Red,
+    Amber,
+    Blue,
+}
+
+fn classify_list_empty_state(
+    state: &ListEmptyState<'_>,
+) -> (&'static str, ListEmptyTone, String, String) {
+    if let Some(err) = state.query_error {
+        (
+            "ERR",
+            ListEmptyTone::Red,
+            cbx_config::t!("search.query_error_title").to_string(),
+            err.to_owned(),
+        )
+    } else if state.invalid_regex.is_some() {
+        (
+            "/RE/",
+            ListEmptyTone::Amber,
+            cbx_config::t!("search.invalid_regex_title").to_string(),
+            cbx_config::t!("search.invalid_regex_hint").to_string(),
+        )
+    } else if state.is_accounts {
+        (
+            "KEY",
+            ListEmptyTone::Amber,
+            cbx_config::t!("vault.empty_title").to_string(),
+            cbx_config::t!("vault.empty_hint").to_string(),
+        )
+    } else if state.has_active_filter {
+        (
+            "CX",
+            ListEmptyTone::Blue,
+            cbx_config::t!("search.empty_title").to_string(),
+            cbx_config::t!("search.no_matches_hint").to_string(),
+        )
+    } else if state.is_paused {
+        (
+            "II",
+            ListEmptyTone::Amber,
+            cbx_config::t!("search.no_history").to_string(),
+            cbx_config::t!("search.paused_hint").to_string(),
+        )
+    } else {
+        (
+            "CX",
+            ListEmptyTone::Blue,
+            cbx_config::t!("search.no_history").to_string(),
+            cbx_config::t!("search.empty_hint").to_string(),
+        )
+    }
+}
+
 pub(super) fn render_list_empty_state(
     state: ListEmptyState<'_>,
     ui_scale: f32,
@@ -757,54 +812,11 @@ pub(super) fn render_list_empty_state(
             ))
             .into_any_element();
     }
-    let (badge, badge_bg, badge_fg, title, hint) = if let Some(err) = state.query_error {
-        (
-            "ERR",
-            palette.accent_red_soft,
-            palette.accent_red,
-            cbx_config::t!("search.query_error_title").to_string(),
-            err.to_owned(),
-        )
-    } else if state.invalid_regex.is_some() {
-        (
-            "/RE/",
-            palette.accent_amber_soft,
-            palette.accent_amber_ink,
-            cbx_config::t!("search.invalid_regex_title").to_string(),
-            cbx_config::t!("search.invalid_regex_hint").to_string(),
-        )
-    } else if state.is_accounts {
-        (
-            "KEY",
-            palette.accent_amber_soft,
-            palette.accent_amber_ink,
-            cbx_config::t!("vault.empty_title").to_string(),
-            cbx_config::t!("vault.empty_hint").to_string(),
-        )
-    } else if state.has_active_filter {
-        (
-            "CX",
-            palette.accent_blue_soft,
-            palette.accent_blue,
-            cbx_config::t!("search.empty_title").to_string(),
-            cbx_config::t!("search.no_matches_hint").to_string(),
-        )
-    } else if state.is_paused {
-        (
-            "II",
-            palette.accent_amber_soft,
-            palette.accent_amber_ink,
-            cbx_config::t!("search.no_history").to_string(),
-            cbx_config::t!("search.paused_hint").to_string(),
-        )
-    } else {
-        (
-            "CX",
-            palette.accent_blue_soft,
-            palette.accent_blue,
-            cbx_config::t!("search.no_history").to_string(),
-            cbx_config::t!("search.empty_hint").to_string(),
-        )
+    let (badge, tone, title, hint) = classify_list_empty_state(&state);
+    let (badge_bg, badge_fg) = match tone {
+        ListEmptyTone::Red => (palette.accent_red_soft, palette.accent_red),
+        ListEmptyTone::Amber => (palette.accent_amber_soft, palette.accent_amber_ink),
+        ListEmptyTone::Blue => (palette.accent_blue_soft, palette.accent_blue),
     };
 
     div()
@@ -847,4 +859,44 @@ pub(super) fn render_list_empty_state(
                 .child(hint),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_empty_state_differentiates_no_history_paused_and_filtered_no_matches() {
+        let base = ListEmptyState {
+            is_accounts: false,
+            is_paused: false,
+            has_active_filter: false,
+            invalid_regex: None,
+            query_error: None,
+            waiting_for_rows: false,
+        };
+
+        let (badge, tone, title, hint) = classify_list_empty_state(&base);
+        assert_eq!((badge, tone), ("CX", ListEmptyTone::Blue));
+        assert_eq!(title, cbx_config::t!("search.no_history").as_ref());
+        assert_eq!(hint, cbx_config::t!("search.empty_hint").as_ref());
+
+        let (badge, tone, title, hint) = classify_list_empty_state(&ListEmptyState {
+            is_paused: true,
+            ..base
+        });
+        assert_eq!((badge, tone), ("II", ListEmptyTone::Amber));
+        assert_eq!(title, cbx_config::t!("search.no_history").as_ref());
+        assert_eq!(hint, cbx_config::t!("search.paused_hint").as_ref());
+
+        // Active filter takes precedence over paused hint so users know a filter matched 0 rows.
+        let (badge, tone, title, hint) = classify_list_empty_state(&ListEmptyState {
+            is_paused: true,
+            has_active_filter: true,
+            ..base
+        });
+        assert_eq!((badge, tone), ("CX", ListEmptyTone::Blue));
+        assert_eq!(title, cbx_config::t!("search.empty_title").as_ref());
+        assert_eq!(hint, cbx_config::t!("search.no_matches_hint").as_ref());
+    }
 }

@@ -24,6 +24,15 @@ use super::HistoryPanel;
 use super::PanelChromeCtx;
 use super::{PanelRequest, TopbarBtnMetrics, recessed_topbar_btn, settings_topbar_icon_btn};
 
+fn should_show_toolbox_indicator_dot(
+    slim_visual: bool,
+    has_update_badge: bool,
+    sync_has_error: bool,
+    lan_drop_active: bool,
+) -> bool {
+    (slim_visual && (has_update_badge || sync_has_error)) || lan_drop_active
+}
+
 impl HistoryPanel {
     pub(super) fn render_brand_pin_slot(
         &self,
@@ -231,8 +240,12 @@ impl HistoryPanel {
         } else {
             (palette.bg_recessed, palette.text_muted)
         };
-        let show_toolbox_dot =
-            (slim_visual && (has_update_badge || sync_has_error)) || self.lan_drop.is_some();
+        let show_toolbox_dot = should_show_toolbox_indicator_dot(
+            slim_visual,
+            has_update_badge,
+            sync_has_error,
+            self.lan_drop.is_some(),
+        );
         let toolbox_icon = div()
             .relative()
             .flex()
@@ -673,5 +686,34 @@ impl HistoryPanel {
                     .child(gname),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_show_toolbox_indicator_dot;
+
+    #[test]
+    fn toolbox_indicator_dot_excludes_queue_recording_and_keeps_slim_and_lan_drop_signals() {
+        // Dual mode suppresses update/sync dots because topbar displays dedicated badges,
+        // while keeping the LAN drop dot active.
+        assert!(!should_show_toolbox_indicator_dot(
+            false, false, false, false
+        ));
+        assert!(!should_show_toolbox_indicator_dot(
+            false, true, false, false
+        ));
+        assert!(!should_show_toolbox_indicator_dot(
+            false, false, true, false
+        ));
+        assert!(should_show_toolbox_indicator_dot(false, false, false, true));
+
+        // Slim mode surfaces update, sync-error, and LAN drop indicators on the toolbox button.
+        assert!(should_show_toolbox_indicator_dot(true, true, false, false));
+        assert!(should_show_toolbox_indicator_dot(true, false, true, false));
+        assert!(should_show_toolbox_indicator_dot(true, false, false, true));
+        assert!(!should_show_toolbox_indicator_dot(
+            true, false, false, false
+        ));
     }
 }

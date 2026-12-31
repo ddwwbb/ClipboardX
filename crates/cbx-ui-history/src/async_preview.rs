@@ -116,6 +116,7 @@ impl HistoryPanel {
         self.drag_prepare_task = None;
         self.preview_load_error = None;
         self.image_load_attempted = None;
+        self.image_load_failed = None;
         self.cancel_in_flight_vault_auth();
     }
 
@@ -409,6 +410,7 @@ impl HistoryPanel {
         self.preview_load_gen = self.preview_load_gen.wrapping_add(1);
         let load_gen = self.preview_load_gen;
         self.image_load_attempted = Some((id, tier));
+        self.image_load_failed = None;
         let expected_epochs = (expected_ds, expected_priv);
         let cached_hydrated = self
             .item_cache
@@ -478,6 +480,13 @@ impl HistoryPanel {
                         if !payload.item.summary.same_persisted_state(&current_summary) {
                             return;
                         }
+                        let expects_image = payload.item.summary.kind == ClipKind::Image
+                            || payload.prepared.file_image.is_some();
+                        let image_missing_or_corrupt = expects_image
+                            && matches!(
+                                payload.image,
+                                DecodedPreviewImage::None | DecodedPreviewImage::FileMissing
+                            );
                         let mut prep = payload.prepared;
                         let live_tier = resolve_image_preview_load_tier(
                             panel.is_slim,
@@ -539,6 +548,29 @@ impl HistoryPanel {
                         {
                             panel.replace_cached_image(next_img, next_full);
                         }
+                        if panel
+                            .cached_image
+                            .as_ref()
+                            .is_some_and(|(cached_id, _)| *cached_id == id)
+                            && !image_missing_or_corrupt
+                        {
+                            panel.image_load_failed = None;
+                        } else if image_missing_or_corrupt {
+                            panel.image_load_failed = Some((id, payload.tier));
+                            if payload.tier == ImagePreviewLoadTier::FullResolutionOnDemand
+                                && panel
+                                    .cached_image
+                                    .as_ref()
+                                    .is_some_and(|(cached_id, _)| *cached_id == id)
+                            {
+                                panel.show_toast(
+                                    cbx_config::t!("preview.original_unavailable").into_owned(),
+                                    cx,
+                                );
+                            }
+                        } else {
+                            panel.image_load_failed = None;
+                        }
                         panel
                             .item_cache
                             .insert(id, (payload.item.clone(), prep.clone()));
@@ -554,6 +586,7 @@ impl HistoryPanel {
                             error = %reason,
                             "off-thread preview cold read failed"
                         );
+                        panel.image_load_failed = None;
                         panel.preview_load_error = Some((id, reason));
                         cx.notify();
                     }
@@ -662,6 +695,11 @@ impl HistoryPanel {
     #[cfg(any(test, feature = "test-support"))]
     pub fn test_preview_load_error(&self) -> Option<(ClipItemId, String)> {
         self.preview_load_error.clone()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_image_load_failed(&self) -> Option<(ClipItemId, ImagePreviewLoadTier)> {
+        self.image_load_failed
     }
 }
 

@@ -435,11 +435,11 @@ impl HistoryPanel {
                 item: self.selected_item.as_ref(),
                 prepared: self.prepared_preview.as_ref(),
                 has_items: !self.rows.is_empty(),
+                dual_click_previews: self.dual_click_previews(),
                 image_preview: cached_image,
                 image_unavailable: self.selected_item.as_ref().is_some_and(|it| {
-                    self.preview_load_error
-                        .as_ref()
-                        .is_some_and(|(id, _)| *id == it.summary.id)
+                    self.image_load_failed
+                        .is_some_and(|(id, _)| id == it.summary.id)
                 }),
                 image_actual_size: self.image_viewport.actual_size,
                 image_zoom_factor: self.image_viewport.zoom_factor,

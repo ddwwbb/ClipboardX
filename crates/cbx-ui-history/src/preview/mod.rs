@@ -353,6 +353,7 @@ pub struct PreviewRenderProps<'a> {
     pub item: Option<&'a ClipItem>,
     pub prepared: Option<&'a PreparedPreview>,
     pub has_items: bool,
+    pub dual_click_previews: bool,
     pub image_preview: Option<CachedGpuImage>,
     pub image_unavailable: bool,
     pub image_actual_size: bool,
@@ -376,6 +377,22 @@ pub struct PreviewRenderProps<'a> {
     pub custom_bottom_dock: Option<AnyElement>,
 }
 
+fn resolve_preview_idle_copy(has_items: bool, dual_click_previews: bool) -> (String, String) {
+    if has_items {
+        let hint = if dual_click_previews {
+            cbx_config::t!("preview.idle_hint_dual_preview").to_string()
+        } else {
+            cbx_config::t!("preview.idle_hint").to_string()
+        };
+        (cbx_config::t!("preview.idle_title").to_string(), hint)
+    } else {
+        (
+            cbx_config::t!("search.empty_title").to_string(),
+            cbx_config::t!("search.empty_hint").to_string(),
+        )
+    }
+}
+
 /// Renders the right-side preview island (`bg_surface`, radius `12px`, `p=[12,14,12,14]`, `gap=10`).
 pub fn render_preview_card(
     mut props: PreviewRenderProps<'_>,
@@ -385,17 +402,8 @@ pub fn render_preview_card(
     let ui_scale = props.ui_scale;
     let custom_bottom_dock = props.custom_bottom_dock.take();
     let Some(item) = props.item else {
-        let (title_text, hint_text) = if props.has_items {
-            (
-                cbx_config::t!("preview.idle_title").to_string(),
-                cbx_config::t!("preview.idle_hint").to_string(),
-            )
-        } else {
-            (
-                cbx_config::t!("search.empty_title").to_string(),
-                cbx_config::t!("search.empty_hint").to_string(),
-            )
-        };
+        let (title_text, hint_text) =
+            resolve_preview_idle_copy(props.has_items, props.dual_click_previews);
         let empty_center = div()
             .flex_1()
             .w_full()
@@ -902,5 +910,23 @@ mod tests {
             0,
             r"C:\nonexistent_cbx_unit_test_dir_998877\missing.txt"
         ));
+    }
+
+    #[test]
+    fn preview_idle_hint_follows_dual_click_previews_mode() {
+        let (title_dual, hint_dual) = resolve_preview_idle_copy(true, true);
+        assert_eq!(title_dual, cbx_config::t!("preview.idle_title").as_ref());
+        assert_eq!(
+            hint_dual,
+            cbx_config::t!("preview.idle_hint_dual_preview").as_ref()
+        );
+
+        let (title_direct, hint_direct) = resolve_preview_idle_copy(true, false);
+        assert_eq!(title_direct, cbx_config::t!("preview.idle_title").as_ref());
+        assert_eq!(hint_direct, cbx_config::t!("preview.idle_hint").as_ref());
+
+        let (title_empty, hint_empty) = resolve_preview_idle_copy(false, true);
+        assert_eq!(title_empty, cbx_config::t!("search.empty_title").as_ref());
+        assert_eq!(hint_empty, cbx_config::t!("search.empty_hint").as_ref());
     }
 }

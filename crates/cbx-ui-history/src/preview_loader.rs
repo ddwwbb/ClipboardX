@@ -525,6 +525,12 @@ impl HistoryPanel {
                 {
                     self.preview_load_error = None;
                 }
+                if self
+                    .image_load_failed
+                    .is_some_and(|(err_id, _)| err_id != id)
+                {
+                    self.image_load_failed = None;
+                }
                 let tier =
                     resolve_image_preview_load_tier(self.is_slim, self.image_viewport.actual_size);
                 let want_full = tier == ImagePreviewLoadTier::FullResolutionOnDemand;
@@ -637,6 +643,7 @@ impl HistoryPanel {
                     if schedule_bg_image {
                         self.schedule_async_preview_load((*summary).clone(), tier, cx);
                     } else {
+                        self.image_load_failed = None;
                         self.cancel_active_preview_load();
                     }
                     self.sync_lan_drop_shared_clip(cx);
@@ -745,6 +752,7 @@ impl HistoryPanel {
             self.cancel_active_preview_load();
         }
         self.image_load_attempted = None;
+        self.image_load_failed = None;
         let Some(item) = self.selected_item.clone() else {
             return;
         };
@@ -815,6 +823,7 @@ impl HistoryPanel {
             || (self.selected_item.is_none() && self.selected_vault.is_none())
         {
             self.image_load_attempted = None;
+            self.image_load_failed = None;
             self.active_index = Some(clamped);
             self.close_inline_editors();
             self.text_clean_session = None;
