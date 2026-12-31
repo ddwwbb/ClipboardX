@@ -16,21 +16,14 @@ use super::{AppRuntime, UiEvent};
 
 impl AppRuntime {
     pub fn trigger_ocr_now(&self, id: ClipItemId) {
-        if !self.has_available_ocr_engine() {
+        if !self.snapshot_config().portable.ocr_enabled || !self.has_available_ocr_engine() {
             tracing::debug!(
                 item_id = id.0,
                 "skipping OCR request: no native or plugin OCR engine is available on this platform"
             );
             return;
         }
-        if let Ok(mut set) = self.ocr_in_flight.lock() {
-            set.insert(id);
-        }
-        self.notify_ui(UiEvent::HistoryUpdated);
-        if !self.ocr_worker.enqueue(id)
-            && let Ok(mut set) = self.ocr_in_flight.lock()
-        {
-            set.remove(&id);
+        if self.ocr_worker.enqueue(id) {
             self.notify_ui(UiEvent::HistoryUpdated);
         }
     }
@@ -40,16 +33,10 @@ impl AppRuntime {
         if !self.ocr_worker.shutdown() {
             tracing::warn!("OCR worker shutdown was not confirmed");
         }
-        if let Ok(mut set) = self.ocr_in_flight.lock() {
-            set.clear();
-        }
     }
 
     pub fn is_ocr_running(&self, id: ClipItemId) -> bool {
-        self.ocr_in_flight
-            .lock()
-            .map(|set| set.contains(&id))
-            .unwrap_or(false)
+        self.ocr_worker.is_running(Some(id))
     }
 
     /// Returns whether the built-in OS native OCR engine is available on this platform.

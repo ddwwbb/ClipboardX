@@ -383,7 +383,10 @@ fn counterexample_lazy_ocr_worker_spawns_on_demand_exits_after_idle_and_respawns
     let (done_tx, done_rx) = mpsc::channel::<i64>();
     let worker = LazyOcrWorker::with_runner(
         Duration::from_millis(60),
-        Arc::new(move |_cache, id| {
+        true,
+        None,
+        Arc::new(move |_cache, job| {
+            let id = job.item_id;
             if let Ok(mut list) = processed_in_worker.lock() {
                 list.push(id.0);
             }
@@ -426,7 +429,10 @@ fn ocr_shutdown_cancels_active_request_and_discards_pending_work() {
     let (cancelled_tx, cancelled_rx) = mpsc::channel();
     let worker = LazyOcrWorker::with_runner(
         Duration::from_secs(2),
-        Arc::new(move |cache, id| {
+        true,
+        None,
+        Arc::new(move |cache, job| {
+            let id = job.item_id;
             let _ = started_tx.send(id);
             let deadline = Instant::now() + Duration::from_secs(2);
             while !cache.cancellation.is_cancelled() && Instant::now() < deadline {
@@ -440,7 +446,7 @@ fn ocr_shutdown_cancels_active_request_and_discards_pending_work() {
         started_rx.recv_timeout(Duration::from_secs(2)).ok(),
         Some(ClipItemId(7))
     );
-    assert!(worker.enqueue_automatic(ClipItemId(8)));
+    assert!(worker.enqueue_job(ClipItemId(8), true, worker.generation()));
     assert!(worker.shutdown());
     assert_eq!(
         cancelled_rx.recv_timeout(Duration::from_secs(2)).ok(),
@@ -513,7 +519,6 @@ fn private_payload_rejection_precedes_cache_history_sync_and_first_screen()
             None,
         )),
         ocr_worker: LazyOcrWorker::disabled(),
-        ocr_in_flight: Arc::new(Mutex::new(HashSet::new())),
         writes_since_prune: Arc::new(AtomicUsize::new(0)),
         paste_queue: Arc::new(Mutex::new(queue)),
         on_queue_captured: None,
@@ -648,5 +653,138 @@ fn background_ocr_logs_error_code_without_provider_text() -> Result<(), Box<dyn 
     assert!(!log.contains("CBX-FAKE-PRIVATE"));
     assert!(!log.contains("Q0JYLUZBS0UtUFJJVkFURQ"));
     assert!(log.contains("OcrInference"));
+    Ok(())
+}
+
+#[test]
+fn ocr_disable_during_image_preparation_skips_recognition() {
+    let token = OcrCancellation::default();
+    let mut invoked = false;
+    let result = recognize_if_current(
+        &token,
+        || {
+            token.cancel();
+            Some(())
+        },
+        |()| {
+            invoked = true;
+            Some("stale".into())
+        },
+    );
+    assert!(!invoked);
+    assert!(result.is_none());
+}
+
+#[test]
+fn ocr_disable_during_recognition_discards_the_result() {
+    let token = OcrCancellation::default();
+    let result = recognize_if_current(
+        &token,
+        || Some(()),
+        |()| {
+            token.cancel();
+            Some("stale".into())
+        },
+    );
+    assert!(result.is_none());
+}
+
+#[test]
+fn ocr_disable_while_write_is_queued_keeps_existing_text() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = CaptureTestDirectory::new("ocr-writer")?;
+    let rt = crate::runtime::AppRuntime::new_for_headless_ui_test(dir.0.clone())?;
+    let png = include_bytes!("../../../../assets/brand/tray_icon_64.png");
+    let id = rt
+        .engine
+        .ingest_event(CapturedClipboardEvent {
+            payload: ClipboardPayload::Image {
+                png_bytes: png.to_vec(),
+                width: 64,
+                height: 64,
+            },
+            native_formats: Vec::new(),
+            source_app_name: None,
+            source_app_id: None,
+            source_window_title: None,
+            captured_at_ms: 1_700_000_200_000,
+        })?
+        .ok_or("no image")?;
+    rt.engine.update_ocr_text(id, "previous")?;
+    let latch = crate::test_support::pause_engine_writer(&rt, Duration::from_secs(5));
+    let actor = rt.engine.clone();
+    let inner = rt.ocr_worker.inner.as_ref().ok_or("no worker")?;
+    let cancellation = inner
+        .queue
+        .lock()
+        .map_err(|_| "queue")?
+        .cancellation
+        .clone();
+    let task = thread::spawn(move || {
+        actor.update_ocr_text_if_current(id, "obsolete", move || !cancellation.is_cancelled())
+    });
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while rt.engine.queue_metrics().work_current_depth == 0 && Instant::now() < deadline {
+        thread::yield_now();
+    }
+    assert!(rt.engine.queue_metrics().work_current_depth > 0);
+    rt.update_config(|cfg| cfg.portable.ocr_enabled = false);
+    assert!(rt.snapshot_config().portable.auto_ocr_native);
+    rt.update_config(|cfg| cfg.portable.ocr_enabled = true);
+    latch.release();
+    task.join().map_err(|_| "OCR write thread failed")??;
+    let clip = rt.engine.load_cold_clip(id)?;
+    assert_eq!(clip.summary.ocr_text, "previous");
+    assert!(
+        matches!(rt.engine.load_paste_payload(id,false)?,ClipboardPayload::Image{png_bytes,..} if png_bytes==png)
+    );
+    rt.shutdown_gracefully();
+    rt.engine.shutdown();
+    Ok(())
+}
+
+#[test]
+fn ocr_disable_invalidates_queued_work_without_clearing_a_retry()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (started, events) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    let resume = Mutex::new(resume);
+    let timeout = Duration::from_secs(3);
+    let worker = LazyOcrWorker::with_runner(
+        timeout,
+        true,
+        None,
+        Arc::new(move |cache, job| {
+            assert!(started.send((job, cache.cancellation.clone())).is_ok());
+            assert!(
+                resume
+                    .lock()
+                    .is_ok_and(|rx| rx.recv_timeout(timeout).is_ok())
+            );
+        }),
+    );
+    let id = ClipItemId(41);
+    let old = worker.generation();
+    assert!(worker.enqueue(id));
+    let (first, token) = events.recv_timeout(timeout)?;
+    assert!(worker.enqueue_job(ClipItemId(42), true, old));
+    assert!(!worker.enqueue(id));
+    worker.publish_enabled(false, || {});
+    assert!(token.is_cancelled());
+    assert!(!worker.is_running(None));
+    assert!(!worker.enqueue(id));
+    worker.publish_enabled(true, || {});
+    assert!(!worker.enqueue_job(ClipItemId(42), true, old));
+    assert!(worker.enqueue(id));
+    release.send(())?;
+    let (retry, fresh) = events.recv_timeout(timeout)?;
+    assert_eq!(retry.item_id, id);
+    assert_ne!(first.generation, retry.generation);
+    assert_ne!(first.request, retry.request);
+    assert!(!fresh.is_cancelled());
+    assert!(worker.is_running(Some(id)));
+    release.send(())?;
+    assert!(worker.shutdown());
+    assert!(!worker.is_running(None));
     Ok(())
 }

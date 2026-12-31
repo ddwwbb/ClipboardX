@@ -20,9 +20,24 @@ impl CoreEngineActor {
         id: ClipItemId,
         ocr_text: impl Into<String>,
     ) -> Result<(), ClipboardXError> {
+        self.update_ocr_text_if_current(id, ocr_text, || true)
+    }
+
+    /// Revalidate on the writer after queueing, immediately before mutating storage.
+    pub fn update_ocr_text_if_current(
+        &self,
+        id: ClipItemId,
+        ocr_text: impl Into<String>,
+        current: impl FnOnce() -> bool + Send + 'static,
+    ) -> Result<(), ClipboardXError> {
         let ocr_text = ocr_text.into();
         let bytes = WRITE_ENVELOPE_BYTES.saturating_add(ocr_text.capacity());
-        self.exec_sized(bytes, move |e| e.update_ocr_text(id, &ocr_text))
+        self.exec_sized(bytes, move |e| {
+            if !current() {
+                return Ok(());
+            }
+            e.update_ocr_text(id, &ocr_text)
+        })
     }
 
     pub fn create_text_item(

@@ -32,7 +32,6 @@ mod worker_supervisor;
 use cbx_ipc::host::ModalDialogGuard;
 use cbx_ipc::host::OcrDownloadStatus;
 use cbx_ipc::host::UiEvent;
-use std::collections::HashSet;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -44,8 +43,8 @@ use arc_swap::ArcSwap;
 use cbx_config::{AppPaths, ConfigStore};
 use cbx_domain::RenderSnapshot;
 use cbx_domain::{
-    AppConfig, ClipItemId, ClipboardXError, ForegroundWindowToken, HotkeyEventKind,
-    PlatformCapabilities, SingleInstanceWakeup, UpdateReleaseInfo,
+    AppConfig, ClipboardXError, ForegroundWindowToken, HotkeyEventKind, PlatformCapabilities,
+    SingleInstanceWakeup, UpdateReleaseInfo,
 };
 use cbx_engine::{CoreEngineActor, EngineWakeup, SnapshotReadHandle};
 use cbx_ocr::{ChildCommandConfigurator, OcrPluginManager, OcrRuntimeRegistry};
@@ -170,8 +169,7 @@ pub struct AppRuntime {
     snapshot: SnapshotReadHandle,
     pub ocr_plugins: OcrPluginManager,
     pub(super) ocr_registry: Arc<OcrRuntimeRegistry>,
-    pub(super) ocr_worker: LazyOcrWorker,
-    ocr_in_flight: Arc<Mutex<HashSet<ClipItemId>>>,
+    pub(crate) ocr_worker: LazyOcrWorker,
     ocr_download_status: Arc<Mutex<OcrDownloadStatus>>,
     update_status: Arc<UpdateWork>,
     update_banner_dismissed: AtomicBool,
@@ -573,7 +571,6 @@ impl AppRuntime {
             ocr_plugins: ocr_bundle.ocr_plugins,
             ocr_registry: ocr_bundle.ocr_registry,
             ocr_worker: ocr_bundle.ocr_worker,
-            ocr_in_flight: ocr_bundle.ocr_in_flight,
             ocr_download_status,
             update_status,
             update_banner_dismissed: AtomicBool::new(false),
@@ -773,7 +770,7 @@ impl AppRuntime {
 
     /// Returns `true` while any background OCR task is active in this process.
     pub fn has_in_flight_ocr(&self) -> bool {
-        self.ocr_in_flight.lock().is_ok_and(|set| !set.is_empty())
+        self.ocr_worker.is_running(None)
     }
 
     /// Returns `true` while a verified staged update is awaiting user restart confirmation.
@@ -944,7 +941,6 @@ struct BootstrapOcrBundle {
     ocr_plugins: OcrPluginManager,
     ocr_registry: Arc<OcrRuntimeRegistry>,
     ocr_worker: LazyOcrWorker,
-    ocr_in_flight: Arc<Mutex<HashSet<ClipItemId>>>,
     writes_since_prune: Arc<AtomicUsize>,
     paste_executor: PasteExecutor,
     paste_queue: Arc<Mutex<SequentialPasteQueue>>,
@@ -966,7 +962,6 @@ fn build_ocr_and_watcher_bundle(ctx: &BootstrapOcrCtx<'_>) -> BootstrapOcrBundle
         Some(ocr_cmd_hook),
         ctx.shared_config.load().local.active_ocr_plugin.as_deref(),
     ));
-    let ocr_in_flight = Arc::new(Mutex::new(HashSet::new()));
     let writes_since_prune = Arc::new(AtomicUsize::new(0));
     let paste_executor = PasteExecutor::new();
     let history_updated_hook: crate::host::HistoryUpdatedHook = {
@@ -982,7 +977,6 @@ fn build_ocr_and_watcher_bundle(ctx: &BootstrapOcrCtx<'_>) -> BootstrapOcrBundle
         engine: ctx.engine.clone(),
         config: Arc::clone(ctx.shared_config),
         ocr_registry: Arc::clone(&ocr_registry),
-        ocr_in_flight: Arc::clone(&ocr_in_flight),
         on_history_updated: Arc::clone(&history_updated_hook),
     });
 
@@ -996,7 +990,6 @@ fn build_ocr_and_watcher_bundle(ctx: &BootstrapOcrCtx<'_>) -> BootstrapOcrBundle
             paused: Arc::clone(ctx.paused),
             ocr_registry: Arc::clone(&ocr_registry),
             ocr_worker: ocr_worker.clone(),
-            ocr_in_flight: Arc::clone(&ocr_in_flight),
             writes_since_prune: Arc::clone(&writes_since_prune),
             paste_queue: Arc::clone(&paste_queue),
             on_queue_captured: None,
@@ -1011,7 +1004,6 @@ fn build_ocr_and_watcher_bundle(ctx: &BootstrapOcrCtx<'_>) -> BootstrapOcrBundle
         ocr_plugins,
         ocr_registry,
         ocr_worker,
-        ocr_in_flight,
         writes_since_prune,
         paste_executor,
         paste_queue,

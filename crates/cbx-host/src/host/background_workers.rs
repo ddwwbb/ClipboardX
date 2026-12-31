@@ -2,7 +2,7 @@
 //! clipboard event capture, subprocess-isolated OCR, periodic zero-telemetry update checks,
 //! and single-instance wakeup / OTP / retention / dual-channel image staging maintenance.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -266,7 +266,6 @@ pub struct ClipboardWatcherDeps {
     pub paused: Arc<AtomicBool>,
     pub ocr_registry: Arc<OcrRuntimeRegistry>,
     pub ocr_worker: LazyOcrWorker,
-    pub ocr_in_flight: Arc<Mutex<HashSet<ClipItemId>>>,
     pub writes_since_prune: Arc<AtomicUsize>,
     pub paste_queue: Arc<Mutex<SequentialPasteQueue>>,
     pub on_queue_captured: Option<Arc<dyn Fn(ClipItemId) + Send + Sync>>,
@@ -346,7 +345,6 @@ pub fn start_background_clipboard_watcher(deps: ClipboardWatcherDeps) -> Started
         paused,
         ocr_registry,
         ocr_worker,
-        ocr_in_flight,
         writes_since_prune,
         paste_queue,
         on_queue_captured,
@@ -362,7 +360,6 @@ pub fn start_background_clipboard_watcher(deps: ClipboardWatcherDeps) -> Started
         let paused = Arc::clone(&paused);
         let ocr_registry = Arc::clone(&ocr_registry);
         let ocr_worker = ocr_worker.clone();
-        let ocr_in_flight = Arc::clone(&ocr_in_flight);
         let writes_since_prune = Arc::clone(&writes_since_prune);
         let paste_queue = Arc::clone(&paste_queue);
         let on_queue_captured = on_queue_captured.clone();
@@ -375,7 +372,6 @@ pub fn start_background_clipboard_watcher(deps: ClipboardWatcherDeps) -> Started
             let paused = Arc::clone(&paused);
             let ocr_registry = Arc::clone(&ocr_registry);
             let ocr_worker = ocr_worker.clone();
-            let ocr_in_flight = Arc::clone(&ocr_in_flight);
             let writes_since_prune = Arc::clone(&writes_since_prune);
             let paste_queue = Arc::clone(&paste_queue);
             let on_queue_captured = on_queue_captured.clone();
@@ -388,7 +384,6 @@ pub fn start_background_clipboard_watcher(deps: ClipboardWatcherDeps) -> Started
                 paused,
                 ocr_registry,
                 ocr_worker,
-                ocr_in_flight,
                 writes_since_prune,
                 paste_queue,
                 on_queue_captured,
@@ -497,7 +492,6 @@ struct ClipboardWatchEventCtx {
     paused: Arc<AtomicBool>,
     ocr_registry: Arc<OcrRuntimeRegistry>,
     ocr_worker: LazyOcrWorker,
-    ocr_in_flight: Arc<Mutex<HashSet<ClipItemId>>>,
     writes_since_prune: Arc<AtomicUsize>,
     paste_queue: Arc<Mutex<SequentialPasteQueue>>,
     on_queue_captured: Option<Arc<dyn Fn(ClipItemId) + Send + Sync>>,
@@ -514,7 +508,6 @@ fn handle_captured_clipboard_event(ctx: &ClipboardWatchEventCtx, event: Captured
         paused,
         ocr_registry,
         ocr_worker,
-        ocr_in_flight,
         writes_since_prune,
         paste_queue,
         on_queue_captured,
@@ -538,6 +531,11 @@ fn handle_captured_clipboard_event(ctx: &ClipboardWatchEventCtx, event: Captured
         return;
     }
     let is_image_event = event.payload.kind() == ClipKind::Image;
+    let capture_generation = if is_image_event {
+        ocr_worker.generation()
+    } else {
+        None
+    };
     let should_trim_capture =
         should_trim_allocator_after_capture(&event.payload, &event.native_formats);
     match engine.ingest_event(event) {
@@ -557,17 +555,11 @@ fn handle_captured_clipboard_event(ctx: &ClipboardWatchEventCtx, event: Captured
                 on_history_updated();
             }
             if is_image_event
+                && cfg_snap.portable.ocr_enabled
                 && cfg_snap.portable.auto_ocr_native
                 && ocr_registry.is_available_fast()
             {
-                if let Ok(mut set) = ocr_in_flight.lock() {
-                    set.insert(id);
-                }
-                if !ocr_worker.enqueue_automatic(id)
-                    && let Ok(mut set) = ocr_in_flight.lock()
-                {
-                    set.remove(&id);
-                }
+                ocr_worker.enqueue_job(id, true, capture_generation);
             }
             if should_trim_capture {
                 platform_for_watch.system.trim_allocator_caches();
@@ -709,7 +701,6 @@ pub struct OcrWorkerDeps {
     pub engine: CoreEngineActor,
     pub config: Arc<ArcSwap<AppConfig>>,
     pub ocr_registry: Arc<OcrRuntimeRegistry>,
-    pub ocr_in_flight: Arc<Mutex<HashSet<ClipItemId>>>,
     pub on_history_updated: HistoryUpdatedHook,
 }
 
@@ -724,7 +715,6 @@ struct OcrProviderCache {
     active_key: Option<(Option<String>, u64)>,
     provider: Option<Arc<dyn OcrProvider>>,
     cancellation: OcrCancellation,
-    automatic: bool,
 }
 
 impl OcrProviderCache {
@@ -754,10 +744,22 @@ impl OcrProviderCache {
     }
 }
 
-type OcrTaskRunner = Arc<dyn Fn(&mut OcrProviderCache, ClipItemId) + Send + Sync + 'static>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OcrJob {
+    item_id: ClipItemId,
+    automatic: bool,
+    generation: u64,
+    request: u64,
+}
+
+type OcrTaskRunner = Arc<dyn Fn(&mut OcrProviderCache, OcrJob) + Send + Sync + 'static>;
 
 struct LazyOcrQueueState {
-    pending: VecDeque<(ClipItemId, bool)>,
+    pending: VecDeque<OcrJob>,
+    running: HashMap<ClipItemId, OcrJob>,
+    enabled: bool,
+    generation: u64,
+    request: u64,
     worker_running: bool,
     release_requested: bool,
     closing: bool,
@@ -769,6 +771,7 @@ struct LazyOcrWorkerInner {
     wake: Condvar,
     idle_timeout: Duration,
     runner: OcrTaskRunner,
+    on_complete: Option<HistoryUpdatedHook>,
 }
 
 /// On-demand single-consumer OCR worker that spawns zero threads during startup or standby,
@@ -784,9 +787,11 @@ impl LazyOcrWorker {
     pub fn new(deps: OcrWorkerDeps) -> Self {
         let last_logged_unavailable: Arc<Mutex<Option<Option<String>>>> =
             Arc::new(Mutex::new(None));
-        let deps = Arc::new(deps);
+        let enabled = deps.config.load().portable.ocr_enabled;
         Self::with_runner(
             DEFAULT_OCR_WORKER_IDLE_TIMEOUT,
+            enabled,
+            Some(Arc::clone(&deps.on_history_updated)),
             Arc::new(move |provider_cache, item_id| {
                 process_ocr_item(&deps, provider_cache, &last_logged_unavailable, item_id);
             }),
@@ -821,6 +826,7 @@ impl LazyOcrWorker {
             return false;
         };
         state.closing = true;
+        state.running.clear();
         state.pending.clear();
         state.cancellation.cancel();
         inner.wake.notify_all();
@@ -832,11 +838,20 @@ impl LazyOcrWorker {
             .is_ok_and(|(state, _)| !state.worker_running)
     }
 
-    fn with_runner(idle_timeout: Duration, runner: OcrTaskRunner) -> Self {
+    fn with_runner(
+        idle_timeout: Duration,
+        enabled: bool,
+        on_complete: Option<HistoryUpdatedHook>,
+        runner: OcrTaskRunner,
+    ) -> Self {
         Self {
             inner: Some(Arc::new(LazyOcrWorkerInner {
                 queue: Mutex::new(LazyOcrQueueState {
                     pending: VecDeque::new(),
+                    running: HashMap::new(),
+                    enabled,
+                    generation: 0,
+                    request: 0,
                     worker_running: false,
                     release_requested: false,
                     closing: false,
@@ -845,54 +860,98 @@ impl LazyOcrWorker {
                 wake: Condvar::new(),
                 idle_timeout,
                 runner,
+                on_complete,
             })),
         }
     }
 
-    /// Enqueues a clip item for background OCR, lazily spawning the worker thread on demand.
-    pub fn enqueue(&self, item_id: ClipItemId) -> bool {
-        self.enqueue_job(item_id, false)
-    }
-
-    fn enqueue_automatic(&self, item_id: ClipItemId) -> bool {
-        self.enqueue_job(item_id, true)
-    }
-
-    fn enqueue_job(&self, item_id: ClipItemId, automatic: bool) -> bool {
-        let Some(inner) = self.inner.as_ref() else {
-            return false;
+    // Publish configuration while admission is locked. No worker or actor wait is
+    // performed here, including when a native recognizer cannot be interrupted.
+    pub(crate) fn publish_enabled(&self, enabled: bool, publish: impl FnOnce()) {
+        let Some(inner) = &self.inner else {
+            return publish();
         };
-        let should_spawn = {
-            let Ok(mut state) = inner.queue.lock() else {
-                return false;
-            };
-            if state.closing {
-                return false;
-            }
-            state.pending.push_back((item_id, automatic));
-            if state.worker_running {
-                inner.wake.notify_one();
-                false
+        let mut state = inner
+            .queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if enabled != state.enabled {
+            state.enabled = enabled;
+            if !enabled {
+                state.generation = state.generation.wrapping_add(1);
+                state.pending.clear();
+                state.running.clear();
+                state.cancellation.cancel();
+                state.release_requested = state.worker_running;
+                inner.wake.notify_all();
             } else {
-                state.worker_running = true;
-                true
-            }
-        };
-        if should_spawn {
-            let worker_inner = Arc::clone(inner);
-            let spawned = thread::Builder::new()
-                .name("clipboardx-ocr-worker".to_owned())
-                .spawn(move || run_lazy_ocr_loop(worker_inner));
-            if let Err(err) = spawned {
-                tracing::warn!(error = %err, "failed to start OCR worker");
-                if let Ok(mut state) = inner.queue.lock() {
-                    state.pending.retain(|(id, _)| *id != item_id);
-                    state.worker_running = false;
-                    inner.wake.notify_all();
-                }
-                return false;
+                state.cancellation = OcrCancellation::default();
             }
         }
+        publish();
+    }
+
+    pub(crate) fn is_running(&self, item: Option<ClipItemId>) -> bool {
+        self.inner.as_ref().is_some_and(|inner| {
+            inner.queue.lock().is_ok_and(|state| {
+                item.map_or_else(
+                    || !state.running.is_empty(),
+                    |id| state.running.contains_key(&id),
+                )
+            })
+        })
+    }
+
+    fn generation(&self) -> Option<u64> {
+        self.inner
+            .as_ref()?
+            .queue
+            .lock()
+            .ok()
+            .filter(|s| s.enabled && !s.closing)
+            .map(|s| s.generation)
+    }
+
+    pub fn enqueue(&self, item_id: ClipItemId) -> bool {
+        self.enqueue_job(item_id, false, self.generation())
+    }
+
+    fn enqueue_job(&self, item_id: ClipItemId, automatic: bool, generation: Option<u64>) -> bool {
+        let Some(inner) = &self.inner else {
+            return false;
+        };
+        let Ok(mut state) = inner.queue.lock() else {
+            return false;
+        };
+        if state.closing
+            || !state.enabled
+            || generation != Some(state.generation)
+            || state.running.contains_key(&item_id)
+        {
+            return false;
+        }
+        // Spawn under the queue lock so no other enqueue can succeed on a failed worker.
+        if !state.worker_running {
+            let worker_inner = Arc::clone(inner);
+            if let Err(err) = thread::Builder::new()
+                .name("clipboardx-ocr-worker".to_owned())
+                .spawn(move || run_lazy_ocr_loop(worker_inner))
+            {
+                tracing::warn!(error = %err, "failed to start OCR worker");
+                return false;
+            }
+            state.worker_running = true;
+        }
+        state.request = state.request.wrapping_add(1);
+        let job = OcrJob {
+            item_id,
+            automatic,
+            generation: state.generation,
+            request: state.request,
+        };
+        state.running.insert(item_id, job);
+        state.pending.push_back(job);
+        inner.wake.notify_one();
         true
     }
 
@@ -947,14 +1006,24 @@ fn run_lazy_ocr_loop(inner: Arc<LazyOcrWorkerInner>) {
                 state
                     .pending
                     .pop_front()
-                    .map(|id| (id, state.cancellation.clone()))
+                    .filter(|job| state.enabled && state.running.get(&job.item_id) == Some(job))
+                    .map(|job| (job, state.cancellation.clone()))
             }
         };
 
-        if let Some(((item_id, automatic), cancellation)) = next_item {
+        if let Some((job, cancellation)) = next_item {
             provider_cache.cancellation = cancellation;
-            provider_cache.automatic = automatic;
-            (inner.runner)(&mut provider_cache, item_id);
+            (inner.runner)(&mut provider_cache, job);
+            let completed = inner.queue.lock().is_ok_and(|mut state| {
+                if state.running.get(&job.item_id) != Some(&job) {
+                    return false;
+                }
+                state.running.remove(&job.item_id);
+                true
+            });
+            if completed && let Some(notify) = &inner.on_complete {
+                notify();
+            }
             continue;
         }
 
@@ -974,19 +1043,33 @@ fn run_lazy_ocr_loop(inner: Arc<LazyOcrWorkerInner>) {
     }
 }
 
+fn recognize_if_current<T>(
+    cancellation: &OcrCancellation,
+    prepare: impl FnOnce() -> Option<T>,
+    recognize: impl FnOnce(T) -> Option<String>,
+) -> Option<String> {
+    if cancellation.is_cancelled() {
+        return None;
+    }
+    let image = prepare()?;
+    if cancellation.is_cancelled() {
+        return None;
+    }
+    let result = recognize(image)?;
+    (!cancellation.is_cancelled()).then_some(result)
+}
+
 fn process_ocr_item(
     deps: &OcrWorkerDeps,
     provider_cache: &mut OcrProviderCache,
     last_logged_unavailable: &Mutex<Option<Option<String>>>,
-    item_id: ClipItemId,
+    job: OcrJob,
 ) {
+    let item_id = job.item_id;
     if provider_cache.cancellation.is_cancelled()
-        || (provider_cache.automatic && !deps.config.load().portable.auto_ocr_native)
+        || !deps.config.load().portable.ocr_enabled
+        || (job.automatic && !deps.config.load().portable.auto_ocr_native)
     {
-        if let Ok(mut set) = deps.ocr_in_flight.lock() {
-            set.remove(&item_id);
-        }
-        (deps.on_history_updated)();
         return;
     }
     let mut touched_payload = false;
@@ -1012,11 +1095,6 @@ fn process_ocr_item(
         );
 
         if mode == OcrDispatchMode::Unavailable {
-            let was_in_flight = deps
-                .ocr_in_flight
-                .lock()
-                .map(|mut set| set.remove(&item_id))
-                .unwrap_or(false);
             if let Ok(mut logged) = last_logged_unavailable.lock()
                 && logged.as_ref() != Some(&active_plugin)
             {
@@ -1026,54 +1104,52 @@ fn process_ocr_item(
                     "OCR disabled: no native or plugin OCR engine is currently available"
                 );
             }
-            if was_in_flight {
-                (deps.on_history_updated)();
-            }
             return;
         }
         if let Ok(mut logged) = last_logged_unavailable.lock() {
             *logged = None;
         }
 
-        let ocr_png_bytes = match deps.engine.load_paste_payload(item_id, false) {
-            Ok(ClipboardPayload::Image { png_bytes, .. }) => Some(png_bytes),
-            Ok(payload) => single_image_file_path_from_payload(&payload)
-                .and_then(|path| load_image_file_as_png_bytes(&path)),
-            Err(err) => {
-                tracing::warn!(
-                    code = ?err.code(),
-                    clip_id = item_id.0,
-                    "background OCR failed to load clip payload"
-                );
-                None
-            }
-        };
-        let recognized = if let Some(png_bytes) = ocr_png_bytes {
-            touched_payload = true;
-            match mode {
-                OcrDispatchMode::DirectProvider => recognize_background_ocr(
-                    resolved_provider.as_ref(),
-                    &png_bytes,
-                    lang_hint,
-                    item_id,
-                ),
-                OcrDispatchMode::Unavailable => None,
-            }
-        } else {
-            None
-        };
+        let recognized = recognize_if_current(
+            &cancellation,
+            || match deps.engine.load_paste_payload(item_id, false) {
+                Ok(ClipboardPayload::Image { png_bytes, .. }) => Some(png_bytes),
+                Ok(payload) => single_image_file_path_from_payload(&payload)
+                    .and_then(|path| load_image_file_as_png_bytes(&path)),
+                Err(err) => {
+                    tracing::warn!(
+                        code = ?err.code(),
+                        clip_id = item_id.0,
+                        "background OCR failed to load clip payload"
+                    );
+                    None
+                }
+            },
+            |png_bytes| {
+                touched_payload = true;
+                match mode {
+                    OcrDispatchMode::DirectProvider => recognize_background_ocr(
+                        resolved_provider.as_ref(),
+                        &png_bytes,
+                        lang_hint,
+                        item_id,
+                    ),
+                    OcrDispatchMode::Unavailable => None,
+                }
+            },
+        );
 
-        if let Ok(mut set) = deps.ocr_in_flight.lock() {
-            set.remove(&item_id);
-        }
         if let Some(full_text) = recognized
             && !cancellation.is_cancelled()
             && !full_text.trim().is_empty()
-            && let Err(err) = deps.engine.update_ocr_text(item_id, full_text)
+            && let Err(err) =
+                deps.engine
+                    .update_ocr_text_if_current(item_id, full_text, move || {
+                        !cancellation.is_cancelled()
+                    })
         {
             tracing::warn!(code = ?err.code(), "failed to store OCR text");
         }
-        (deps.on_history_updated)();
     }
     if touched_payload {
         deps.platform.system.trim_allocator_caches();

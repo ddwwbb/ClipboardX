@@ -27,7 +27,10 @@ impl AppRuntime {
         let mut next = (**self.config.load()).clone();
         let outcome = mutator(&mut next);
         let next_arc = Arc::new(next);
-        self.config.store(Arc::clone(&next_arc));
+        self.ocr_worker
+            .publish_enabled(next_arc.portable.ocr_enabled, || {
+                self.config.store(Arc::clone(&next_arc))
+            });
         (next_arc, outcome)
     }
 
