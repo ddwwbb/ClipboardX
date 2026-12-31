@@ -111,3 +111,91 @@ fn counterexample_eviction_restore_error_surfaces_error_instead_of_zero_restored
     assert!(!ok_is_error);
     assert!(ok_msg.contains('3'), "{ok_msg}");
 }
+
+#[test]
+fn lite_storage_and_archive_copy_omits_vault_while_preserving_full_and_webdav() {
+    let forbidden = ["保险箱", "vault", "Vault", "账号", "account"];
+    for locale in ["zh-CN", "en-US"] {
+        for (lite_key, full_key) in [
+            (
+                retention_title_key(ProductPolicy::LITE),
+                retention_title_key(ProductPolicy::FULL),
+            ),
+            (
+                cbx_pass_placeholder_key(ProductPolicy::LITE),
+                cbx_pass_placeholder_key(ProductPolicy::FULL),
+            ),
+            (
+                cbx_export_plain_key(ProductPolicy::LITE),
+                cbx_export_plain_key(ProductPolicy::FULL),
+            ),
+        ] {
+            let lite = cbx_config::i18n::translate_in_locale(locale, lite_key);
+            let full = cbx_config::i18n::translate_in_locale(locale, full_key);
+            assert!(
+                forbidden.iter().any(|word| full.contains(word)),
+                "full key {full_key} in {locale} unexpectedly changed: {full}"
+            );
+            assert!(
+                forbidden.iter().all(|word| !lite.contains(word)),
+                "lite key {lite_key} in {locale} leaked vault copy: {lite}"
+            );
+        }
+
+        for config_exported in [false, true] {
+            let stats = CbxExportStats {
+                history_exported: 12,
+                groups_exported: 3,
+                vault_exported: 0,
+                vault_skipped_unencrypted: false,
+                vault_skipped_locked: false,
+                blobs_exported: 1,
+                encrypted: true,
+                config_exported,
+            };
+            let lite = format_cbx_export_feedback(ProductPolicy::LITE, locale, &stats);
+            let full = format_cbx_export_feedback(ProductPolicy::FULL, locale, &stats);
+            assert!(lite.contains("12") && lite.contains('3'), "{lite}");
+            assert!(
+                forbidden.iter().all(|word| !lite.contains(word)),
+                "lite export toast in {locale} leaked vault copy: {lite}"
+            );
+            assert!(
+                forbidden.iter().any(|word| full.contains(word)),
+                "full export toast in {locale} should stay intact: {full}"
+            );
+        }
+
+        for config_imported in [false, true] {
+            let stats = CbxImportStats {
+                history_imported: 7,
+                history_skipped_duplicates: 2,
+                groups_created: 1,
+                vault_imported: 0,
+                vault_skipped_duplicates: 0,
+                encrypted: true,
+                config_imported,
+                source_os: None,
+                dangling_blob_refs_cleared: 0,
+            };
+            let lite = format_cbx_import_feedback(ProductPolicy::LITE, locale, &stats);
+            let full = format_cbx_import_feedback(ProductPolicy::FULL, locale, &stats);
+            assert!(lite.contains('7') && lite.contains('2'), "{lite}");
+            assert!(
+                forbidden.iter().all(|word| !lite.contains(word)),
+                "lite import toast in {locale} leaked vault copy: {lite}"
+            );
+            assert!(
+                forbidden.iter().any(|word| full.contains(word)),
+                "full import toast in {locale} should stay intact: {full}"
+            );
+        }
+
+        let webdav =
+            cbx_config::i18n::translate_in_locale(locale, "sync.credentials_save_for_remote");
+        assert!(
+            webdav.contains("WebDAV") && (webdav.contains("账号") || webdav.contains("account")),
+            "WebDAV account copy in {locale} must stay intact: {webdav}"
+        );
+    }
+}

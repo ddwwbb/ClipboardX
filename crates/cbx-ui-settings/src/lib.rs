@@ -152,7 +152,7 @@ fn build_settings_input_entities(
         cx,
     );
     let cbx_pass_input = make_input(
-        cbx_config::t!("settings.storage.cbx_pass_placeholder").into_owned(),
+        cbx_config::t!(storage::cbx_pass_placeholder_key(ProductPolicy::ACTIVE)).into_owned(),
         None,
         true,
         window,
@@ -504,7 +504,7 @@ impl SettingsView {
             ),
             (
                 &self.storage.cbx_pass_input,
-                cbx_config::t!("settings.storage.cbx_pass_placeholder").into_owned(),
+                cbx_config::t!(storage::cbx_pass_placeholder_key(self.product_policy)).into_owned(),
             ),
             (
                 &self.vault.old_pass_input,

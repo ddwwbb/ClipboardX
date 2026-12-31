@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use cbx_domain::InstalledOcrPlugin;
-use cbx_domain::{AppConfig, LayoutSpec, OcrLanguageStrategy};
+use cbx_domain::{AppConfig, LayoutSpec, OcrLanguageStrategy, ProductPolicy};
 use cbx_ui_primitives::{ThemePalette, inter_font_family};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, FontWeight, SharedString, div, px};
@@ -140,7 +140,10 @@ impl SettingsView {
             .child(offline_strategy_card)
             .child(
                 status_banner(
-                    format!("● {}", cbx_config::t!("settings.ocr.security_banner")),
+                    format!(
+                        "● {}",
+                        cbx_config::t!(security_banner_key(self.product_policy))
+                    ),
                     palette.accent_green_soft,
                     palette.accent_green_ink,
                     s,
@@ -708,6 +711,14 @@ fn platform_strategy_tile(
         .into_any_element()
 }
 
+fn security_banner_key(policy: ProductPolicy) -> &'static str {
+    if policy.password_vault_enabled {
+        "settings.ocr.security_banner"
+    } else {
+        "settings.ocr.security_banner_lite"
+    }
+}
+
 fn ocr_download_percent(downloaded_bytes: u64, total_bytes: Option<u64>) -> Option<u32> {
     total_bytes
         .filter(|&v| v > 0)
@@ -736,5 +747,29 @@ mod tests {
         assert_eq!(ocr_download_bar_ratio(50, Some(100)), 0.5);
         assert_eq!(ocr_download_bar_ratio(200, Some(100)), 1.0);
         assert_eq!(ocr_download_bar_ratio(50, None), 0.18);
+    }
+
+    #[test]
+    fn lite_ocr_security_banner_omits_vault_in_both_locales() {
+        for locale in ["zh-CN", "en-US"] {
+            let lite = cbx_config::i18n::translate_in_locale(
+                locale,
+                security_banner_key(ProductPolicy::LITE),
+            );
+            let full = cbx_config::i18n::translate_in_locale(
+                locale,
+                security_banner_key(ProductPolicy::FULL),
+            );
+            assert!(
+                ["保险箱", "vault"].iter().any(|word| full.contains(word)),
+                "full OCR banner in {locale} should stay intact: {full}"
+            );
+            assert!(
+                ["保险箱", "vault", "Vault", "账号", "account"]
+                    .iter()
+                    .all(|word| !lite.contains(word)),
+                "lite OCR banner in {locale} leaked vault copy: {lite}"
+            );
+        }
     }
 }

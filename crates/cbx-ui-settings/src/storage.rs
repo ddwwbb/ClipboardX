@@ -2,7 +2,9 @@
 //! three-column retention policy selectors, prune/VACUUM/clear actions, local data directory
 //! inspection, Argon2id `.cbx` encrypted archive export/import, and streaming `Ditto.db` migration.
 
-use cbx_domain::{AppConfig, LayoutSpec, Locale, SettingsTab};
+use cbx_domain::{
+    AppConfig, CbxExportStats, CbxImportStats, LayoutSpec, Locale, ProductPolicy, SettingsTab,
+};
 use cbx_ui_primitives::{ThemePalette, mono_font_family};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, FontWeight, Hsla, div, px};
@@ -41,8 +43,9 @@ impl SettingsView {
             let _modal_guard = modal_guard;
             if let Ok(Ok(Some(path))) = rx.await {
                 let _ = this.update(cx, |view, cx| {
-                    let pass_str =
-                        zeroize::Zeroizing::new(view.storage.cbx_pass_input.read(cx).value().to_string());
+                    let pass_str = zeroize::Zeroizing::new(
+                        view.storage.cbx_pass_input.read(cx).value().to_string(),
+                    );
                     let engine = view.ports.maintenance();
                     view.run_settings_background_job(
                         cx,
@@ -52,35 +55,11 @@ impl SettingsView {
                         },
                         |view, result, cx| match result {
                             Ok(stats) => {
-                                let key = match (
-                                    stats.vault_skipped_locked,
-                                    stats.vault_skipped_unencrypted,
-                                    stats.config_exported,
-                                ) {
-                                    (true, _, true) => {
-                                        "settings.storage.cbx_export_locked_skipped_vault_with_config_ok"
-                                    }
-                                    (true, _, false) => {
-                                        "settings.storage.cbx_export_locked_skipped_vault_ok"
-                                    }
-                                    (false, true, true) => {
-                                        "settings.storage.cbx_export_plain_skipped_vault_with_config_ok"
-                                    }
-                                    (false, true, false) => {
-                                        "settings.storage.cbx_export_plain_skipped_vault_ok"
-                                    }
-                                    (false, false, true) => {
-                                        "settings.storage.cbx_export_with_config_ok"
-                                    }
-                                    (false, false, false) => "settings.storage.cbx_export_ok",
-                                };
-                                let msg = t!(
-                                    key,
-                                    clips = stats.history_exported,
-                                    groups = stats.groups_exported,
-                                    vault = stats.vault_exported
-                                )
-                                .into_owned();
+                                let msg = format_cbx_export_feedback(
+                                    view.product_policy,
+                                    cbx_config::i18n::current_locale(),
+                                    &stats,
+                                );
                                 view.set_storage_feedback(msg, false, false, cx);
                             }
                             Err(err) => {
@@ -116,34 +95,11 @@ impl SettingsView {
                             view.ports
                                 .data()
                                 .apply_imported_cbx_preferences(stats.source_os, restored_cfg_opt);
-                            let msg = if stats.vault_skipped_duplicates > 0 {
-                                let key = if stats.config_imported {
-                                    "settings.storage.cbx_import_with_config_ok_with_vault_skipped"
-                                } else {
-                                    "settings.storage.cbx_import_ok_with_vault_skipped"
-                                };
-                                t!(
-                                    key,
-                                    imported = stats.history_imported,
-                                    skipped = stats.history_skipped_duplicates,
-                                    vault = stats.vault_imported,
-                                    vault_skipped = stats.vault_skipped_duplicates
-                                )
-                                .into_owned()
-                            } else {
-                                let key = if stats.config_imported {
-                                    "settings.storage.cbx_import_with_config_ok"
-                                } else {
-                                    "settings.storage.cbx_import_ok"
-                                };
-                                t!(
-                                    key,
-                                    imported = stats.history_imported,
-                                    skipped = stats.history_skipped_duplicates,
-                                    vault = stats.vault_imported
-                                )
-                                .into_owned()
-                            };
+                            let msg = format_cbx_import_feedback(
+                                view.product_policy,
+                                cbx_config::i18n::current_locale(),
+                                &stats,
+                            );
                             view.refresh_tab_metrics(SettingsTab::StorageBackup);
                             view.set_storage_feedback(msg, false, false, cx);
                         }
@@ -202,7 +158,7 @@ impl SettingsView {
             ))
             .child(render_storage_usage_card(usage, s, palette))
             .child(sec_head(
-                &t!("settings.storage.retention_title"),
+                &t!(retention_title_key(self.product_policy)),
                 None,
                 s,
                 palette,
@@ -620,7 +576,7 @@ impl SettingsView {
         let export_label = if has_passphrase {
             t!("settings.storage.cbx_export")
         } else {
-            t!("settings.storage.cbx_export_plain")
+            t!(cbx_export_plain_key(self.product_policy))
         };
 
         bento_subcard(
@@ -1018,6 +974,132 @@ fn format_eviction_restore_feedback(
             false,
         ),
         Err(err) => (err.to_string(), true),
+    }
+}
+
+fn retention_title_key(policy: ProductPolicy) -> &'static str {
+    if policy.password_vault_enabled {
+        "settings.storage.retention_title"
+    } else {
+        "settings.storage.retention_title_lite"
+    }
+}
+
+pub(super) fn cbx_pass_placeholder_key(policy: ProductPolicy) -> &'static str {
+    if policy.password_vault_enabled {
+        "settings.storage.cbx_pass_placeholder"
+    } else {
+        "settings.storage.cbx_pass_placeholder_lite"
+    }
+}
+
+fn cbx_export_plain_key(policy: ProductPolicy) -> &'static str {
+    if policy.password_vault_enabled {
+        "settings.storage.cbx_export_plain"
+    } else {
+        "settings.storage.cbx_export_plain_lite"
+    }
+}
+
+fn format_cbx_export_feedback(
+    policy: ProductPolicy,
+    locale: &str,
+    stats: &CbxExportStats,
+) -> String {
+    if !policy.password_vault_enabled {
+        let key = if stats.config_exported {
+            "settings.storage.cbx_export_with_config_ok_lite"
+        } else {
+            "settings.storage.cbx_export_ok_lite"
+        };
+        return cbx_config::i18n::translate_args(
+            Some(locale),
+            key,
+            &[
+                ("clips", stats.history_exported.to_string()),
+                ("groups", stats.groups_exported.to_string()),
+            ],
+        )
+        .into_owned();
+    }
+    let key = match (
+        stats.vault_skipped_locked,
+        stats.vault_skipped_unencrypted,
+        stats.config_exported,
+    ) {
+        (true, _, true) => "settings.storage.cbx_export_locked_skipped_vault_with_config_ok",
+        (true, _, false) => "settings.storage.cbx_export_locked_skipped_vault_ok",
+        (false, true, true) => "settings.storage.cbx_export_plain_skipped_vault_with_config_ok",
+        (false, true, false) => "settings.storage.cbx_export_plain_skipped_vault_ok",
+        (false, false, true) => "settings.storage.cbx_export_with_config_ok",
+        (false, false, false) => "settings.storage.cbx_export_ok",
+    };
+    cbx_config::i18n::translate_args(
+        Some(locale),
+        key,
+        &[
+            ("clips", stats.history_exported.to_string()),
+            ("groups", stats.groups_exported.to_string()),
+            ("vault", stats.vault_exported.to_string()),
+        ],
+    )
+    .into_owned()
+}
+
+fn format_cbx_import_feedback(
+    policy: ProductPolicy,
+    locale: &str,
+    stats: &CbxImportStats,
+) -> String {
+    if !policy.password_vault_enabled {
+        let key = if stats.config_imported {
+            "settings.storage.cbx_import_with_config_ok_lite"
+        } else {
+            "settings.storage.cbx_import_ok_lite"
+        };
+        return cbx_config::i18n::translate_args(
+            Some(locale),
+            key,
+            &[
+                ("imported", stats.history_imported.to_string()),
+                ("skipped", stats.history_skipped_duplicates.to_string()),
+            ],
+        )
+        .into_owned();
+    }
+    if stats.vault_skipped_duplicates > 0 {
+        let key = if stats.config_imported {
+            "settings.storage.cbx_import_with_config_ok_with_vault_skipped"
+        } else {
+            "settings.storage.cbx_import_ok_with_vault_skipped"
+        };
+        cbx_config::i18n::translate_args(
+            Some(locale),
+            key,
+            &[
+                ("imported", stats.history_imported.to_string()),
+                ("skipped", stats.history_skipped_duplicates.to_string()),
+                ("vault", stats.vault_imported.to_string()),
+                ("vault_skipped", stats.vault_skipped_duplicates.to_string()),
+            ],
+        )
+        .into_owned()
+    } else {
+        let key = if stats.config_imported {
+            "settings.storage.cbx_import_with_config_ok"
+        } else {
+            "settings.storage.cbx_import_ok"
+        };
+        cbx_config::i18n::translate_args(
+            Some(locale),
+            key,
+            &[
+                ("imported", stats.history_imported.to_string()),
+                ("skipped", stats.history_skipped_duplicates.to_string()),
+                ("vault", stats.vault_imported.to_string()),
+            ],
+        )
+        .into_owned()
     }
 }
 

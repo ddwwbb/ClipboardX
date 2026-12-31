@@ -2,7 +2,8 @@
 //! plus the inline multi-line text/code content editor and PNG disk export dialog for [`HistoryPanel`].
 
 use cbx_domain::{
-    ClipItemId, ClipKind, ClipboardPayload, DsRadius, DsType, GroupId, ShortcutAction, SmartSubtype,
+    ClipItemId, ClipKind, ClipboardPayload, DsRadius, DsType, GroupId, ProductPolicy,
+    ShortcutAction, SmartSubtype,
 };
 use cbx_ui_primitives::{
     KitIcon, ThemePalette, kit_icon, mono_font_family, reset_blind_drag_click_guard, spx,
@@ -862,12 +863,12 @@ impl HistoryPanel {
             (
                 cbx_config::t!("multi_select.clear_scoped_title", count = scoped_ids.len())
                     .to_string(),
-                cbx_config::t!("multi_select.clear_scoped_desc").to_string(),
+                cbx_config::t!(clear_scoped_desc_key(self.product_policy)).to_string(),
             )
         } else {
             (
                 cbx_config::t!("organize.clear_unpinned_title").to_string(),
-                cbx_config::t!("organize.clear_unpinned_desc").to_string(),
+                cbx_config::t!(clear_unpinned_desc_key(self.product_policy)).to_string(),
             )
         };
         let cancel_str = cbx_config::t!("organize.cancel_esc").to_string();
@@ -1257,3 +1258,23 @@ impl HistoryPanel {
             .into_any_element()
     }
 }
+
+fn clear_scoped_desc_key(policy: ProductPolicy) -> &'static str {
+    if policy.password_vault_enabled {
+        "multi_select.clear_scoped_desc"
+    } else {
+        "multi_select.clear_scoped_desc_lite"
+    }
+}
+
+fn clear_unpinned_desc_key(policy: ProductPolicy) -> &'static str {
+    if policy.password_vault_enabled {
+        "organize.clear_unpinned_desc"
+    } else {
+        "organize.clear_unpinned_desc_lite"
+    }
+}
+
+#[cfg(test)]
+#[path = "dialogs_tests.rs"]
+mod tests;

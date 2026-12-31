@@ -175,7 +175,7 @@ impl SettingsView {
                 .child(bento_horizontal_card(
                     &cbx_config::t!("settings.hotkeys.quick_paste_title"),
                     None,
-                    Some(&cbx_config::t!("settings.hotkeys.quick_paste_sub")),
+                    Some(&cbx_config::t!(quick_paste_sub_key(self.product_policy))),
                     segmented_track_bar("quick-paste-prefix-seg", qp_spec, bold, qp_items, palette),
                     10.5,
                     13.0,
@@ -800,6 +800,14 @@ fn cheat_sheet_cell(
         .into_any_element()
 }
 
+fn quick_paste_sub_key(policy: cbx_domain::ProductPolicy) -> &'static str {
+    if policy.password_vault_enabled {
+        "settings.hotkeys.quick_paste_sub"
+    } else {
+        "settings.hotkeys.quick_paste_sub_lite"
+    }
+}
+
 fn switch_tab_hint(policy: cbx_domain::ProductPolicy) -> &'static str {
     if policy.password_vault_enabled {
         "settings.general.cheatsheet_switch_tab"
@@ -831,6 +839,11 @@ mod tests {
                     subtitle(ProductPolicy::LITE),
                     subtitle(ProductPolicy::FULL),
                     ["胶囊", "capsule"],
+                ),
+                (
+                    quick_paste_sub_key(ProductPolicy::LITE),
+                    quick_paste_sub_key(ProductPolicy::FULL),
+                    ["保险箱", "Vault"],
                 ),
             ] {
                 let text = cbx_config::i18n::translate_in_locale(locale, key);
