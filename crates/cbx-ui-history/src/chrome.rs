@@ -189,17 +189,49 @@ impl HistoryPanel {
         let font_sz = fpx(ui_scale, chrome_font, DsType::CAPTION_PX);
         let line_h = fpx(ui_scale, chrome_font, DsType::CAPTION_LH);
 
-        let visible_tabs = FilterTab::visible_tabs(self.product_policy);
-        let tab_count = visible_tabs.len().max(1) as f32;
-        let spring_moving = !self.tab_spring.is_settled();
+        // Tokens stays last in keyboard navigation but sits outside the history selection track.
+        let (history_tabs, show_tokens) = match FilterTab::visible_tabs(self.product_policy) {
+            [history @ .., FilterTab::Tokens] => (history, true),
+            tabs => (tabs, false),
+        };
+        let tab_count = history_tabs.len().max(1) as f32;
+        let tokens_active = self.active_tab == FilterTab::Tokens;
+        let spring_moving = !tokens_active && !self.tab_spring.is_settled();
         let spring_left_ratio =
             (self.tab_spring.position / tab_count).clamp(0.0, 1.0 - 1.0 / tab_count);
         let spring_w_ratio = 1.0 / tab_count;
 
-        div()
-            .w_full()
-            .h(px(track_h))
-            .flex_shrink_0()
+        let tab_button = |tab: FilterTab| {
+            div()
+                .id(SharedString::from(format!("tab-{}", tab.i18n_key())))
+                .debug_selector(move || format!("tab-{}", tab.i18n_key()))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(font_sz))
+                .line_height(px(line_h))
+                .on_mouse_down(MouseButton::Left, |_, _, _| reset_blind_drag_click_guard())
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        if is_blind_dragging() || was_blind_drag_consumed() {
+                            return;
+                        }
+                        let was_tokens = this.active_tab == FilterTab::Tokens;
+                        this.switch_filter_tab(tab, cx);
+                        if tab == FilterTab::Tokens {
+                            this.focus_panel_host(window, cx);
+                        } else if was_tokens {
+                            this.focus_search_in_place(window, cx);
+                        }
+                    }),
+                )
+        };
+        let track = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .rounded(px(track_r))
             .bg(palette.bg_surface)
             .p(px(track_pad))
@@ -223,7 +255,7 @@ impl HistoryPanel {
                                 .shadow(palette.segmented_pill_shadows()),
                         )
                     })
-                    .children(visible_tabs.iter().copied().map(|tab| {
+                    .children(history_tabs.iter().copied().map(|tab| {
                         let active = self.active_tab == tab;
                         let label = cbx_config::t!(tab.i18n_key()).to_string();
                         let show_static_pill = active && !spring_moving;
@@ -234,10 +266,7 @@ impl HistoryPanel {
                                 palette.badge_tone_colors(tone).1
                             });
 
-                        div()
-                            .id(SharedString::from(format!("tab-{}", tab.i18n_key())))
-                            .debug_selector(move || format!("tab-{}", tab.i18n_key()))
-                            .cursor_pointer()
+                        tab_button(tab)
                             .flex_1()
                             .h_full()
                             .rounded(px(pill_r))
@@ -248,11 +277,6 @@ impl HistoryPanel {
                             })
                             .when(show_static_pill, |el| el.shadow(pill_shadows))
                             .hover(|s| if active { s } else { s.bg(palette.bg_hover) })
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(font_sz))
-                            .line_height(px(line_h))
                             .font_weight(if active {
                                 FontWeight::MEDIUM
                             } else {
@@ -263,26 +287,39 @@ impl HistoryPanel {
                             } else {
                                 palette.text_muted
                             })
-                            .on_mouse_down(MouseButton::Left, |_, _, _| {
-                                reset_blind_drag_click_guard();
-                            })
-                            .on_mouse_up(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, window, cx| {
-                                    if !is_blind_dragging() && !was_blind_drag_consumed() {
-                                        let was_tokens = this.active_tab == FilterTab::Tokens;
-                                        this.switch_filter_tab(tab, cx);
-                                        if tab == FilterTab::Tokens {
-                                            this.focus_panel_host(window, cx);
-                                        } else if was_tokens {
-                                            this.focus_search_in_place(window, cx);
-                                        }
-                                    }
-                                }),
-                            )
                             .child(label)
                     })),
-            )
+            );
+
+        div()
+            .w_full()
+            .h(px(track_h))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(spx(ui_scale, 6.0)))
+            .child(track)
+            .when(show_tokens, |row| {
+                let (bg, ink) = if tokens_active {
+                    (palette.accent_blue, palette.accent_on_primary)
+                } else {
+                    (palette.accent_blue_soft, palette.accent_blue_ink)
+                };
+                row.child(
+                    tab_button(FilterTab::Tokens)
+                        .flex_shrink_0()
+                        .h_full()
+                        .px(px(spx(ui_scale, 7.0)))
+                        .gap(px(spx(ui_scale, 3.0)))
+                        .rounded(px(track_r))
+                        .bg(bg)
+                        .text_color(ink)
+                        .font_weight(FontWeight::MEDIUM)
+                        .hover(|s| s.opacity(0.82))
+                        .child(app_icon(AppIcon::Key, spx(ui_scale, 12.0), ink))
+                        .child(cbx_config::t!("filter.tokens").into_owned()),
+                )
+            })
             .into_any_element()
     }
 

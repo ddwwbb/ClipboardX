@@ -492,3 +492,46 @@ fn independent_font_scale_controls_and_shortcuts_adjust_without_resizing_window(
     runtime.shell().shutdown_gracefully();
     runtime.history().shutdown();
 }
+
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "GPUI debug selectors stripped in release"
+)]
+#[gpui_kit::test]
+fn token_entry_is_separate_from_history_filters_in_both_layouts(cx: &mut TestAppContext) {
+    let _guard = acquire_headless_ui_test_lock();
+    cx.update(gpui_kit::init);
+    for (compact, width) in [(true, 288.), (false, 820.)] {
+        let dir = IsolatedTestDir::new("token-entry-layout");
+        let runtime = build_test_runtime(&dir).expect("isolated runtime");
+        runtime.config().update_config(|cfg| {
+            cfg.window.is_compact_mode = compact;
+        });
+        let rt = runtime.clone();
+        let handle = cx.open_window(size(px(width), px(540.)), move |window, cx| {
+            let view = cx.new(|cx| AppWorkspaceView::new_standalone(rt, window, cx));
+            gpui_kit::base::Root::new(view, window, cx).bg(gpui_kit::transparent_black())
+        });
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        redraw_headless(&mut vcx);
+        for selector in ["tab-filter.tokens", "tab-filter.files"] {
+            let files = vcx.debug_bounds("tab-filter.files").expect("Files");
+            let token = vcx.debug_bounds("tab-filter.tokens").expect("Tokens");
+            assert!(
+                token.left() >= files.right() + px(6.),
+                "separate token button: {files:?} {token:?}"
+            );
+            assert!(token.right() <= px(width));
+            assert_eq!(token.center().y, files.center().y);
+            click_debug_selector(&mut vcx, selector, Modifiers::none());
+            vcx.run_until_parked();
+            redraw_headless(&mut vcx);
+            assert_eq!(
+                vcx.debug_bounds("token-pass").is_some(),
+                selector == "tab-filter.tokens"
+            );
+        }
+        runtime.shell().shutdown_gracefully();
+        runtime.history().shutdown();
+    }
+}

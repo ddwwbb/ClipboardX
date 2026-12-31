@@ -190,8 +190,9 @@ impl HistoryPanel {
             self.pending_activation = None;
             self.batch_manage_mode = false;
             self.begin_tokens(cx);
+        } else {
+            self.retarget_tab_spring(tab);
         }
-        self.retarget_tab_spring(tab);
         self.fetch_limit = INITIAL_FETCH_LIMIT;
         self.vault_ui.editor_open = false;
         self.vault_ui.reveal_password = false;
