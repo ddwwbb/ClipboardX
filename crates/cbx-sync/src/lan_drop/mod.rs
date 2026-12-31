@@ -513,6 +513,49 @@ mod tests {
     }
 
     #[test]
+    fn slow_header_expires_while_normal_requests_and_port_reuse_work() -> TestResult {
+        let mut server =
+            LanDropServer::start(loopback_config(Duration::from_secs(30)), |_| Ok(()))?;
+        let addr = server.local_addr();
+        let request = format!("GET /d/{}/ HTTP/1.1\r\nHost: localhost\r\n", server.token());
+        let mut slow = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
+        slow.set_read_timeout(Some(Duration::from_secs(4)))?;
+        slow.write_all(request.as_bytes())?;
+        let normal = send_raw_http(addr, format!("{request}\r\n").as_bytes())?;
+        assert_eq!(parse_http_status_and_body(&normal).map(|p| p.0), Some(200));
+        // Each gap is below the idle timeout. Without a head budget the server
+        // would accept the terminator after six seconds.
+        for _ in 0..2 {
+            thread::sleep(Duration::from_secs(2));
+            slow.write_all(b"X-Progress: 1\r\n")?;
+        }
+        slow.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let mut byte = [0];
+        match slow.peek(&mut byte) {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) =>
+            {
+                slow.write_all(b"\r\n")?
+            }
+            Err(e) => return Err(e.into()),
+            Ok(_) => {}
+        }
+        let mut response = Vec::new();
+        slow.read_to_end(&mut response)?;
+        assert_eq!(
+            parse_http_status_and_body(&response).map(|p| p.0),
+            Some(408)
+        );
+        drop(slow);
+        server.stop();
+        let _listener = TcpListener::bind(addr)?;
+        Ok(())
+    }
+
+    #[test]
     fn stop_closes_accepted_socket_before_blocked_ingestion_finishes() -> TestResult {
         let (entered, wait_entered) = std::sync::mpsc::channel();
         let (release, wait_release) = std::sync::mpsc::channel();

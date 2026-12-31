@@ -21,6 +21,7 @@ use super::{
 
 const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
 pub(super) const STREAM_IO_TIMEOUT: Duration = Duration::from_secs(3);
+const HEADER_READ_DEADLINE: Duration = Duration::from_secs(5);
 
 /// Decodes an uploaded image payload under strict pixel-dimension and allocation ceilings,
 /// catching any decoder panic so malformed or adversarial files cannot kill the LAN worker.
@@ -65,6 +66,9 @@ fn read_chunk_with_deadlines(
             return Err((408, "Request Timeout"));
         }
         match stream.read(buf) {
+            Ok(_) if Instant::now() >= conn_deadline.min(idle_deadline) => {
+                return Err((408, "Request Timeout"));
+            }
             Ok(n) => return Ok(n),
             Err(err)
                 if matches!(
@@ -221,7 +225,8 @@ pub(super) fn handle_http_connection(
     conn_deadline: Instant,
     stop_flag: &AtomicBool,
 ) {
-    let head = match read_http_head(stream, conn_deadline, stop_flag) {
+    let header_deadline = conn_deadline.min(Instant::now() + HEADER_READ_DEADLINE);
+    let head = match read_http_head(stream, header_deadline, stop_flag) {
         Ok(h) => h,
         Err((code, msg)) => {
             let _ = write_http_response(
