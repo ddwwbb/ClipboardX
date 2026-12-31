@@ -184,7 +184,7 @@ impl HoverPreviewPopupView {
         let hover_semantic_badge = Self::hover_semantic_badge(prep, is_zh, palette);
 
         let mask_sensitive = self.port.snapshot_config().portable.mask_sensitive_preview
-            && prep.semantic.sensitive.is_some()
+            && (prep.semantic.sensitive.is_some() || prep.sensitive_ocr)
             && summary.subtype != SmartSubtype::Jwt;
         let hover_source_title: Option<String> = (!mask_sensitive)
             .then_some(prep.source_window_title.as_deref())
@@ -555,7 +555,14 @@ impl HoverPreviewPopupView {
                 if ocr.is_empty() {
                     return None;
                 }
-                let selected = selected_textarea_snippet(&self.selectable_text, cx);
+                let mask_sensitive_ocr =
+                    self.port.snapshot_config().portable.mask_sensitive_preview
+                        && prep.sensitive_ocr;
+                let selected = if mask_sensitive_ocr {
+                    None
+                } else {
+                    selected_textarea_snippet(&self.selectable_text, cx)
+                };
                 let (label, payload) = if let Some(sel) = selected {
                     (t!("preview.copy_selected").into_owned(), sel)
                 } else {
@@ -776,6 +783,7 @@ impl HoverPreviewPopupView {
         let is_copied = copied_key == Some(id);
         div()
             .id(id)
+            .debug_selector(move || id.to_owned())
             .cursor_pointer()
             .flex_shrink_0()
             .px(px(6.5))
@@ -829,6 +837,9 @@ impl HoverPreviewPopupView {
     ) -> AnyElement {
         let (w, h) = params.image_orig_dims;
         let palette = params.palette;
+        let raw_ocr_when_masked = (self.port.snapshot_config().portable.mask_sensitive_preview
+            && params.prep.sensitive_ocr)
+            .then(|| params.item.summary.ocr_text.trim().to_owned());
         let weak_copy = cx.weak_entity();
         div()
             .size_full()
@@ -885,8 +896,9 @@ impl HoverPreviewPopupView {
                             primary_modifier_is_command: use_cmd,
                         },
                         Rc::new(move |sel, cx| {
+                            let payload = raw_ocr_when_masked.clone().unwrap_or(sel);
                             let _ = weak_copy.update(cx, |this, cx| {
-                                this.copy_text_with_feedback("hov-copy-ocr", sel, cx);
+                                this.copy_text_with_feedback("hov-copy-ocr", payload, cx);
                             });
                         }),
                     )),
@@ -1008,6 +1020,9 @@ impl HoverPreviewPopupView {
             );
         }
         if has_ocr {
+            let raw_ocr_when_masked = (self.port.snapshot_config().portable.mask_sensitive_preview
+                && params.prep.sensitive_ocr)
+                .then(|| params.item.summary.ocr_text.trim().to_owned());
             let weak_copy = cx.weak_entity();
             div()
                 .size_full()
@@ -1037,8 +1052,9 @@ impl HoverPreviewPopupView {
                                 primary_modifier_is_command: use_cmd,
                             },
                             Rc::new(move |sel, cx| {
+                                let payload = raw_ocr_when_masked.clone().unwrap_or(sel);
                                 let _ = weak_copy.update(cx, |this, cx| {
-                                    this.copy_text_with_feedback("hov-copy-ocr", sel, cx);
+                                    this.copy_text_with_feedback("hov-copy-ocr", payload, cx);
                                 });
                             }),
                         )),

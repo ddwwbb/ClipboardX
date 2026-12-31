@@ -431,7 +431,9 @@ pub(super) fn extract_hover_selectable_text(
                     SmartSubtype::Base64 => prepared.base64_decoded_truncated.as_str(),
                     _ => "",
                 },
-                ClipKind::Image | ClipKind::Files => item.summary.ocr_text.trim(),
+                ClipKind::Image | ClipKind::Files => {
+                    prepared.display_ocr(item.summary.ocr_text.trim(), mask_sensitive)
+                }
             }
         }
         HoverPreviewContent::Vault(_) => "",
@@ -782,6 +784,38 @@ mod tests {
                 assert_eq!(got_img, clamp_hover_zoom_steps(raw_img));
                 assert_eq!(got_txt, clamp_hover_zoom_steps(raw_txt));
             }
+        }
+    }
+
+    #[test]
+    fn hover_selectable_text_masks_sensitive_ocr_for_images_and_files() {
+        let secret_ocr = "Your verification code is 482913";
+        for kind in [ClipKind::Image, ClipKind::Files] {
+            let mut item = dummy_clip_item(kind, SmartSubtype::Plain, "");
+            item.summary.ocr_text = secret_ocr.to_owned();
+            let prep = PreparedPreview::from_item(&item);
+            assert!(prep.sensitive_ocr);
+            let spec = HoverPreviewSpec {
+                anchor_row_center_y: 100,
+                opened_on_left: false,
+                geometry: compute_spec_geometry_with_zoom(
+                    &HoverPreviewContent::Clip {
+                        item: Rc::new(item.clone()),
+                        prepared: Rc::new(prep.clone()),
+                        image: None,
+                        image_orig_dims: (800, 600),
+                    },
+                    1,
+                ),
+                content: HoverPreviewContent::Clip {
+                    item: Rc::new(item),
+                    prepared: Rc::new(prep),
+                    image: None,
+                    image_orig_dims: (800, 600),
+                },
+            };
+            assert_eq!(extract_hover_selectable_text(&spec, true), "••••••••");
+            assert_eq!(extract_hover_selectable_text(&spec, false), secret_ocr);
         }
     }
 }

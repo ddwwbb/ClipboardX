@@ -56,7 +56,7 @@ fn sample_text_clip(id: i64, text: &str) -> ClipItem {
 }
 
 struct FakeHoverPreviewPort {
-    cfg: Arc<AppConfig>,
+    cfg: RefCell<Arc<AppConfig>>,
     zoom_writes: RefCell<Vec<(bool, i32)>>,
     copied_payloads: RefCell<Vec<ClipboardPayload>>,
     toasts: RefCell<Vec<String>>,
@@ -66,18 +66,22 @@ struct FakeHoverPreviewPort {
 impl FakeHoverPreviewPort {
     fn new() -> Self {
         Self {
-            cfg: Arc::new(AppConfig::default()),
+            cfg: RefCell::new(Arc::new(AppConfig::default())),
             zoom_writes: RefCell::new(Vec::new()),
             copied_payloads: RefCell::new(Vec::new()),
             toasts: RefCell::new(Vec::new()),
             fail_copy: Cell::new(false),
         }
     }
+
+    fn set_config(&self, cfg: AppConfig) {
+        *self.cfg.borrow_mut() = Arc::new(cfg);
+    }
 }
 
 impl HoverPreviewPort for FakeHoverPreviewPort {
     fn snapshot_config(&self) -> Arc<AppConfig> {
-        Arc::clone(&self.cfg)
+        Arc::clone(&self.cfg.borrow())
     }
 
     fn persist_hover_zoom_steps(&self, is_image: bool, steps: i32) {
@@ -489,4 +493,94 @@ fn image_sticker_ocr_action_respects_enabled_flag_and_acceptance(cx: &mut TestAp
             Some(cbx_config::t!("pin.ocr_triggered").as_ref())
         );
     });
+}
+
+#[gpui_kit::test]
+fn hover_preview_image_ocr_masks_on_create_and_update_while_copy_uses_raw_value(
+    cx: &mut TestAppContext,
+) {
+    let _lock = acquire_headless_ui_test_lock();
+    cx.update(gpui_kit::init);
+
+    let secret_ocr = "Your verification code is 739104";
+    let make_image_spec = |ocr: &str| {
+        let mut item = sample_text_clip(99, "Screenshot");
+        item.summary.kind = ClipKind::Image;
+        item.summary.ocr_text = ocr.to_owned();
+        let prep = PreparedPreview::from_item(&item);
+        let content = HoverPreviewContent::Clip {
+            item: Rc::new(item),
+            prepared: Rc::new(prep),
+            image: None,
+            image_orig_dims: (800, 600),
+        };
+        let geometry = compute_spec_geometry(&content);
+        HoverPreviewSpec {
+            content,
+            geometry,
+            anchor_row_center_y: 120,
+            opened_on_left: false,
+        }
+    };
+
+    let fake = Rc::new(FakeHoverPreviewPort::new());
+    let mut cfg = AppConfig::default();
+    cfg.portable.mask_sensitive_preview = true;
+    cfg.window.hover_image_zoom_steps = 1; // split height >= 200px exposes selectable OCR box
+    fake.set_config(cfg.clone());
+    let port: Rc<dyn HoverPreviewPort> = Rc::clone(&fake) as Rc<dyn HoverPreviewPort>;
+    let spec = make_image_spec(secret_ocr);
+
+    let slot: Rc<RefCell<Option<gpui_kit::Entity<HoverPreviewPopupView>>>> =
+        Rc::new(RefCell::new(None));
+    let capture = Rc::clone(&slot);
+    let handle = cx.open_window(size(px(460.0), px(420.0)), move |window, cx| {
+        let view =
+            cx.new(|cx| HoverPreviewPopupView::new(port, spec, Rc::new(Cell::new(1)), window, cx));
+        *capture.borrow_mut() = Some(view.clone());
+        gpui_kit::base::Root::new(view, window, cx).bg(gpui_kit::transparent_black())
+    });
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+    redraw_headless(&mut vcx);
+    let Some(popup) = slot.borrow_mut().take() else {
+        panic!("expected HoverPreviewPopupView entity");
+    };
+
+    // 1. Initial creation with mask enabled hides raw OCR in the selectable textbox.
+    let masked_initial = vcx.read(|cx| popup.read(cx).selectable_text.read(cx).value().to_string());
+    assert_eq!(masked_initial, "••••••••");
+
+    // 2. Explicit copy chip still copies raw OCR text even while masked.
+    click_debug_selector(&mut vcx, "hov-copy-ocr", gpui_kit::Modifiers::none());
+    redraw_headless(&mut vcx);
+    assert_eq!(
+        fake.copied_payloads.borrow().as_slice(),
+        &[ClipboardPayload::Text {
+            plain: secret_ocr.to_owned(),
+        }]
+    );
+
+    // 3. Disabling mask and updating spec exposes raw OCR text.
+    cfg.portable.mask_sensitive_preview = false;
+    fake.set_config(cfg.clone());
+    vcx.update(|window, cx| {
+        popup.update(cx, |view, cx| {
+            view.update_spec(make_image_spec(secret_ocr), false, window, cx);
+        });
+    });
+    redraw_headless(&mut vcx);
+    let unmasked = vcx.read(|cx| popup.read(cx).selectable_text.read(cx).value().to_string());
+    assert_eq!(unmasked, secret_ocr);
+
+    // 4. Re-enabling mask and updating spec (cache update) re-masks selectable OCR text.
+    cfg.portable.mask_sensitive_preview = true;
+    fake.set_config(cfg);
+    vcx.update(|window, cx| {
+        popup.update(cx, |view, cx| {
+            view.update_spec(make_image_spec(secret_ocr), false, window, cx);
+        });
+    });
+    redraw_headless(&mut vcx);
+    let remasked = vcx.read(|cx| popup.read(cx).selectable_text.read(cx).value().to_string());
+    assert_eq!(remasked, "••••••••");
 }

@@ -169,7 +169,7 @@ pub struct PreparedPreview {
 }
 
 impl PreparedPreview {
-    pub(super) fn display_ocr<'a>(&self, raw: &'a str, mask: bool) -> &'a str {
+    pub fn display_ocr<'a>(&self, raw: &'a str, mask: bool) -> &'a str {
         if mask && self.sensitive_ocr {
             "••••••••"
         } else {
