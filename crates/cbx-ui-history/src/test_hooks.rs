@@ -276,14 +276,8 @@ mod regression_tests {
         let _serial_guard = acquire_headless_ui_test_lock();
         cx.update(gpui_kit::init);
         let dir = IsolatedTestDir::new("rev01_ui_boundary");
-        let root = dir.path();
-        let paths = cbx_config::AppPaths::from_root_with_meta(
-            root.clone(),
-            root,
-            cbx_config::DataDirSource::Portable,
-        );
-        let runtime = AppRuntime::new_for_headless_ui_test_with_paths(paths)
-            .expect("isolated vault UI runtime");
+        let runtime =
+            AppRuntime::new_for_full_vault_test(dir.path()).expect("isolated vault UI runtime");
         let Ok(public_id) = runtime.history().create_text_item(
             "Canary public clip row".to_owned(),
             String::new(),
