@@ -72,27 +72,43 @@ fn zero_clippy_allows_zero_const_chunks_exact_and_line_budget_ratchet() {
     }
 }
 
+const PACKAGED_BRAND_ICONS: [&str; 6] = [
+    "assets/brand/app_icon_256.png",
+    "assets/brand/app_icon_1024.png",
+    "assets/brand/app_icon_macos_1024.png",
+    "assets/brand/clipboardx.ico",
+    "assets/brand/tray_icon_64.png",
+    "assets/brand/tray_icon_macos_template_44.png",
+];
+
+#[test]
+fn packaged_brand_icons_stay_within_one_mib() -> std::io::Result<()> {
+    let root = workspace_root();
+    let mut bytes = 0;
+    for name in PACKAGED_BRAND_ICONS {
+        bytes += fs::metadata(root.join(name))?.len();
+    }
+    assert!(
+        bytes <= 1024 * 1024,
+        "brand icons total {bytes} bytes, check lossless PNG compression including ICO frames"
+    );
+    Ok(())
+}
+
 #[test]
 fn governance_files_brand_assets_and_forbidden_dirs_check() {
     let root = workspace_root();
-    let required_docs = [
+    let required_files = [
         "AGENTS.md",
         "CLAUDE.md",
         "LESSONS.md",
         "docs/subsystems/platform-isolation.md",
         "docs/subsystems/data-and-runtime.md",
         "docs/subsystems/engineering-workflow.md",
-    ];
-    for required in required_docs.into_iter().chain([
         "assets/brand/app_icon.svg",
-        "assets/brand/app_icon_256.png",
-        "assets/brand/app_icon_1024.png",
-        "assets/brand/app_icon_macos_1024.png",
-        "assets/brand/clipboardx.ico",
-        "assets/brand/tray_icon_64.png",
         "assets/brand/tray_icon_macos_template.svg",
-        "assets/brand/tray_icon_macos_template_44.png",
-    ]) {
+    ];
+    for required in required_files.into_iter().chain(PACKAGED_BRAND_ICONS) {
         assert!(
             root.join(required).is_file(),
             "required governance or brand file missing: {required}"
