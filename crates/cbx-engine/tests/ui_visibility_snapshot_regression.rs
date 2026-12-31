@@ -506,3 +506,102 @@ fn sensitive_image_ocr_never_enters_masked_first_screen() -> Result<(), Box<dyn 
     );
     Ok(())
 }
+
+#[test]
+fn hidden_shrink_preserves_full_vault_timeout_state_while_freeing_history_rows()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDirGuard::new("hidden-shrink-vault-timeout")?;
+    let blobs = Arc::new(BlobStore::new(dir.path().join("blobs"))?);
+    let store = HistoryStore::open(&dir.path().join("history.db"), blobs)?;
+    let vault_store = VaultStore::new(dir.path().join("vault.db"));
+    vault_store.set_lock_config(VaultUnlockPolicy::PromptWithTimeout, 15);
+    vault_store.init_with_passphrase(b"VaultShrinkPass#2026", None)?;
+    let vault_service = VaultService::new(
+        vault_store.clone(),
+        Arc::new(OsSecretStore::local_file_only(dir.path().to_path_buf())),
+    );
+    let mut cfg = AppConfig::default();
+    cfg.local.vault_unlock_policy = VaultUnlockPolicy::PromptWithTimeout;
+    cfg.local.vault_timeout_minutes = 15;
+    let mut engine = CoreEngine::new_for_policy(
+        cbx_domain::ProductPolicy::FULL,
+        store,
+        vault_service,
+        cfg,
+    )?;
+
+    engine.create_text_item("history payload before shrink", "", None)?;
+    engine.create_vault_entry(&VaultEntryDraft {
+        title: "GitHub".to_owned(),
+        username: "dev@example.com".to_owned(),
+        password: "secret-password".to_owned(),
+        login_url: "https://github.com".to_owned(),
+        category: VaultCategory::Work,
+        totp_secret: String::new(),
+        note: String::new(),
+        auto_submit: false,
+    })?;
+    let before = engine.current_snapshot();
+    assert!(before.vault_unlocked);
+    assert!(before.vault_exists);
+    assert!(before.vault_has_passphrase);
+    assert!(before.projected_bytes > 0);
+    assert!(!before.clips.is_empty());
+    let epoch_before = before.vault_epoch;
+    let old_weak = Arc::downgrade(&before);
+    drop(before);
+
+    // Hide and shrink memory: history rows and the large Arc<RenderSnapshot> must be freed,
+    // while Full vault status remains live so maintenance_worker keeps sweeping timeouts.
+    engine.set_ui_visible(false)?;
+    engine.shrink_memory();
+    let standby = engine.current_snapshot();
+    assert!(standby.clips.is_empty());
+    assert!(standby.groups.is_empty());
+    assert!(standby.all_tags.is_empty());
+    assert!(standby.vault_rows.is_empty());
+    assert_eq!(standby.projected_bytes, 0);
+    assert!(!standby.confirmed);
+    assert!(old_weak.upgrade().is_none());
+    assert!(
+        standby.vault_unlocked,
+        "hidden shrink must keep vault_unlocked so background timeout sweeps stay armed"
+    );
+    assert!(standby.vault_exists);
+    assert!(standby.vault_has_passphrase);
+    assert_eq!(standby.vault_epoch, epoch_before);
+    drop(standby);
+
+    // Once the vault session locks/expires while hidden, expire_vault_if_timed_out must detect
+    // the transition, bump vault_epoch, keep history rows freed, and report locked on resummon.
+    vault_store.lock();
+    assert!(engine.expire_vault_if_timed_out()?);
+    let after_expire = engine.current_snapshot();
+    assert!(!after_expire.vault_unlocked);
+    assert!(after_expire.vault_rows.is_empty());
+    assert!(after_expire.clips.is_empty());
+    assert_eq!(after_expire.projected_bytes, 0);
+    assert!(after_expire.vault_epoch > epoch_before);
+    let expired_epoch = after_expire.vault_epoch;
+
+    engine.set_ui_visible(true)?;
+    let resumed = engine.current_snapshot();
+    assert!(!resumed.vault_unlocked);
+    assert!(resumed.vault_rows.is_empty());
+    assert!(!resumed.clips.is_empty());
+    assert_eq!(resumed.vault_epoch, expired_epoch);
+
+    // Also cover expiry detected directly during shrink_memory itself.
+    engine.unlock_vault_with_passphrase(b"VaultShrinkPass#2026", false)?;
+    let unlocked_epoch = engine.current_snapshot().vault_epoch;
+    assert!(engine.current_snapshot().vault_unlocked);
+    engine.set_ui_visible(false)?;
+    vault_store.lock();
+    engine.shrink_memory();
+    let shrunk_expired = engine.current_snapshot();
+    assert!(!shrunk_expired.vault_unlocked);
+    assert!(shrunk_expired.vault_epoch > unlocked_epoch);
+    assert!(shrunk_expired.vault_rows.is_empty());
+    assert!(shrunk_expired.clips.is_empty());
+    Ok(())
+}

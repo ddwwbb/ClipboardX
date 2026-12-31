@@ -16,6 +16,39 @@ impl CoreEngine {
         )
     }
 
+    /// Replaces `snapshot_cell` with a row-free standby snapshot while keeping authoritative
+    /// vault flags so background timeout sweeps keep running while hidden.
+    /// Returns `true` when an unlocked snapshot transitioned to locked/expired.
+    pub(super) fn store_standby_snapshot(&mut self) -> bool {
+        self.snapshot_dirty = true;
+        let mut expired = false;
+        let gate = std::sync::Arc::clone(&self.revocation_gate);
+        gate.with_vault_transition_lock(|| {
+            let prior = self.snapshot_cell.load();
+            let current_vault_epoch = gate.current_epochs().vault;
+            let vault_exists = self.vault.exists();
+            let vault_has_passphrase = self.vault.has_passphrase_envelope();
+            let vault_unlocked = self.vault.is_unlocked();
+            if !vault_unlocked && prior.vault_unlocked && prior.vault_epoch == current_vault_epoch {
+                gate.bump_vault_epoch();
+                self.clear_vault_rows_cache();
+                expired = true;
+            }
+            let epochs = gate.current_epochs();
+            let mut standby = cbx_domain::RenderSnapshot::empty();
+            standby.dataset_epoch = epochs.dataset;
+            standby.privacy_epoch = epochs.privacy;
+            standby.vault_epoch = epochs.vault;
+            standby.revision = self.revision;
+            standby.data_revision = cbx_domain::DataRevision(self.data_revision);
+            standby.vault_exists = vault_exists;
+            standby.vault_has_passphrase = vault_has_passphrase;
+            standby.vault_unlocked = vault_unlocked;
+            self.snapshot_cell.store(std::sync::Arc::new(standby));
+        });
+        expired
+    }
+
     /// Passively checks whether the active vault session has timed out, zeroing its DEK and
     /// publishing a locked snapshot immediately when an unlocked session transitions to locked.
     pub fn expire_vault_if_timed_out(&mut self) -> Result<bool, ClipboardXError> {
@@ -23,7 +56,12 @@ impl CoreEngine {
         if expired || (self.snapshot_cell.load().vault_unlocked && !self.vault.is_unlocked()) {
             self.revocation_gate.bump_vault_epoch();
             self.clear_vault_rows_cache();
-            self.apply_effects(MutationEffects::VAULT_AND_SNAPSHOT)?;
+            if self.ui_visible {
+                self.apply_effects(MutationEffects::VAULT_AND_SNAPSHOT)?;
+            } else {
+                let _ = self.store_standby_snapshot();
+                self.publish_first_screen_projection();
+            }
             return Ok(true);
         }
         Ok(false)

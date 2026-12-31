@@ -442,25 +442,24 @@ impl CoreEngine {
     }
 
     pub fn shrink_memory(&mut self) {
+        let _ = self.shrink_memory_with_expiry();
+    }
+
+    pub(crate) fn shrink_memory_with_expiry(&mut self) -> bool {
         self.first_screen_redaction_cache.clear();
         self.first_screen_redaction_cache.shrink_to_fit();
-        if !self.ui_visible {
-            self.view_filter.limit = self.view_filter.limit.min(DEFAULT_SNAPSHOT_QUERY_LIMIT);
-            self.snapshot_dirty = true;
-            self.revocation_gate.with_vault_transition_lock(|| {
-                let epochs = self.revocation_gate.current_epochs();
-                let mut standby = RenderSnapshot::empty();
-                standby.dataset_epoch = epochs.dataset;
-                standby.privacy_epoch = epochs.privacy;
-                standby.vault_epoch = epochs.vault;
-                standby.revision = self.revision;
-                standby.data_revision = DataRevision(self.data_revision);
-                self.snapshot_cell.store(Arc::new(standby));
-            });
-        }
         self.hot_index.shrink_to_fit();
         self.store.shrink_memory();
         self.vault.shrink_memory();
+        if !self.ui_visible {
+            self.view_filter.limit = self.view_filter.limit.min(DEFAULT_SNAPSHOT_QUERY_LIMIT);
+            let expired = self.store_standby_snapshot();
+            if expired {
+                self.publish_first_screen_projection();
+            }
+            return expired;
+        }
+        false
     }
 
     pub fn reload_from_storage(&mut self) -> Result<(), ClipboardXError> {

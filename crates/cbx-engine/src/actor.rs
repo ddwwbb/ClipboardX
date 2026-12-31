@@ -704,7 +704,13 @@ impl CoreEngineActor {
     }
 
     pub fn shrink_memory(&self) -> Result<(), ClipboardXError> {
-        self.send_background_task(64, |e| e.shrink_memory())
+        let control_state = Arc::clone(&self.control_state);
+        self.send_background_task(64, move |e| {
+            if e.shrink_memory_with_expiry() {
+                let _gen = control_state
+                    .request_lock_vault_with_reason(cbx_domain::VaultLockReason::IdleTimeout);
+            }
+        })
     }
 
     /// Zero-I/O FIFO round-trip barrier ensuring all previously queued fire-and-forget commands
