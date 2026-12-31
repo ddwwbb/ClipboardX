@@ -191,6 +191,15 @@ pub(crate) struct ToastBanner {
     pub(crate) undoable: bool,
 }
 
+/// Origin of a row selection change, controlling whether the history-list hover deadzone is
+/// re-armed (keyboard), cleared (explicit pointer click), or left untouched (programmatic).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SelectionSource {
+    Keyboard,
+    Pointer,
+    Programmatic,
+}
+
 /// Computes the next `(active_index, pointer_hovered_index)` on row hover enter/leave:
 /// - Hovering into a row updates both `active_index` and `pointer_hovered_index`.
 /// - Leaving a row clears only `pointer_hovered_index` (when it matches `idx`) while keeping
@@ -362,6 +371,9 @@ pub struct HistoryPanel {
     pub(crate) active_index: Option<usize>,
     pub(crate) pointer_hovered_index: Option<usize>,
     pub(crate) hover_deadzone: PointerDeadzoneGuard,
+    pub(crate) last_display_scale: f32,
+    pub(crate) selection_epoch: u64,
+    pub(crate) pending_summon_reset_epoch: Option<u64>,
     pending_activation: Option<PendingActivation>,
     pub(crate) pressed_clip_intent: Option<CapturedClipIntent>,
     pub(crate) multi_selection: MultiSelection,
@@ -650,6 +662,9 @@ impl HistoryPanel {
             active_index: None,
             pointer_hovered_index: None,
             hover_deadzone: PointerDeadzoneGuard::new(),
+            last_display_scale: 1.0,
+            selection_epoch: 0,
+            pending_summon_reset_epoch: None,
             pending_activation: None,
             pressed_clip_intent: None,
             multi_selection: MultiSelection::new(),
@@ -694,7 +709,7 @@ impl HistoryPanel {
             deferred_allocator_trim_task: None,
         };
         actions::ensure_history_panel_key_bindings(cx);
-        panel.arm_hover_selection_deadzone(Instant::now());
+        panel.arm_history_list_hover_deadzone(Instant::now());
         panel.apply_nonblocking_summon_projection(cx, true);
         panel
     }

@@ -568,8 +568,9 @@ fn row_icon_drag_listener(cx: &mut Context<'_, HistoryPanel>) -> impl IntoElemen
                 if !phase.capture() {
                     return;
                 }
+                let scale = window.scale_factor().max(0.5);
                 let _ = weak_move.update(cx, |this, cx| {
-                    this.observe_window_pointer_move(ev.position);
+                    this.observe_window_pointer_move(ev.position, scale);
                     if this.row_icon_drag.is_some() {
                         this.handle_row_icon_drag_move(ev, window, cx);
                     }

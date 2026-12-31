@@ -134,7 +134,7 @@ fn build_shared_row_context_menu_cb(
             }
             // The shell replaces the old popup only after it validates this request.
             panel.close_inline_popovers();
-            panel.select_row(idx, false, cx);
+            panel.select_row(idx, false, crate::SelectionSource::Pointer, cx);
             panel.pointer_hovered_index = None;
             panel.external_context_anchor_row = Some(idx);
             let row_top_y = panel.row_visual_top_y(idx);
@@ -175,13 +175,13 @@ fn build_clip_row_actions(
                     } else {
                         panel.multi_selection.toggle(clip_id, row_ix);
                     }
-                    panel.select_index(row_ix, cx);
+                    panel.select_row(row_ix, true, crate::SelectionSource::Pointer, cx);
                     cx.notify();
                 } else if toggle_multi {
                     panel.pressed_clip_intent = None;
                     panel.batch_manage_mode = true;
                     panel.multi_selection.toggle(clip_id, row_ix);
-                    panel.select_index(row_ix, cx);
+                    panel.select_row(row_ix, true, crate::SelectionSource::Pointer, cx);
                     cx.notify();
                 } else {
                     panel.pressed_clip_intent = panel.capture_clip_intent_for_id(clip_id);
@@ -278,7 +278,7 @@ fn build_vault_row_actions(
         let _ = weak_act.update(cx, |panel, cx| {
             let (dataset, vault, _) = panel.ports.query().live_epochs();
             if epochs == (dataset, vault) {
-                panel.select_index(idx, cx);
+                panel.select_row(idx, true, crate::SelectionSource::Pointer, cx);
                 panel.activate_selected(false, cx);
             }
         });
@@ -337,11 +337,32 @@ impl HistoryPanel {
         self.hover_deadzone.arm(cursor, now);
     }
 
+    pub(super) fn arm_history_list_hover_deadzone(&mut self, now: Instant) {
+        self.pointer_hovered_index = None;
+        let cursor = self.ports.desktop().cursor_screen_pos();
+        self.hover_deadzone.arm_with_threshold(
+            cursor,
+            now,
+            crate::hover_guard::HISTORY_LIST_DEADZONE_LOGICAL_PX,
+            self.last_display_scale,
+        );
+    }
+
+    pub(super) fn note_user_selection_move(&mut self) {
+        self.selection_epoch = self.selection_epoch.wrapping_add(1);
+        self.pending_summon_reset_epoch = None;
+    }
+
     pub(super) fn clear_hover_selection_guard(&mut self) {
         self.hover_deadzone.clear();
     }
 
-    pub(super) fn observe_window_pointer_move(&mut self, pos: gpui_kit::Point<gpui_kit::Pixels>) {
+    pub(super) fn observe_window_pointer_move(
+        &mut self,
+        pos: gpui_kit::Point<gpui_kit::Pixels>,
+        display_scale: f32,
+    ) {
+        self.last_display_scale = display_scale.max(0.5);
         let _ = self
             .hover_deadzone
             .observe_window_pointer((f32::from(pos.x), f32::from(pos.y)));
@@ -412,6 +433,9 @@ impl HistoryPanel {
         }
         self.active_index = next_active;
         self.pointer_hovered_index = next_pointer;
+        if active_changed && entered {
+            self.note_user_selection_move();
+        }
 
         if !self.is_slim && !self.is_editing_inline() {
             if active_changed {

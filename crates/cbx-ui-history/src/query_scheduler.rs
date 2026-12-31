@@ -742,8 +742,16 @@ impl HistoryPanel {
             self.vault_ui.confirm_delete_id = None;
         }
 
+        let summon_user_moved = reset_scroll
+            && self
+                .pending_summon_reset_epoch
+                .is_some_and(|ep| ep != self.selection_epoch);
+        let effective_reset_scroll = reset_scroll && !summon_user_moved;
+        if snap.confirmed {
+            self.pending_summon_reset_epoch = None;
+        }
         let live_anchor = anchor.or_else(|| {
-            (!reset_scroll)
+            (!effective_reset_scroll)
                 .then(|| {
                     self.active_index
                         .and_then(|idx| self.rows.get(idx))
@@ -809,7 +817,7 @@ impl HistoryPanel {
         let row_stride = self.current_list_row_stride(&cfg);
         self.list_state
             .reset_with_uniform_height(self.rows.len(), px(row_stride));
-        if !reset_scroll
+        if !effective_reset_scroll
             && !self.rows.is_empty()
             && (prev_scroll.item_ix > 0 || f32::from(prev_scroll.offset_in_item) > 0.5)
         {
@@ -831,7 +839,7 @@ impl HistoryPanel {
             {
                 self.center_timeline_jump_on_index(new_idx, cx);
             }
-            let start = if reset_scroll {
+            let start = if effective_reset_scroll {
                 self.active_index.unwrap_or(0)
             } else {
                 0

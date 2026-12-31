@@ -3,23 +3,37 @@
 
 use std::time::{Duration, Instant};
 
-/// Pointer travel distance (in logical points or physical pixels) required to release a
-/// post-timeline-jump hover guard causally: a stationary pointer under a scrolled list never
-/// steals `active_index`, while deliberate pointer movement unlocks immediately with zero delay.
+/// Pointer travel distance (in logical points) required to release a post-timeline-jump
+/// hover guard causally: a stationary pointer under a scrolled list never steals
+/// `active_index`, while deliberate pointer movement unlocks immediately with zero delay.
 pub(crate) const POINTER_DEADZONE_DISTANCE: f32 = 6.0;
+
+/// Pointer travel distance (in logical points) required to release the history-list hover guard
+/// after summon or keyboard navigation. Screen-space physical coordinates are scaled by the live
+/// display scale factor so logical and physical thresholds are never conflated.
+pub(crate) const HISTORY_LIST_DEADZONE_LOGICAL_PX: f32 = 2.0;
 
 /// Fallback duration used strictly when neither global OS cursor coordinates nor in-window mouse
 /// movement coordinates are available (for example under headless test runners or Wayland
 /// compositors that withhold global cursor coordinates).
 const POINTER_DEADZONE_FALLBACK_TTL: Duration = Duration::from_millis(650);
 
-/// Causal pointer-displacement guard protecting programmatic list focus (such as timeline jump)
-/// against spurious passive hover events delivered under an unmoved cursor.
-#[derive(Debug, Clone, Copy, Default)]
+/// Causal pointer-displacement guard protecting programmatic list focus (such as summon,
+/// keyboard navigation, or timeline jump) against spurious passive hover events delivered under
+/// an unmoved cursor.
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct PointerDeadzoneGuard {
     armed_at: Option<Instant>,
     screen_anchor: Option<(i32, i32)>,
     window_anchor: Option<(f32, f32)>,
+    threshold_logical_px: f32,
+    display_scale: f32,
+}
+
+impl Default for PointerDeadzoneGuard {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl PointerDeadzoneGuard {
@@ -28,6 +42,8 @@ impl PointerDeadzoneGuard {
             armed_at: None,
             screen_anchor: None,
             window_anchor: None,
+            threshold_logical_px: POINTER_DEADZONE_DISTANCE,
+            display_scale: 1.0,
         }
     }
 
@@ -35,22 +51,45 @@ impl PointerDeadzoneGuard {
         self.armed_at.is_some()
     }
 
-    /// Arms the guard at `now`, capturing the current global screen cursor position when known.
+    #[cfg(test)]
+    pub(crate) fn active_threshold_logical_px(&self) -> f32 {
+        self.threshold_logical_px
+    }
+
+    /// Arms the guard at `now` with the default 6 logical-px threshold (timeline jump policy),
+    /// capturing the current global screen cursor position when known.
     pub(crate) fn arm(&mut self, screen_cursor: Option<(i32, i32)>, now: Instant) {
+        self.arm_with_threshold(screen_cursor, now, POINTER_DEADZONE_DISTANCE, 1.0);
+    }
+
+    /// Arms the guard with an explicit logical-pixel threshold and display scale factor so
+    /// in-window logical coordinates compare against `threshold_logical_px` and global OS
+    /// physical screen coordinates compare against `threshold_logical_px * display_scale`.
+    pub(crate) fn arm_with_threshold(
+        &mut self,
+        screen_cursor: Option<(i32, i32)>,
+        now: Instant,
+        threshold_logical_px: f32,
+        display_scale: f32,
+    ) {
         self.armed_at = Some(now);
         self.screen_anchor = screen_cursor;
         self.window_anchor = None;
+        self.threshold_logical_px = threshold_logical_px.max(0.0);
+        self.display_scale = display_scale.max(0.5);
     }
 
-    /// Explicitly disarms the guard (for example on keyboard navigation or click selection).
+    /// Explicitly disarms the guard (for example on explicit pointer click selection).
     pub(crate) fn clear(&mut self) {
         self.armed_at = None;
         self.screen_anchor = None;
         self.window_anchor = None;
+        self.threshold_logical_px = POINTER_DEADZONE_DISTANCE;
+        self.display_scale = 1.0;
     }
 
-    /// Observes an in-window mouse move event and unlocks immediately once pointer displacement
-    /// reaches [`POINTER_DEADZONE_DISTANCE`].
+    /// Observes an in-window logical mouse move event and unlocks immediately once pointer
+    /// displacement reaches the armed logical-pixel threshold.
     pub(crate) fn observe_window_pointer(&mut self, pos: (f32, f32)) -> bool {
         if self.armed_at.is_none() {
             return false;
@@ -62,7 +101,7 @@ impl PointerDeadzoneGuard {
             }
             Some((ax, ay)) => {
                 let dist = (pos.0 - ax).hypot(pos.1 - ay);
-                if dist >= POINTER_DEADZONE_DISTANCE {
+                if dist >= self.threshold_logical_px {
                     self.clear();
                     true
                 } else {
@@ -73,7 +112,7 @@ impl PointerDeadzoneGuard {
     }
 
     /// Evaluates whether a passive row hover event at `now` should remain blocked, automatically
-    /// unlocking as soon as global cursor displacement reaches [`POINTER_DEADZONE_DISTANCE`] (or
+    /// unlocking as soon as global physical cursor displacement reaches the scaled threshold (or
     /// when no cursor coordinates exist and the fallback TTL elapses).
     pub(crate) fn check_and_update(
         &mut self,
@@ -84,8 +123,9 @@ impl PointerDeadzoneGuard {
             return false;
         };
         if let (Some((ax, ay)), Some((cx, cy))) = (self.screen_anchor, screen_cursor) {
+            let physical_threshold = self.threshold_logical_px * self.display_scale;
             let dist = ((cx - ax) as f32).hypot((cy - ay) as f32);
-            if dist >= POINTER_DEADZONE_DISTANCE {
+            if dist >= physical_threshold {
                 self.clear();
                 return false;
             }
@@ -156,5 +196,28 @@ mod tests {
         assert!(guard.check_and_update(None, t0 + Duration::from_secs(5)));
         assert!(guard.observe_window_pointer((107.0, 100.0)));
         assert!(!guard.check_and_update(None, t0));
+    }
+
+    #[test]
+    fn history_list_deadzone_uses_2px_logical_and_scales_screen_coordinates() {
+        let t0 = Instant::now();
+        let mut guard = PointerDeadzoneGuard::new();
+
+        // History list uses 2.0 logical px; at display scale 2.0, physical threshold is 4.0 px.
+        guard.arm_with_threshold(Some((400, 300)), t0, HISTORY_LIST_DEADZONE_LOGICAL_PX, 2.0);
+        assert_eq!(guard.active_threshold_logical_px(), 2.0);
+
+        // 3 physical px (< 4px scaled threshold) stays blocked.
+        assert!(guard.check_and_update(Some((403, 300)), t0));
+        // 4 physical px (>= 4px scaled threshold) unlocks immediately.
+        assert!(!guard.check_and_update(Some((404, 300)), t0));
+
+        // Window logical coordinates compare strictly against 2.0 logical px regardless of scale.
+        guard.arm_with_threshold(None, t0, HISTORY_LIST_DEADZONE_LOGICAL_PX, 2.0);
+        assert!(!guard.observe_window_pointer((100.0, 100.0)));
+        assert!(!guard.observe_window_pointer((101.9, 100.0)));
+        assert!(guard.is_armed());
+        assert!(guard.observe_window_pointer((102.0, 100.0)));
+        assert!(!guard.is_armed());
     }
 }

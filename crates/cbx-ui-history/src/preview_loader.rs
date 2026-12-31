@@ -106,8 +106,9 @@ impl HistoryPanel {
         self.active_index = None;
         self.pointer_hovered_index = None;
         self.multi_selection.clear();
+        self.pending_summon_reset_epoch = Some(self.selection_epoch);
         (self.on_request)(PanelRequest::HoverPreview(None));
-        self.arm_hover_selection_deadzone(Instant::now());
+        self.arm_history_list_hover_deadzone(Instant::now());
         self.apply_nonblocking_summon_projection(cx, true);
     }
 
@@ -781,20 +782,31 @@ impl HistoryPanel {
     }
 
     pub(super) fn select_index(&mut self, index: usize, cx: &mut Context<'_, Self>) {
-        self.select_row(index, true, cx);
+        self.select_row(index, true, crate::SelectionSource::Keyboard, cx);
     }
 
     pub(super) fn select_row(
         &mut self,
         index: usize,
         show_hover_preview: bool,
+        source: crate::SelectionSource,
         cx: &mut Context<'_, Self>,
     ) {
         self.pending_activation = None;
         if self.rows.is_empty() {
             return;
         }
-        self.clear_hover_selection_guard();
+        match source {
+            crate::SelectionSource::Keyboard => {
+                self.arm_history_list_hover_deadzone(Instant::now());
+                self.note_user_selection_move();
+            }
+            crate::SelectionSource::Pointer => {
+                self.clear_hover_selection_guard();
+                self.note_user_selection_move();
+            }
+            crate::SelectionSource::Programmatic => {}
+        }
         let clamped = index.min(self.rows.len() - 1);
         if self.active_index != Some(clamped)
             || (self.selected_item.is_none() && self.selected_vault.is_none())
@@ -826,7 +838,7 @@ impl HistoryPanel {
             .iter()
             .position(|row| matches!(row, RowEntry::Clip(s) if s.id == id))
         {
-            self.select_index(new_idx, cx);
+            self.select_row(new_idx, true, crate::SelectionSource::Programmatic, cx);
         }
     }
 

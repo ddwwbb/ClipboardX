@@ -412,7 +412,7 @@ impl HistoryPanel {
             }
         };
 
-        self.select_index(cur_idx, cx);
+        self.select_row(cur_idx, true, crate::SelectionSource::Programmatic, cx);
         let outcome = self
             .ports
             .paste()
