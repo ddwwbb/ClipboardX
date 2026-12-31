@@ -553,7 +553,7 @@ impl HistoryPanel {
                         .prepared_preview
                         .as_ref()
                         .is_some_and(|p| p.item_id == id)
-                    && image_ready
+                    && (image_ready || (want_full && self.image_load_failed == Some((id, tier))))
                 {
                     let viewport_key = self
                         .prepared_preview

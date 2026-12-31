@@ -548,14 +548,11 @@ impl HistoryPanel {
                         {
                             panel.replace_cached_image(next_img, next_full);
                         }
-                        if panel
-                            .cached_image
-                            .as_ref()
-                            .is_some_and(|(cached_id, _)| *cached_id == id)
-                            && !image_missing_or_corrupt
-                        {
-                            panel.image_load_failed = None;
-                        } else if image_missing_or_corrupt {
+                        let original_unavailable = expects_image
+                            && live_tier == payload.tier
+                            && payload.tier == ImagePreviewLoadTier::FullResolutionOnDemand
+                            && !next_full;
+                        if image_missing_or_corrupt || original_unavailable {
                             panel.image_load_failed = Some((id, payload.tier));
                             if payload.tier == ImagePreviewLoadTier::FullResolutionOnDemand
                                 && panel

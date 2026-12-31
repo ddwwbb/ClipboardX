@@ -87,6 +87,7 @@ mod tests {
         pub(crate) fail_next_queue_full: AtomicBool,
         pub(crate) fail_next_read_error: AtomicBool,
         pub(crate) fail_image_blob_reads: AtomicBool,
+        only_readable_thumb: std::sync::OnceLock<String>,
         pub(crate) on_cold_clip_read: Mutex<Option<ColdReadHook>>,
         pub(crate) per_clip_gates: Mutex<HashMap<ClipItemId, Arc<ColdReadGate>>>,
     }
@@ -105,6 +106,7 @@ mod tests {
                 fail_next_queue_full: AtomicBool::new(false),
                 fail_next_read_error: AtomicBool::new(false),
                 fail_image_blob_reads: AtomicBool::new(false),
+                only_readable_thumb: std::sync::OnceLock::new(),
                 on_cold_clip_read: Mutex::new(None),
                 per_clip_gates: Mutex::new(HashMap::new()),
             })
@@ -258,7 +260,13 @@ mod tests {
                     .async_bg_blob_png_calls
                     .fetch_add(1, Ordering::AcqRel);
             }
-            if self.faults.fail_image_blob_reads.load(Ordering::Acquire) {
+            if self.faults.fail_image_blob_reads.load(Ordering::Acquire)
+                || self
+                    .faults
+                    .only_readable_thumb
+                    .get()
+                    .is_some_and(|r| *r != blob_ref)
+            {
                 return Err(ClipboardXError::Storage(StorageError::database(
                     "simulated missing image blob".to_owned(),
                 )));
@@ -1083,6 +1091,83 @@ mod tests {
             faults.peak_inflight_cold_reads.load(Ordering::Acquire)
         );
 
+        runtime.history().shutdown();
+    }
+
+    #[gpui_kit::test]
+    fn missing_original_with_readable_thumbnail_keeps_preview_and_reports_failure(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let _serial_guard = acquire_headless_ui_test_lock();
+        cx.update(gpui_kit::init);
+        let dir = IsolatedTestDir::new("image_thumb_only");
+        let root = dir.path();
+        let paths = cbx_config::AppPaths::from_root_with_meta(
+            root.clone(),
+            root,
+            cbx_config::DataDirSource::Portable,
+        );
+        let Ok(runtime) = AppRuntime::new_for_headless_ui_test_with_paths(paths) else {
+            panic!("failed to construct headless runtime");
+        };
+        runtime.config().update_config(|c| {
+            c.window.is_compact_mode = false;
+        });
+
+        let png = include_bytes!("../../../assets/brand/app_icon_1024.png").to_vec();
+        let _ = runtime.history().ingest_event(CapturedClipboardEvent {
+            payload: ClipboardPayload::Image {
+                png_bytes: png,
+                width: 1024,
+                height: 1024,
+            },
+            source_app_name: Some("Preview".to_owned()),
+            source_app_id: None,
+            source_window_title: None,
+            captured_at_ms: 1_700_000_030_000,
+            native_formats: Vec::new(),
+        });
+        let _ = runtime.history().sync_barrier();
+        let snap = runtime.history().render_snapshot();
+        let img_id = snap.clips[0].id;
+
+        let faults = ColdReadFaultState::new();
+
+        assert!(snap.clips[0].thumb_ref.is_some());
+        assert!(
+            faults
+                .only_readable_thumb
+                .set(snap.clips[0].thumb_ref.clone().unwrap_or_default())
+                .is_ok()
+        );
+        let (mut vcx, panel) = open_instrumented_panel(cx, &runtime, &faults);
+        vcx.run_until_parked();
+        vcx.update(|_, cx| {
+            panel.update(cx, |p, cx| {
+                assert!(p.cached_image.is_some());
+                assert!(p.image_load_failed.is_none());
+                p.image_viewport.toggle_actual_size();
+                p.sync_active_image_resolution(cx);
+            });
+        });
+        vcx.run_until_parked();
+        vcx.update(|_, cx| panel.update(cx, |p, cx| p.load_preview_entry(cx)));
+        vcx.read(|cx| {
+            let p = panel.read(cx);
+            assert!(p.cached_image.is_some());
+            assert!(!p.cached_image_full_res);
+            assert_eq!(
+                p.test_image_load_failed(),
+                Some((
+                    img_id,
+                    cbx_ui_core::image_registry::ImagePreviewLoadTier::FullResolutionOnDemand
+                ))
+            );
+            assert_eq!(
+                p.test_toast_message().as_deref(),
+                Some(cbx_config::t!("preview.original_unavailable").as_ref())
+            );
+        });
         runtime.history().shutdown();
     }
 
