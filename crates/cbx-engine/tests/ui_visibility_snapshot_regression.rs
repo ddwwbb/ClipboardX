@@ -441,9 +441,19 @@ fn ingest_eviction_restore_and_first_screen_redaction_cache_stay_consistent()
         limit: 1200,
         ..ViewFilterState::default()
     })?;
+    let old = std::sync::Arc::downgrade(&engine.current_snapshot());
+    let before = engine.current_snapshot().projected_bytes;
+    assert!(before > 0);
     engine.set_ui_visible(false)?;
     engine.shrink_memory();
+    let standby = engine.current_snapshot();
+    assert!(standby.clips.is_empty());
+    assert_eq!(standby.projected_bytes, 0);
+    assert!(!standby.confirmed);
+    assert!(old.upgrade().is_none());
+    assert_eq!(standby.privacy_epoch, first_unmasked.privacy_epoch);
     engine.set_ui_visible(true)?;
+    assert!(!engine.current_snapshot().clips.is_empty());
     assert_eq!(
         engine.current_snapshot().query_limit,
         cbx_domain::DEFAULT_SNAPSHOT_QUERY_LIMIT
