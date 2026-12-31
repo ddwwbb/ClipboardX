@@ -49,6 +49,17 @@ impl ConfidentialClipboardWriter {
         authorize: &dyn Fn() -> Result<(), PlatformError>,
         epochs: (DatasetEpoch, VaultEpoch),
     ) -> Result<ClipboardWriteReceipt, PlatformError> {
+        self.write_expiring(secret, expected, authorize, epochs, None)
+    }
+
+    fn write_expiring(
+        &self,
+        secret: &str,
+        expected: Option<u64>,
+        authorize: &dyn Fn() -> Result<(), PlatformError>,
+        epochs: (DatasetEpoch, VaultEpoch),
+        expires: Option<std::time::SystemTime>,
+    ) -> Result<ClipboardWriteReceipt, PlatformError> {
         let unavailable = || {
             PlatformError::clipboard(
                 "confidential clipboard auto-clear worker unavailable".to_owned(),
@@ -59,8 +70,9 @@ impl ConfidentialClipboardWriter {
             tracing::warn!(error = %err, "confidential clipboard worker unavailable");
             unavailable()
         })?;
-        self.scrubber.write_and_arm(
+        self.scrubber.write_until(
             epochs,
+            expires,
             || {
                 authorize()?;
                 self.platform.write_confidential_text(secret, expected)
@@ -95,6 +107,18 @@ impl ClipboardDispatch {
     ) -> Result<(), PlatformError> {
         self.confidential_writer()
             .write(secret, None, authorize, epochs)
+            .map(|_| ())
+    }
+
+    pub(super) fn write_token(
+        &self,
+        code: &str,
+        authorize: &dyn Fn() -> Result<(), PlatformError>,
+        epochs: (DatasetEpoch, VaultEpoch),
+        expires: std::time::SystemTime,
+    ) -> Result<(), PlatformError> {
+        self.confidential_writer()
+            .write_expiring(code, None, authorize, epochs, Some(expires))
             .map(|_| ())
     }
 

@@ -582,6 +582,9 @@ impl PreviewCopyPort for AppRuntime {
 }
 
 impl PastePort for AppRuntime {
+    fn write_token_code(&self, code: &str, expires: u64, paste: bool) -> Result<(), PlatformError> {
+        self.copy_token_code(code, expires, paste)
+    }
     fn execute_checked_activation(
         &self,
         kind: cbx_domain::CheckedActivationKind,
@@ -1122,6 +1125,13 @@ impl DesktopPort for PlatformDesktop {
 }
 
 impl HostPorts for AppRuntime {
+    fn token_tools(&self) -> Option<cbx_ipc::host::TokenTools> {
+        let root = self.data_dir().to_owned();
+        Some(cbx_ipc::host::TokenTools {
+            store: Arc::new(move || Box::new(cbx_storage::authenticator::LocalTokens::new(&root))),
+            scanner: cbx_sync::token_scan::open,
+        })
+    }
     fn updates(&self) -> &dyn UpdatePort {
         AppRuntime::updates(self)
     }

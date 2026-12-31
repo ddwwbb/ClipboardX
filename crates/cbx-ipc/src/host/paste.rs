@@ -52,6 +52,14 @@ pub trait PreviewCopyPort {
 
 /// Writes to the clipboard, pastes into the remembered target and drives the paste queue.
 pub trait PastePort: PreviewCopyPort {
+    fn write_token_code(
+        &self,
+        _code: &str,
+        _expires: u64,
+        _paste: bool,
+    ) -> Result<(), PlatformError> {
+        Err(PlatformError::clipboard("confidential copy unavailable"))
+    }
     /// Verifies authorization epochs, persisted item version, and foreground target immediately
     /// before executing any clipboard write, usage commit, or Stage-2 synthetic keystroke.
     fn execute_checked_activation(

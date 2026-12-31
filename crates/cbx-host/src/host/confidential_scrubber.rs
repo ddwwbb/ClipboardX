@@ -55,14 +55,31 @@ impl ConfidentialClipboardScrubber {
         notify: impl FnOnce() -> Result<(), PlatformError>,
         cleanup: impl FnOnce(ClipboardWriteReceipt) -> Result<bool, PlatformError>,
     ) -> Result<ClipboardWriteReceipt, PlatformError> {
+        self.write_until(epochs, None, write, notify, cleanup)
+    }
+
+    pub(crate) fn write_until(
+        &self,
+        epochs: (DatasetEpoch, VaultEpoch),
+        expires: Option<SystemTime>,
+        write: impl FnOnce() -> Result<ClipboardWriteReceipt, PlatformError>,
+        notify: impl FnOnce() -> Result<(), PlatformError>,
+        cleanup: impl FnOnce(ClipboardWriteReceipt) -> Result<bool, PlatformError>,
+    ) -> Result<ClipboardWriteReceipt, PlatformError> {
         let mut slot = self.lock()?;
         self.check_open()?;
         let receipt = write()?;
+        let now = SystemTime::now();
+        let ttl = expires.map_or(CONFIDENTIAL_CLIPBOARD_TTL, |end| {
+            end.duration_since(now)
+                .unwrap_or_default()
+                .min(CONFIDENTIAL_CLIPBOARD_TTL)
+        });
         *slot = Some(PendingScrub {
             receipt,
             epochs,
-            deadline: Instant::now() + CONFIDENTIAL_CLIPBOARD_TTL,
-            wall_deadline: SystemTime::now() + CONFIDENTIAL_CLIPBOARD_TTL,
+            deadline: Instant::now() + ttl,
+            wall_deadline: now + ttl,
             retries: 0,
         });
         let Err(notify_error) = self.check_open().and_then(|()| notify()) else {
@@ -225,6 +242,35 @@ mod tests {
     use super::*;
 
     const EPOCHS: (DatasetEpoch, VaultEpoch) = (DatasetEpoch(1), VaultEpoch(1));
+
+    #[test]
+    fn token_scrub_expires_early_and_only_checks_the_original_receipt() -> Result<(), PlatformError>
+    {
+        let scrubber = ConfidentialClipboardScrubber::new();
+        let now = Instant::now();
+        let wall = SystemTime::now();
+        scrubber.write_until(
+            EPOCHS,
+            Some(wall + Duration::from_secs(4)),
+            || Ok(receipt(42)),
+            || Ok(()),
+            |_| Ok(false),
+        )?;
+        let mut checked = None;
+        assert!(!scrubber.scrub_with(
+            now,
+            wall + Duration::from_secs(5),
+            false,
+            |_| false,
+            |r| {
+                checked = Some(r);
+                Ok(false)
+            }
+        )?);
+        assert_eq!(checked, Some(receipt(42)));
+        assert!(scrubber.time_until_due(now).is_none());
+        Ok(())
+    }
 
     fn receipt(sequence: u64) -> ClipboardWriteReceipt {
         ClipboardWriteReceipt { sequence, owner: 1 }

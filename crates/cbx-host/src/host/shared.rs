@@ -79,6 +79,15 @@ pub fn should_skip_captured_payload(payload: &ClipboardPayload, cfg: &AppConfig)
     if text.is_empty() {
         return false;
     }
+    // Enrollment links carry lasting secrets and must never become history or queue entries.
+    let candidate = text.trim_start();
+    if ["otpauth://", "otpauth-migration://"].iter().any(|scheme| {
+        candidate
+            .get(..scheme.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(scheme))
+    }) {
+        return true;
+    }
     if cfg.portable.filter_sensitive_secrets && is_high_confidence_secret_text(text) {
         return true;
     }
@@ -140,6 +149,37 @@ pub fn relaunch_test_guard() -> std::sync::MutexGuard<'static, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn token_setup_links_never_enter_capture_or_the_paste_queue() {
+        let mut cfg = AppConfig::default();
+        cfg.portable.filter_sensitive_secrets = false;
+        for plain in [
+            "otpauth://totp/demo?secret=EXAMPLE",
+            "  OTPAUTH-MIGRATION://offline?data=example",
+        ] {
+            assert!(should_skip_captured_payload(
+                &ClipboardPayload::Text {
+                    plain: plain.to_owned()
+                },
+                &cfg
+            ));
+            assert!(should_skip_captured_payload(
+                &ClipboardPayload::RichText {
+                    plain: plain.to_owned(),
+                    html: None,
+                    rtf: None
+                },
+                &cfg
+            ));
+        }
+        assert!(!should_skip_captured_payload(
+            &ClipboardPayload::Text {
+                plain: "ordinary note".into()
+            },
+            &cfg
+        ));
+    }
 
     #[test]
     fn counterexample_relaunch_target_strips_cbx_prev_inode_and_preserves_explicit_swap_target() {

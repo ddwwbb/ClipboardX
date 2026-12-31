@@ -43,8 +43,21 @@ pub use vault::{VaultAsyncAuthOutcome, VaultAuthService, VaultSessionPort};
 
 use std::sync::Arc;
 
+/// Optional, independently locked authenticator. No access through ordinary history projections.
+#[derive(Clone)]
+pub struct TokenTools {
+    pub store: Arc<dyn Fn() -> Box<dyn cbx_domain::authenticator::TokenStore> + Send + Sync>,
+    pub scanner: fn() -> Result<
+        Box<dyn cbx_domain::authenticator::TokenScanner>,
+        cbx_domain::authenticator::TokenError,
+    >,
+}
+
 /// Every port the UI uses, served by one host implementation.
 pub trait HostPorts {
+    fn token_tools(&self) -> Option<TokenTools> {
+        None
+    }
     fn updates(&self) -> &dyn UpdatePort;
     fn ocr(&self) -> &dyn OcrPort;
     fn config(&self) -> &dyn ConfigPort;

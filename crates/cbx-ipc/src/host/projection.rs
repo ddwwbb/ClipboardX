@@ -92,6 +92,9 @@ impl PreviewCopyPort for HostProjection {
 }
 
 impl PastePort for HostProjection {
+    fn write_token_code(&self, code: &str, expires: u64, paste: bool) -> Result<(), PlatformError> {
+        self.0.paste().write_token_code(code, expires, paste)
+    }
     fn execute_checked_activation(
         &self,
         kind: CheckedActivationKind,

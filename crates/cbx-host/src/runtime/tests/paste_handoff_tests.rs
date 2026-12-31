@@ -570,3 +570,26 @@ fn unsupported_auto_paste_emits_manual_paste_toast_while_copy_only_stays_silent(
 
     runtime.shutdown_gracefully();
 }
+
+#[test]
+fn token_copy_checks_expiration_and_uses_only_confidential_clipboard() {
+    let _lock = acquire_headless_ui_test_lock();
+    let directory = IsolatedTestDir::new("token-clipboard");
+    let (runtime, desktop) = isolated_target_runtime(&directory, ForegroundWindowToken(1));
+    let before = runtime.platform.clipboard.sequence_number();
+    assert!(runtime.copy_token_code("123456", 0, false).is_err());
+    let expires = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        + 30;
+    assert!(runtime.copy_token_code("secret", expires, false).is_err());
+    assert_eq!(runtime.platform.clipboard.sequence_number(), before);
+    assert!(runtime.copy_token_code("123456", expires, false).is_ok());
+    flush(&runtime);
+    assert!(runtime.platform.clipboard.has_confidential_marker());
+    assert!(runtime.render_snapshot().clips.is_empty());
+    assert!(desktop.deliveries.lock().is_ok_and(|log| log.is_empty()));
+    runtime.shutdown_gracefully();
+    runtime.engine.shutdown();
+}

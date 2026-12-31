@@ -762,6 +762,43 @@ impl AppRuntime {
         Ok(())
     }
 
+    pub(super) fn copy_token_code(
+        &self,
+        code: &str,
+        expires: u64,
+        paste: bool,
+    ) -> Result<(), PlatformError> {
+        let snap = self.engine.snapshot_handle();
+        let (data, vault, privacy) = snap.live_epochs();
+        let until = std::time::UNIX_EPOCH
+            .checked_add(std::time::Duration::from_secs(expires))
+            .ok_or_else(|| PlatformError::clipboard("invalid expiration"))?;
+        let authorize = || {
+            if matches!(code.len(), 6 | 8)
+                && code.bytes().all(|c| c.is_ascii_digit())
+                && (data, vault, privacy) == snap.live_epochs()
+                && std::time::SystemTime::now() < until
+            {
+                Ok(())
+            } else {
+                Err(PlatformError::clipboard("expired token"))
+            }
+        };
+        let target = self.current_foreground_target();
+        let handoff = self.write_for_paste_handoff(self.pending_paste_handoff(), || {
+            self.dispatch
+                .write_token(code, &authorize, (data, vault), until)
+        })?;
+        self.handle_auto_paste_dispatch(
+            !paste,
+            self.snapshot_config().portable.paste_mode,
+            handoff,
+            target,
+            "token",
+        );
+        Ok(())
+    }
+
     /// Atomically writes sensitive vault text (password or TOTP code) to the OS clipboard with
     /// platform-standard confidential/history-exclusion markers, silent copy (no audio cue),
     /// and a 30-second auto-clear scrub if the clipboard content remains unchanged.

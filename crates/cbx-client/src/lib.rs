@@ -415,6 +415,10 @@ impl Host {
         Self { ports }
     }
 
+    pub fn token_tools(&self) -> Option<cbx_ipc::host::TokenTools> {
+        self.ports.token_tools()
+    }
+
     /// Projects a read-only history query capability without mutations, vault secrets, or shutdown.
     pub fn query_capability(&self) -> QueryCapability {
         QueryCapability::new(projection::project_history_query(&*self.ports))
