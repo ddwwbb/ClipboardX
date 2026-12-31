@@ -465,13 +465,13 @@ pub trait InputBackend: Send + Sync {
     }
 
     /// Acknowledges one input-mutating passive event after the UI thread finishes handling it.
-    fn ack_passive_overlay_input_event(&self) {}
+    fn ack_passive_overlay_input_event(&self, _queue_session: u64) {}
 
     /// Immediately disarms passive-overlay keyboard capture and drains any unread queued keys.
     fn disarm_passive_overlay_capture(&self) {}
 
-    /// Non-blocking poll draining the next routed keystroke while in passive-overlay mode.
-    fn poll_passive_overlay_key(&self) -> Option<PassivePanelKeyEvent> {
+    /// Returns a routed key and its original queue session for acknowledgement after dispatch.
+    fn poll_passive_overlay_key(&self) -> Option<(PassivePanelKeyEvent, u64)> {
         None
     }
 }

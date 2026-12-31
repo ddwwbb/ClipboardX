@@ -7,19 +7,20 @@ use cbx_domain::{HotkeyEventKind, PassivePanelKeyEvent, PlatformError};
 use cbx_platform_shared::input::TimedHotkey;
 use cbx_platform_shared::{
     GlobalHotkeyDispatchSlot, GlobalHotkeySlots, HeldKey, HotkeyModifiers,
-    HotkeyRegistrationReportCallback, HotkeySubscription, NativeWindowHandle, PassiveFontScaleGate,
-    PassiveOverlayEpoch, PassiveOverlaySession, PassiveOverlayWakeupCallback, PlannedHookBinding,
-    global_window_roles, is_reserved_system_key, parse_global_hotkey_spec,
-    plan_and_register_global_hotkeys, requires_native_text_input, resolve_hotkey_event,
+    HotkeyRegistrationReportCallback, HotkeySubscription, NativeWindowHandle, PassiveOverlayEpoch,
+    PassiveOverlaySession, PassiveOverlayWakeupCallback, PlannedHookBinding, global_window_roles,
+    is_reserved_system_key, parse_global_hotkey_spec, plan_and_register_global_hotkeys,
+    requires_native_text_input, resolve_hotkey_event,
 };
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
 use super::hook_engine::{CaptureDecisionEngine, HookDecisionEngine, PassiveTextKey};
+use super::passive_queue::LockFreePassiveKeyRing;
 use crate::ffi::ime_text::{KeyText, foreground_text_context, translate_key};
 use crate::ffi::kbd_hook::{
-    LockFreePassiveKeyRing, LowLevelHookAction, LowLevelKeyHandler, LowLevelKeyboardHook,
-    PowerAwareMessagePump, PowerResumePumpState, RawKeyInput, TextHandoffRequest, current_tick_ms,
+    LowLevelHookAction, LowLevelKeyHandler, LowLevelKeyboardHook, PowerAwareMessagePump,
+    PowerResumePumpState, RawKeyInput, TextHandoffRequest, current_tick_ms,
     query_physical_modifiers, request_runtime_hook_chain_refresh, request_text_handoff_reset,
     set_hotkey_wake_callback, set_passive_wake_callback, set_raw_keyboard_watch_from_any_thread,
     signal_passive_wake_lock_free,
@@ -29,26 +30,29 @@ use crate::ffi::win32_hwnd::is_hwnd_currently_visible_lock_free;
 static DISPATCH_SLOT: GlobalHotkeyDispatchSlot = GlobalHotkeyDispatchSlot::new();
 static PASSIVE_OVERLAY_SESSION: PassiveOverlaySession = PassiveOverlaySession::new();
 static PASSIVE_OVERLAY_KEY_RING: LockFreePassiveKeyRing = LockFreePassiveKeyRing::new();
-static PASSIVE_OVERLAY_FONT_SCALE_GATE: PassiveFontScaleGate = PassiveFontScaleGate::new();
 
 pub(super) fn set_passive_overlay_wakeup(wakeup: Option<PassiveOverlayWakeupCallback>) {
     set_passive_wake_callback(wakeup);
 }
 
 pub(super) fn passive_overlay_font_scale_epoch() -> u64 {
-    PASSIVE_OVERLAY_FONT_SCALE_GATE.current_epoch()
+    PASSIVE_OVERLAY_KEY_RING.gate.current_epoch()
 }
 
 pub(super) fn set_passive_overlay_font_scale_enabled_for_epoch(enabled: bool, observed_epoch: u64) {
-    PASSIVE_OVERLAY_FONT_SCALE_GATE.set_enabled_for_epoch(enabled, observed_epoch);
+    PASSIVE_OVERLAY_KEY_RING
+        .gate
+        .set_enabled_for_epoch(enabled, observed_epoch);
 }
 
-pub(super) fn ack_passive_overlay_input_event() {
-    PASSIVE_OVERLAY_FONT_SCALE_GATE.ack_pending_input();
+pub(super) fn ack_passive_overlay_input_event(queue_session: u64) {
+    PASSIVE_OVERLAY_KEY_RING
+        .gate
+        .ack_pending_input(queue_session);
 }
 
 pub(super) fn arm_passive_overlay_summon() -> PassiveOverlayEpoch {
-    PASSIVE_OVERLAY_FONT_SCALE_GATE.invalidate();
+    PASSIVE_OVERLAY_KEY_RING.gate.invalidate();
     request_runtime_hook_chain_refresh();
     set_raw_keyboard_watch_from_any_thread(false);
     PASSIVE_OVERLAY_SESSION.arm_summon_at(current_tick_ms(), query_physical_modifiers())
@@ -66,21 +70,21 @@ pub(super) fn commit_passive_overlay_visible(
 }
 
 pub(super) fn disarm_passive_overlay_capture() {
-    PASSIVE_OVERLAY_FONT_SCALE_GATE.invalidate();
+    PASSIVE_OVERLAY_KEY_RING.gate.invalidate();
     let _ = PASSIVE_OVERLAY_SESSION.disarm();
     PASSIVE_OVERLAY_KEY_RING.clear();
-    PASSIVE_OVERLAY_FONT_SCALE_GATE.reset_for_cleared_queue();
     request_text_handoff_reset();
     set_raw_keyboard_watch_from_any_thread(true);
 }
 
-pub(super) fn poll_passive_overlay_key() -> Option<PassivePanelKeyEvent> {
+pub(super) fn poll_passive_overlay_key() -> Option<(PassivePanelKeyEvent, u64)> {
     PASSIVE_OVERLAY_KEY_RING.pop()
 }
 
 fn push_passive_overlay_key(ev: PassivePanelKeyEvent) {
-    PASSIVE_OVERLAY_KEY_RING.push(ev);
-    signal_passive_wake_lock_free();
+    if PASSIVE_OVERLAY_KEY_RING.push(ev).pushed {
+        signal_passive_wake_lock_free();
+    }
 }
 
 struct HotkeyPumpThreadState {
@@ -157,11 +161,10 @@ impl LowLevelKeyHandler for RuntimeHookHandler {
         );
         if session_eval.fail_open_disarmed {
             PASSIVE_OVERLAY_KEY_RING.clear();
-            PASSIVE_OVERLAY_FONT_SCALE_GATE.reset_for_cleared_queue();
             crate::ffi::kbd_hook::request_text_handoff_reset();
             crate::ffi::kbd_hook::set_raw_keyboard_watch_from_any_thread(true);
         }
-        let allow_font_scale = PASSIVE_OVERLAY_FONT_SCALE_GATE.is_enabled();
+        let allow_font_scale = PASSIVE_OVERLAY_KEY_RING.gate.is_enabled();
         let dec = self.engine.process_with_font_scale(
             input,
             session_eval.active,
@@ -172,7 +175,7 @@ impl LowLevelKeyHandler for RuntimeHookHandler {
             if ev == HotkeyEventKind::TogglePanelPressed {
                 let main_visible = fallback_main_hwnd != 0
                     && is_hwnd_currently_visible_lock_free(fallback_main_hwnd);
-                PASSIVE_OVERLAY_FONT_SCALE_GATE.invalidate();
+                PASSIVE_OVERLAY_KEY_RING.gate.invalidate();
                 PASSIVE_OVERLAY_SESSION.on_summon_hotkey_in_hook(
                     now_ms,
                     input.logical_mods,
@@ -201,17 +204,15 @@ impl LowLevelKeyHandler for RuntimeHookHandler {
     }
 
     fn on_text_handoff_started(&mut self) {
-        PASSIVE_OVERLAY_FONT_SCALE_GATE.begin_pending_input();
         push_passive_overlay_key(PassivePanelKeyEvent::TextInputHandoff);
     }
 
     fn on_text_handoff_settled(&mut self) {
-        PASSIVE_OVERLAY_FONT_SCALE_GATE.begin_pending_input();
         push_passive_overlay_key(PassivePanelKeyEvent::TextInputSettled);
     }
 
     fn on_text_handoff_released(&mut self, held: &[HeldKey]) {
-        PASSIVE_OVERLAY_FONT_SCALE_GATE.invalidate();
+        PASSIVE_OVERLAY_KEY_RING.gate.invalidate();
         // The panel could not take focus: deliver printable keys as literal search text in the
         // external app's layout, tracking Shift/Ctrl/Alt/Meta so modifier chords are never
         // mistyped as letters, then settle the session hand-off.
@@ -226,12 +227,10 @@ impl LowLevelKeyHandler for RuntimeHookHandler {
             }
             if let KeyText::Text(text) = translate_key(key.vk, key.scan, mods, false, layout) {
                 for ch in text.chars() {
-                    PASSIVE_OVERLAY_FONT_SCALE_GATE.begin_pending_input();
                     PASSIVE_OVERLAY_KEY_RING.push(PassivePanelKeyEvent::TypeToSearch(ch));
                 }
             }
         }
-        PASSIVE_OVERLAY_FONT_SCALE_GATE.begin_pending_input();
         PASSIVE_OVERLAY_KEY_RING.push(PassivePanelKeyEvent::TextInputSettled);
         signal_passive_wake_lock_free();
     }
@@ -298,11 +297,10 @@ impl RuntimeHookHandler {
         let (action, consume_text) =
             resolve_passive_text_action(translated, target.cjk, target.ime, action);
         if action.text_handoff.is_some() {
-            PASSIVE_OVERLAY_FONT_SCALE_GATE.invalidate();
+            PASSIVE_OVERLAY_KEY_RING.gate.invalidate();
         } else if let Some(chars) = consume_text {
             self.engine.latch_swallowed(text.vk);
             for ch in chars.chars() {
-                PASSIVE_OVERLAY_FONT_SCALE_GATE.begin_pending_input();
                 PASSIVE_OVERLAY_KEY_RING.push(PassivePanelKeyEvent::TypeToSearch(ch));
             }
             signal_passive_wake_lock_free();
@@ -617,7 +615,7 @@ mod tests {
 
     #[test]
     fn typing_invalidates_font_scale_before_ui_drains_and_rejects_stale_epoch() {
-        let gate = PassiveFontScaleGate::new();
+        let gate = cbx_platform_shared::PassiveFontScaleGate::new();
         let mut engine = HookDecisionEngine::new(Vec::new());
         let e0 = gate.current_epoch();
         assert!(gate.set_enabled_for_epoch(true, e0));
@@ -635,7 +633,8 @@ mod tests {
             gate.is_enabled(),
         );
         assert!(type_dec.passive_text.is_some());
-        let e1 = gate.begin_pending_input();
+        let queue_session = gate.begin_pending_input();
+        let e1 = gate.current_epoch();
         assert!(e1 > e0);
 
         // 2. UI reads e1 BEFORE consuming 'a' and tries to enable: must stay disabled.
@@ -663,7 +662,7 @@ mod tests {
         assert_eq!(eq_dec.passive_key, None);
 
         // 4. Stale UI sync computed at e0 must not re-enable consumption even after ack.
-        gate.ack_pending_input();
+        gate.ack_pending_input(queue_session);
         assert!(!gate.set_enabled_for_epoch(true, e0));
         assert!(!gate.is_enabled());
 

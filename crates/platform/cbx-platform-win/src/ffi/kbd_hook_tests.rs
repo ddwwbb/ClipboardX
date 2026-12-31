@@ -161,53 +161,6 @@ fn native_key_tap_and_win_menu_mask_batches_carry_self_extra_info_tag() {
 }
 
 #[test]
-fn property_lock_free_passive_key_ring_roundtrips_fifo_and_handles_mpmc_concurrency() {
-    let ring = Arc::new(LockFreePassiveKeyRing::new());
-    assert_eq!(ring.pop(), None);
-
-    let sample = [
-        PassivePanelKeyEvent::Action(cbx_domain::ShortcutAction::SelectNext),
-        PassivePanelKeyEvent::Action(cbx_domain::ShortcutAction::QuickPasteIndex(3)),
-        PassivePanelKeyEvent::TypeToSearch('a'),
-        PassivePanelKeyEvent::TypeToSearch('中'),
-    ];
-    for ev in sample {
-        ring.push(ev);
-    }
-    for expected in sample {
-        assert_eq!(ring.pop(), Some(expected));
-    }
-    assert_eq!(ring.pop(), None);
-
-    let done = Arc::new(AtomicBool::new(false));
-    let mut producers = Vec::new();
-    for tid in 0..4u32 {
-        let r = Arc::clone(&ring);
-        producers.push(thread::spawn(move || {
-            for step in 0..300u32 {
-                let ch = char::from_u32(('a' as u32) + ((tid + step) % 26)).unwrap_or('a');
-                r.push(PassivePanelKeyEvent::TypeToSearch(ch));
-            }
-        }));
-    }
-    let r_clear = Arc::clone(&ring);
-    let d_clear = Arc::clone(&done);
-    let clearer = thread::spawn(move || {
-        while !d_clear.load(Ordering::Acquire) {
-            r_clear.clear();
-            thread::yield_now();
-        }
-    });
-    for handle in producers {
-        assert!(handle.join().is_ok());
-    }
-    done.store(true, Ordering::Release);
-    assert!(clearer.join().is_ok());
-    ring.clear();
-    assert_eq!(ring.pop(), None);
-}
-
-#[test]
 fn counterexample_silent_unhook_watchdog_requires_missed_physical_key_and_cooldown() {
     // No physical keyboard evidence at all (e.g. only mouse activity) -> never reinstall.
     assert!(!should_reinstall_silently_unhooked(0, 50_000, 1_000, 0));

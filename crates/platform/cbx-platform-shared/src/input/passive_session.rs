@@ -553,24 +553,29 @@ pub const fn is_input_mutating_passive_key(event: cbx_domain::PassivePanelKeyEve
 
 const PASSIVE_FONT_SCALE_MAX_EPOCH: u64 = u64::MAX >> 1;
 
+// The low bits cover the 64 slots plus in-flight producers and UI consumers.
+// A single CAS must check the session and debit the count across concurrent resets.
+const PENDING_BITS: u32 = 16;
+const PENDING_MASK: u64 = (1 << PENDING_BITS) - 1;
+const QUEUE_EXHAUSTED: u64 = !PENDING_MASK;
+
 /// Lock-free permit gate coordinating passive-overlay font-scale chords (`Ctrl+=/-/`0)
 /// between the low-level hook thread and the UI thread.
 ///
 /// Bit 0 of `state` stores `enabled` and bits `1..64` hold a saturating monotonic epoch
-/// bumped on every text/IME invalidation, summon, or disarm. `pending_input_events` counts
-/// queued input-mutating events not yet acknowledged by the UI thread; enabling requires
-/// `pending_input_events == 0`, an unsaturated matching epoch, and bit 0 currently clear.
+/// bumped on every text/IME invalidation, summon, or disarm. `queue_state` pairs the
+/// independent queue session with its outstanding text and IME event count.
 #[derive(Debug, Default)]
 pub struct PassiveFontScaleGate {
     state: AtomicU64,
-    pending_input_events: AtomicU64,
+    queue_state: AtomicU64,
 }
 
 impl PassiveFontScaleGate {
     pub const fn new() -> Self {
         Self {
             state: AtomicU64::new(0),
-            pending_input_events: AtomicU64::new(0),
+            queue_state: AtomicU64::new(0),
         }
     }
 
@@ -583,7 +588,11 @@ impl PassiveFontScaleGate {
     }
 
     pub fn pending_input_count(&self) -> u64 {
-        self.pending_input_events.load(Ordering::Acquire)
+        self.queue_state.load(Ordering::Acquire) & PENDING_MASK
+    }
+
+    pub fn queue_session(&self) -> u64 {
+        self.queue_state.load(Ordering::Acquire) >> PENDING_BITS
     }
 
     /// Disables font-scale consumption immediately and saturating-advances the epoch.
@@ -605,21 +614,55 @@ impl PassiveFontScaleGate {
         }
     }
 
-    /// Marks one input-mutating event as enqueued before pushing it into the passive ring.
-    /// Increments `pending_input_events` before bumping the epoch so the UI cannot observe
-    /// the new epoch together with `pending_input_events == 0`.
+    /// Reserves a pending event and returns its queue session for acknowledgement.
+    /// Publish the reservation before invalidating the permit. Exhaustion permanently
+    /// disables shortcut capture without preventing ordinary text delivery.
     pub fn begin_pending_input(&self) -> u64 {
-        self.pending_input_events.fetch_add(1, Ordering::AcqRel);
-        self.invalidate()
+        let mut cur = self.queue_state.load(Ordering::Acquire);
+        loop {
+            let next = if cur >= QUEUE_EXHAUSTED || cur & PENDING_MASK == PENDING_MASK {
+                QUEUE_EXHAUSTED
+            } else {
+                cur + 1
+            };
+            match self.queue_state.compare_exchange_weak(
+                cur,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    self.invalidate();
+                    return next >> PENDING_BITS;
+                }
+                Err(observed) => cur = observed,
+            }
+        }
     }
 
-    /// Acknowledges one input-mutating event after the UI thread finishes processing it.
-    pub fn ack_pending_input(&self) {
-        let mut cur = self.pending_input_events.load(Ordering::Acquire);
-        while cur > 0 {
-            match self.pending_input_events.compare_exchange_weak(
+    /// Both a discarded reservation and a completed UI event debit only their own session.
+    pub fn ack_pending_input(&self, queue_session: u64) {
+        let mut cur = self.queue_state.load(Ordering::Acquire);
+        while cur >> PENDING_BITS == queue_session && cur & PENDING_MASK != 0 {
+            match self.queue_state.compare_exchange_weak(
                 cur,
                 cur - 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return,
+                Err(observed) => cur = observed,
+            }
+        }
+    }
+
+    pub fn reset_for_cleared_queue(&self) {
+        let mut cur = self.queue_state.load(Ordering::Acquire);
+        loop {
+            let next = cur.saturating_add(1 << PENDING_BITS) & !PENDING_MASK;
+            match self.queue_state.compare_exchange_weak(
+                cur,
+                next,
                 Ordering::AcqRel,
                 Ordering::Acquire,
             ) {
@@ -627,14 +670,7 @@ impl PassiveFontScaleGate {
                 Err(observed) => cur = observed,
             }
         }
-    }
-
-    /// Disables font-scale consumption, bumps the epoch, and clears pending input tracking
-    /// after the passive key ring itself has been cleared.
-    pub fn reset_for_cleared_queue(&self) -> u64 {
-        let epoch = self.invalidate();
-        self.pending_input_events.store(0, Ordering::Release);
-        epoch
+        self.invalidate();
     }
 
     /// Applies a UI-computed permit. Disabling always succeeds; enabling succeeds only
@@ -645,8 +681,10 @@ impl PassiveFontScaleGate {
             self.state.fetch_and(!1, Ordering::AcqRel);
             return true;
         }
+        let queue = self.queue_state.load(Ordering::Acquire);
         if observed_epoch >= PASSIVE_FONT_SCALE_MAX_EPOCH
-            || self.pending_input_events.load(Ordering::Acquire) != 0
+            || queue == QUEUE_EXHAUSTED
+            || queue & PENDING_MASK != 0
         {
             return false;
         }
@@ -715,13 +753,38 @@ mod tests {
     }
 
     #[test]
+    fn queue_session_reset_rejects_old_ack_and_never_wraps() {
+        let gate = PassiveFontScaleGate::new();
+        let old = gate.begin_pending_input();
+        gate.reset_for_cleared_queue();
+        let new = gate.begin_pending_input();
+        assert_ne!(old, new);
+        gate.ack_pending_input(old);
+        assert_eq!(gate.pending_input_count(), 1);
+        assert!(!gate.set_enabled_for_epoch(true, gate.current_epoch()));
+        gate.ack_pending_input(new);
+        assert!(gate.set_enabled_for_epoch(true, gate.current_epoch()));
+
+        gate.queue_state
+            .store(QUEUE_EXHAUSTED - 1, Ordering::Release);
+        gate.reset_for_cleared_queue();
+        gate.reset_for_cleared_queue();
+        assert_eq!(gate.queue_session(), QUEUE_EXHAUSTED >> PENDING_BITS);
+        let exhausted = gate.begin_pending_input();
+        gate.ack_pending_input(exhausted);
+        assert!(!gate.set_enabled_for_epoch(true, gate.current_epoch()));
+        assert!(!gate.is_enabled());
+    }
+
+    #[test]
     fn passive_font_scale_gate_blocks_enable_until_pending_input_acked_and_saturates() {
         let gate = PassiveFontScaleGate::new();
         let e0 = gate.current_epoch();
         assert!(gate.set_enabled_for_epoch(true, e0));
 
         // Hook receives 'a' (e0 -> e1) and enqueues it without UI consuming it yet.
-        let e1 = gate.begin_pending_input();
+        let session = gate.begin_pending_input();
+        let e1 = gate.current_epoch();
         assert!(e1 > e0);
         assert!(!gate.is_enabled());
         assert_eq!(gate.pending_input_count(), 1);
@@ -732,10 +795,10 @@ mod tests {
         assert!(!gate.is_enabled());
 
         // After UI consumes 'a' and acknowledges it (and search is empty again), e1 may enable.
-        gate.ack_pending_input();
+        gate.ack_pending_input(session);
         assert_eq!(gate.pending_input_count(), 0);
         // Extra ack saturates at 0 without underflow.
-        gate.ack_pending_input();
+        gate.ack_pending_input(session);
         assert_eq!(gate.pending_input_count(), 0);
         assert!(gate.set_enabled_for_epoch(true, e1));
         assert!(gate.is_enabled());
@@ -743,7 +806,7 @@ mod tests {
         // Saturation guard: once epoch reaches MAX, gate stays disabled and never wraps.
         let saturated = PassiveFontScaleGate {
             state: AtomicU64::new((PASSIVE_FONT_SCALE_MAX_EPOCH - 1) << 1),
-            pending_input_events: AtomicU64::new(0),
+            queue_state: AtomicU64::new(0),
         };
         let max_ep = saturated.invalidate();
         assert_eq!(max_ep, PASSIVE_FONT_SCALE_MAX_EPOCH);

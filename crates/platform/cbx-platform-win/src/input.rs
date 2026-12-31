@@ -224,6 +224,10 @@ mod sim {
 #[path = "input_hook_engine.rs"]
 mod hook_engine;
 
+#[cfg(any(target_os = "windows", test))]
+#[path = "input_passive_queue.rs"]
+mod passive_queue;
+
 #[cfg(target_os = "windows")]
 #[path = "input_win_hotkey.rs"]
 mod win_hotkey;
@@ -334,15 +338,15 @@ impl InputBackend for WinInputBackend {
         win_hotkey::set_passive_overlay_font_scale_enabled_for_epoch(enabled, observed_epoch);
     }
 
-    fn ack_passive_overlay_input_event(&self) {
-        win_hotkey::ack_passive_overlay_input_event();
+    fn ack_passive_overlay_input_event(&self, queue_session: u64) {
+        win_hotkey::ack_passive_overlay_input_event(queue_session);
     }
 
     fn disarm_passive_overlay_capture(&self) {
         win_hotkey::disarm_passive_overlay_capture();
     }
 
-    fn poll_passive_overlay_key(&self) -> Option<PassivePanelKeyEvent> {
+    fn poll_passive_overlay_key(&self) -> Option<(PassivePanelKeyEvent, u64)> {
         win_hotkey::poll_passive_overlay_key()
     }
     fn watch_pointer_buttons(&self, sink: Option<cbx_platform_shared::PointerButtonSink>) -> bool {

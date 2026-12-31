@@ -298,41 +298,46 @@ impl ShellController {
         if take_active_input_promotion_request() {
             self.run_input(InputEvent::Promote, cx);
         }
-        while let Some(key) = self.ports.platform.input.poll_passive_overlay_key() {
+        while let Some((key, queue_session)) = self.ports.platform.input.poll_passive_overlay_key()
+        {
             let appearing = matches!(self.input.phase(), InputPhase::Summoning { .. });
-            if !appearing && (self.main_window_hidden || !self.is_full_panel_visible(cx)) {
+            let hidden = !appearing && (self.main_window_hidden || !self.is_full_panel_visible(cx));
+            if hidden {
                 if self.input.is_visible() {
                     self.run_input(InputEvent::Hide, cx);
                 } else {
                     self.ports.platform.input.disarm_passive_overlay_capture();
                 }
-                break;
-            }
-            if self.context_popup_window.is_some()
+            } else if self.context_popup_window.is_some()
                 && key == PassivePanelKeyEvent::Action(ShortcutAction::HideOrClearSearch)
             {
                 self.close_external_context_menu(cx);
-                continue;
-            }
-            let is_input_event = cbx_platform_shared::is_input_mutating_passive_key(key);
-            let swallowed_repeat = matches!(
-                key,
-                PassivePanelKeyEvent::TypeToSearch(ch)
-                    if matches!(
-                        handle_hotkey_key_down(&ch.to_string()),
-                        HotkeyKeyDecision::SwallowRepeat
-                    )
-            );
-            if !swallowed_repeat {
-                let session = self.input.current_session();
-                let settled = key == PassivePanelKeyEvent::TextInputSettled;
-                self.run_input(InputEvent::PassiveKey { session, key }, cx);
-                if settled && self.deferred_editor_probe.take() == Some(session) {
-                    self.probe_activation(session, cx);
+            } else {
+                let swallowed_repeat = matches!(
+                    key,
+                    PassivePanelKeyEvent::TypeToSearch(ch)
+                        if matches!(
+                            handle_hotkey_key_down(&ch.to_string()),
+                            HotkeyKeyDecision::SwallowRepeat
+                        )
+                );
+                if !swallowed_repeat {
+                    let session = self.input.current_session();
+                    let settled = key == PassivePanelKeyEvent::TextInputSettled;
+                    self.run_input(InputEvent::PassiveKey { session, key }, cx);
+                    if settled && self.deferred_editor_probe.take() == Some(session) {
+                        self.probe_activation(session, cx);
+                    }
                 }
             }
-            if is_input_event {
-                self.ports.platform.input.ack_passive_overlay_input_event();
+            if cbx_platform_shared::is_input_mutating_passive_key(key) {
+                self.ports
+                    .platform
+                    .input
+                    .ack_passive_overlay_input_event(queue_session);
+            }
+            if hidden {
+                break;
             }
         }
         if take_active_input_promotion_request() {
