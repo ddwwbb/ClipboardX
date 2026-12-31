@@ -347,7 +347,12 @@ impl HistoryPanel {
     pub(super) fn arm_hover_selection_deadzone(&mut self, now: Instant) {
         self.pointer_hovered_index = None;
         let cursor = self.ports.desktop().cursor_screen_pos();
-        self.hover_deadzone.arm(cursor, now);
+        self.hover_deadzone.arm_with_threshold(
+            cursor,
+            now,
+            crate::hover_guard::POINTER_DEADZONE_DISTANCE,
+            self.last_display_scale,
+        );
     }
 
     pub(super) fn arm_history_list_hover_deadzone(&mut self, now: Instant) {
@@ -363,7 +368,6 @@ impl HistoryPanel {
 
     pub(super) fn note_user_selection_move(&mut self) {
         self.selection_epoch = self.selection_epoch.wrapping_add(1);
-        self.pending_summon_reset_epoch = None;
     }
 
     pub(super) fn clear_hover_selection_guard(&mut self) {
@@ -376,6 +380,8 @@ impl HistoryPanel {
         display_scale: f32,
     ) {
         self.last_display_scale = display_scale.max(0.5);
+        self.hover_deadzone
+            .set_display_scale(self.last_display_scale);
         let _ = self
             .hover_deadzone
             .observe_window_pointer((f32::from(pos.x), f32::from(pos.y)));

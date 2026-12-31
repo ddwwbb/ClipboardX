@@ -128,6 +128,9 @@ impl HistoryPanel {
         center_on_anchor: bool,
     ) {
         self.pointer_hovered_index = None;
+        if reset_scroll {
+            self.pending_summon_reset_epoch = None;
+        }
         if self.active_tab == FilterTab::Accounts {
             self.schedule_auto_trusted_vault_unlock(cx);
         }

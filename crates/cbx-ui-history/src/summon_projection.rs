@@ -40,6 +40,9 @@ impl HistoryPanel {
         reset_scroll: bool,
         allow_provisional_first_screen: bool,
     ) {
+        if !allow_provisional_first_screen || !reset_scroll {
+            self.pending_summon_reset_epoch = None;
+        }
         let prev_scroll = self.list_state.logical_scroll_top();
         self.pending_activation = None;
         let cfg = self.ports.config().snapshot_config();
@@ -145,6 +148,7 @@ impl HistoryPanel {
                 // Exact full-context match: immediately confirmed with zero duplicate query storm
                 // and cancel any superseded background query task from an earlier summon.
                 self.query_task = None;
+                self.pending_summon_reset_epoch = None;
                 self.query_coordinator
                     .note_direct_snapshot(&snap, full_filter.clone());
             } else {
@@ -219,10 +223,6 @@ impl HistoryPanel {
             need_async_filter = true;
         }
 
-        if need_async_filter && allow_provisional_first_screen {
-            self.schedule_single_flight_query(cx, reset_scroll, None, false);
-        }
-
         self.rows = Rc::from(combined);
         self.multi_selection.retain_in_rows(&self.rows);
         let row_stride = self.current_list_row_stride(&cfg);
@@ -260,7 +260,7 @@ impl HistoryPanel {
             self.warm_visible_thumbnails(0, cx);
             self.populate_summon_preview_nonblocking(cx);
         }
-        if need_async_filter && !allow_provisional_first_screen {
+        if need_async_filter {
             self.enqueue_single_flight_query(
                 cx,
                 full_filter,

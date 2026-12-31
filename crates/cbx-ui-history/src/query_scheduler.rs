@@ -429,12 +429,26 @@ impl HistoryPanel {
         let raw_snap = self.ports.query().render_snapshot();
         let snap = self.ports.query().sanitize_stale_snapshot(&raw_snap);
 
+        let first = self.ports.query().first_screen_projection();
+        let snap_not_older_than_first = !first.confirmed
+            || first.dataset_epoch != live_epochs.0
+            || first.privacy_epoch != live_epochs.2
+            || snap.projection_revision >= first.projection_revision;
+        let snap_not_older_than_applied = !snap.matches_dataset_and_privacy(
+            self.query_coordinator.applied_dataset_epoch,
+            self.query_coordinator.applied_privacy_epoch,
+        ) || snap.projection_revision
+            >= self.query_coordinator.applied_projection_revision;
+
         if !self.query_coordinator.has_in_flight()
+            && !self.query_coordinator.is_provisional()
             && snap.confirmed
             && snap.query_error.is_none()
             && snap.matches_full_filter(&filter)
             && snap.matches_dataset_and_privacy(live_epochs.0, live_epochs.2)
             && snap.matches_vault_epoch(live_epochs.1)
+            && snap_not_older_than_first
+            && snap_not_older_than_applied
         {
             self.query_task = None;
             self.query_coordinator.note_direct_snapshot(&snap, filter);

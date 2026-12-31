@@ -434,3 +434,127 @@ fn dual_click_previews_selects_on_single_click_and_activates_on_double_click(
     runtime.shell().shutdown_gracefully();
     runtime.history().shutdown();
 }
+
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "GPUI debug selectors stripped in release"
+)]
+#[gpui_kit::test]
+fn late_summon_response_preserves_user_selection_after_down_press(cx: &mut TestAppContext) {
+    let _serial_guard = acquire_headless_ui_test_lock();
+    let dir = IsolatedTestDir::new("late_summon_preserves_user_selection");
+    let runtime = build_test_runtime(&dir).expect("bootstrap isolated runtime");
+    runtime.config().update_config(|c| {
+        c.window.is_compact_mode = false;
+        c.portable.paste_mode = PasteActionMode::CopyOnly;
+    });
+    for idx in 1..=24 {
+        ingest_text(
+            &runtime,
+            &format!("seed-clip-{idx}"),
+            "Editor",
+            1_700_000_000_000 + idx * 1_000,
+        );
+    }
+    let _ = runtime.history().sync_barrier();
+
+    cx.update(gpui_kit::init);
+    let ws_slot: Rc<RefCell<Option<gpui_kit::Entity<AppWorkspaceView>>>> =
+        Rc::new(RefCell::new(None));
+    let ws_capture = Rc::clone(&ws_slot);
+    let rt = Rc::clone(&runtime);
+    let handle = cx.open_window(size(px(860.0), px(540.0)), move |window, cx| {
+        let view = cx.new(|cx| AppWorkspaceView::new_standalone(rt, window, cx));
+        *ws_capture.borrow_mut() = Some(view.clone());
+        gpui_kit::base::Root::new(view, window, cx).bg(gpui_kit::transparent_black())
+    });
+    let workspace = ws_slot.borrow_mut().take().expect("mount test entity");
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+    redraw_headless(&mut vcx);
+    let history = vcx.read(|cx| workspace.read(cx).test_history());
+
+    // Simulate hidden capture so first-screen projection advances past the retained snapshot.
+    runtime.engine.set_ui_visible(false);
+    ingest_text(&runtime, "hidden-clip-25", "Browser", 1_700_000_100_000);
+    let _ = runtime.history().sync_barrier();
+
+    // Latch the writer so the summon async query completes after the user has navigated down.
+    let latch = cbx_host::test_support::pause_engine_writer(&runtime, Duration::from_secs(5));
+
+    // Summon renders the provisional first screen (`hidden-clip-25` at index 0) and queues an
+    // async full query with `reset_scroll = true` without waiting for the latched writer.
+    vcx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| {
+            ws.reset_history_for_panel_summon(cx);
+        });
+        let _ = window.draw(cx);
+    });
+    assert_eq!(vcx.read(|cx| history.read(cx).test_active_index()), Some(0));
+    assert_eq!(
+        vcx.read(|cx| history.read(cx).test_logical_scroll_top_item()),
+        0
+    );
+    assert_eq!(
+        vcx.read(|cx| {
+            history
+                .read(cx)
+                .test_first_clip_summary()
+                .map(|s| s.preview_text)
+        }),
+        Some("hidden-clip-25".to_owned()),
+        "provisional summon projection must show hidden-clip-25 before late query completes"
+    );
+
+    // User navigates Down 12 times directly on the window before the late async response returns,
+    // advancing both selection and scroll offset while the writer latch is still held.
+    vcx.update(|window, cx| {
+        history.update(cx, |h, cx| {
+            h.focus_for_trigger(
+                cbx_shell_fsm::SearchFocusTrigger::ExplicitShortcut,
+                window,
+                cx,
+            );
+        });
+        let down = gpui_kit::Keystroke::parse("down").expect("parse down keystroke");
+        for _ in 0..12 {
+            window.dispatch_keystroke(down.clone(), cx);
+        }
+        let _ = window.draw(cx);
+    });
+    assert_eq!(
+        vcx.read(|cx| history.read(cx).test_active_index()),
+        Some(12)
+    );
+    let chosen_id = vcx
+        .read(|cx| history.read(cx).test_selected_clip_id())
+        .expect("selected clip after user navigation");
+    let scroll_before = vcx.read(|cx| history.read(cx).test_logical_scroll_top_item());
+    assert!(
+        scroll_before > 0,
+        "navigating down 12 rows must scroll past the top before the late query returns"
+    );
+
+    // Release the writer so the late summon response arrives.
+    latch.release();
+    vcx.run_until_parked();
+    redraw_headless(&mut vcx);
+
+    assert_eq!(
+        vcx.read(|cx| history.read(cx).test_selected_clip_id()),
+        Some(chosen_id),
+        "late async summon response must keep selection anchored on the user-chosen clip"
+    );
+    assert_eq!(
+        vcx.read(|cx| history.read(cx).test_active_index()),
+        Some(12),
+        "late async summon response must preserve active row index"
+    );
+    assert_eq!(
+        vcx.read(|cx| history.read(cx).test_logical_scroll_top_item()),
+        scroll_before,
+        "late async summon response must not reset scroll back to top after user navigation"
+    );
+
+    runtime.shell().shutdown_gracefully();
+    runtime.history().shutdown();
+}

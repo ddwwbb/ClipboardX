@@ -56,10 +56,18 @@ impl PointerDeadzoneGuard {
         self.threshold_logical_px
     }
 
-    /// Arms the guard at `now` with the default 6 logical-px threshold (timeline jump policy),
-    /// capturing the current global screen cursor position when known.
+    /// Arms the guard at `now` with the default 6 logical-px threshold at `1.0` scale (used by
+    /// unit tests exercising timeline-jump policy without display scaling).
+    #[cfg(test)]
     pub(crate) fn arm(&mut self, screen_cursor: Option<(i32, i32)>, now: Instant) {
         self.arm_with_threshold(screen_cursor, now, POINTER_DEADZONE_DISTANCE, 1.0);
+    }
+
+    /// Updates the live display scale factor used to convert `threshold_logical_px` into physical
+    /// screen coordinates even when the guard is already armed (for example when moving the window
+    /// across monitors with different DPI scaling).
+    pub(crate) fn set_display_scale(&mut self, display_scale: f32) {
+        self.display_scale = display_scale.max(0.5);
     }
 
     /// Arms the guard with an explicit logical-pixel threshold and display scale factor so
@@ -219,5 +227,22 @@ mod tests {
         assert!(guard.is_armed());
         assert!(guard.observe_window_pointer((102.0, 100.0)));
         assert!(!guard.is_armed());
+    }
+
+    #[test]
+    fn updating_display_scale_on_armed_guard_rescales_physical_screen_threshold() {
+        let t0 = Instant::now();
+        let mut guard = PointerDeadzoneGuard::new();
+
+        // Armed at 1.0x then moved onto a 2.0x Retina display before hover arrives.
+        guard.arm_with_threshold(Some((400, 300)), t0, HISTORY_LIST_DEADZONE_LOGICAL_PX, 1.0);
+        guard.set_display_scale(2.0);
+        assert!(guard.check_and_update(Some((403, 300)), t0));
+        assert!(!guard.check_and_update(Some((404, 300)), t0));
+
+        // Timeline 6 logical-px threshold also obeys live display scale (12 physical px at 2.0x).
+        guard.arm_with_threshold(Some((400, 300)), t0, POINTER_DEADZONE_DISTANCE, 2.0);
+        assert!(guard.check_and_update(Some((411, 300)), t0));
+        assert!(!guard.check_and_update(Some((412, 300)), t0));
     }
 }

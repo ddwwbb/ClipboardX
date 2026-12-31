@@ -77,6 +77,9 @@ struct LeftColumnContent {
 
 impl Render for HistoryPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let display_scale = window.scale_factor().max(0.5);
+        self.last_display_scale = display_scale;
+        self.hover_deadzone.set_display_scale(display_scale);
         let palette = self.palette.clone();
         let cfg = self.ports.config().snapshot_config();
         let ui_scale = cfg.ui_scale_factor();
