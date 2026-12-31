@@ -252,35 +252,53 @@ const fn update_released_mods(mods: &mut HotkeyModifiers, vk: u32, down: bool) -
     }
 }
 
+fn resolve_passive_text_action(
+    translated: KeyText,
+    cjk: bool,
+    ime: Option<cbx_platform_shared::ImeTextState>,
+    mut action: LowLevelHookAction,
+) -> (LowLevelHookAction, Option<String>) {
+    match translated {
+        KeyText::Nothing => {
+            action.suppress = false;
+            (action, None)
+        }
+        KeyText::DeadKey => {
+            action.text_handoff = Some(TextHandoffRequest { wanted: None });
+            (action, None)
+        }
+        KeyText::Text(chars) => {
+            if requires_native_text_input(cjk, ime) {
+                action.text_handoff = Some(TextHandoffRequest { wanted: ime });
+                (action, None)
+            } else {
+                (action, Some(chars))
+            }
+        }
+    }
+}
+
 impl RuntimeHookHandler {
     /// Turns a passive text key into literal search text in the external app's layout, or into
     /// a text-input hand-off when that app's input method composes letters (or the key is dead).
     fn route_passive_text(
         &mut self,
         text: PassiveTextKey,
-        mut action: LowLevelHookAction,
+        action: LowLevelHookAction,
     ) -> LowLevelHookAction {
         let target = foreground_text_context();
-        match translate_key(text.vk, 0, text.mods, text.alt_gr, target.layout) {
-            KeyText::Nothing => {
-                action.suppress = false;
+        let translated = translate_key(text.vk, 0, text.mods, text.alt_gr, target.layout);
+        let (action, consume_text) =
+            resolve_passive_text_action(translated, target.cjk, target.ime, action);
+        if action.text_handoff.is_some() {
+            PASSIVE_OVERLAY_FONT_SCALE_GATE.invalidate();
+        } else if let Some(chars) = consume_text {
+            PASSIVE_OVERLAY_FONT_SCALE_GATE.invalidate();
+            self.engine.latch_swallowed(text.vk);
+            for ch in chars.chars() {
+                PASSIVE_OVERLAY_KEY_RING.push(PassivePanelKeyEvent::TypeToSearch(ch));
             }
-            KeyText::DeadKey => {
-                PASSIVE_OVERLAY_FONT_SCALE_GATE.invalidate();
-                action.text_handoff = Some(TextHandoffRequest { wanted: None });
-            }
-            KeyText::Text(chars) => {
-                PASSIVE_OVERLAY_FONT_SCALE_GATE.invalidate();
-                if requires_native_text_input(target.cjk, target.ime) {
-                    action.text_handoff = Some(TextHandoffRequest { wanted: target.ime });
-                } else {
-                    self.engine.latch_swallowed(text.vk);
-                    for ch in chars.chars() {
-                        PASSIVE_OVERLAY_KEY_RING.push(PassivePanelKeyEvent::TypeToSearch(ch));
-                    }
-                    signal_passive_wake_lock_free();
-                }
-            }
+            signal_passive_wake_lock_free();
         }
         action
     }
@@ -640,5 +658,42 @@ mod tests {
         // 4. Fresh UI sync at e1 after clearing search may re-enable consumption.
         assert!(gate.set_enabled_for_epoch(true, e1));
         assert!(gate.is_enabled());
+    }
+
+    #[test]
+    fn alt_gr_passive_text_translation_releases_nothing_and_consumes_text_or_dead_key() {
+        let tentative = LowLevelHookAction {
+            suppress: true,
+            send_win_mask: false,
+            text_handoff: None,
+        };
+
+        // Layout produces no AltGr character: final hook decision releases the chord.
+        let (nothing, consumed) =
+            resolve_passive_text_action(KeyText::Nothing, false, None, tentative);
+        assert!(!nothing.suppress);
+        assert!(nothing.text_handoff.is_none());
+        assert_eq!(consumed, None);
+
+        // Non-CJK layout emits a literal character: keep suppressed and queue TypeToSearch.
+        let (text, consumed) =
+            resolve_passive_text_action(KeyText::Text("\\".to_owned()), false, None, tentative);
+        assert!(text.suppress);
+        assert!(text.text_handoff.is_none());
+        assert_eq!(consumed.as_deref(), Some("\\"));
+
+        // CJK layout or active IME requests native text-input hand-off instead of literal push.
+        let (ime_handoff, consumed) =
+            resolve_passive_text_action(KeyText::Text("\\".to_owned()), true, None, tentative);
+        assert!(ime_handoff.suppress);
+        assert!(ime_handoff.text_handoff.is_some());
+        assert_eq!(consumed, None);
+
+        // Dead key hands off to the OS compositor.
+        let (dead, consumed) =
+            resolve_passive_text_action(KeyText::DeadKey, false, None, tentative);
+        assert!(dead.suppress);
+        assert!(dead.text_handoff.is_some());
+        assert_eq!(consumed, None);
     }
 }

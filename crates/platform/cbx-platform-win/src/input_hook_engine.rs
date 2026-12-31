@@ -946,6 +946,9 @@ mod tests {
         assert!(!ctrl_shift_0.suppress);
         assert_eq!(ctrl_shift_0.passive_key, None);
 
+        // AltGr chords never produce a font-scale action; `VK_OEM_MINUS` (0xBD) enters the
+        // text-candidate path tentatively swallowed so the runtime hook can translate it under
+        // the external app's layout (and release it if translation yields `KeyText::Nothing`).
         let alt_gr_minus = engine.process_at_with_font_scale(
             RawKeyInput {
                 vk: 0xBD,
@@ -963,8 +966,21 @@ mod tests {
             true,
             t0,
         );
-        assert!(!alt_gr_minus.suppress);
+        assert!(alt_gr_minus.suppress);
         assert_eq!(alt_gr_minus.passive_key, None);
+        assert_eq!(
+            alt_gr_minus.passive_text,
+            Some(PassiveTextKey {
+                vk: 0xBD,
+                mods: HotkeyModifiers {
+                    ctrl: true,
+                    shift: false,
+                    alt: true,
+                    meta: false,
+                },
+                alt_gr: true,
+            })
+        );
 
         // Non-font-scale navigation keys remain routed even when font scale yields.
         let down_nav = engine.process_at_with_font_scale(
