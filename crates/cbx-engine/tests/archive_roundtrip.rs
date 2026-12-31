@@ -215,6 +215,52 @@ fn counterexample_unencrypted_cbx_export_never_writes_plaintext_vault_secrets() 
 }
 
 #[test]
+fn lite_plain_export_includes_portable_preferences_without_vault() -> TestResult {
+    let dir = temp_dir("lite_plain_export_cfg")?;
+    let cbx_path = dir.join("lite_plain.cbx");
+    let blobs = Arc::new(BlobStore::new(dir.join("blobs"))?);
+    let history = HistoryStore::open(&dir.join("history.db"), blobs)?;
+    let vault = VaultService::new(
+        VaultStore::new(dir.join("vault.db")),
+        Arc::new(StubSecretStore),
+    );
+    let cfg = AppConfig::default();
+    let mut engine = cbx_engine::engine::CoreEngine::new_for_policy(
+        cbx_domain::ProductPolicy::LITE,
+        history,
+        vault,
+        cfg,
+    )?;
+    engine.create_group("Docs")?;
+    engine.create_text_item("lite plain export clip", "", None)?;
+
+    let stats = engine.export_cbx(&cbx_path, None)?;
+    assert!(!stats.encrypted);
+    assert!(stats.config_exported);
+    assert_eq!(stats.history_exported, 1);
+    assert_eq!(stats.groups_exported, 1);
+    assert_eq!(stats.vault_exported, 0);
+    assert!(!stats.vault_skipped_unencrypted);
+    assert!(!stats.vault_skipped_locked);
+
+    let file = fs::File::open(&cbx_path)?;
+    let mut zip = zip::ZipArchive::new(file)?;
+    let mut payload = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name("payload.json")?, &mut payload)?;
+    let parsed: serde_json::Value = serde_json::from_str(&payload)?;
+    assert!(parsed.get("app_config").is_some_and(|v| !v.is_null()));
+    assert!(
+        parsed
+            .get("vault_entries")
+            .and_then(serde_json::Value::as_array)
+            .is_none_or(Vec::is_empty)
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
 fn counterexample_tampering_manifest_source_os_fails_v2_aead_authentication() -> TestResult {
     let dir = temp_dir("tamper_manifest_aad")?;
     let src_dir = dir.join("src");

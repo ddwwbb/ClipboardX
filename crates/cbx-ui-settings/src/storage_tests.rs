@@ -116,33 +116,78 @@ fn counterexample_eviction_restore_error_surfaces_error_instead_of_zero_restored
 fn lite_storage_and_archive_copy_omits_vault_while_preserving_full_and_webdav() {
     let forbidden = ["保险箱", "vault", "Vault", "账号", "account"];
     for locale in ["zh-CN", "en-US"] {
-        for (lite_key, full_key) in [
-            (
-                retention_title_key(ProductPolicy::LITE),
-                retention_title_key(ProductPolicy::FULL),
-            ),
-            (
-                cbx_pass_placeholder_key(ProductPolicy::LITE),
-                cbx_pass_placeholder_key(ProductPolicy::FULL),
-            ),
-            (
-                cbx_export_plain_key(ProductPolicy::LITE),
-                cbx_export_plain_key(ProductPolicy::FULL),
-            ),
-        ] {
-            let lite = cbx_config::i18n::translate_in_locale(locale, lite_key);
-            let full = cbx_config::i18n::translate_in_locale(locale, full_key);
+        let retention_lite =
+            cbx_config::i18n::translate_in_locale(locale, retention_title_key(ProductPolicy::LITE));
+        let retention_full =
+            cbx_config::i18n::translate_in_locale(locale, retention_title_key(ProductPolicy::FULL));
+        assert!(
+            forbidden.iter().any(|word| retention_full.contains(word)),
+            "full retention key in {locale} unexpectedly changed: {retention_full}"
+        );
+        assert!(
+            forbidden.iter().all(|word| !retention_lite.contains(word)),
+            "lite retention key in {locale} leaked vault copy: {retention_lite}"
+        );
+
+        let pass_lite = cbx_config::i18n::translate_in_locale(
+            locale,
+            cbx_pass_placeholder_key(ProductPolicy::LITE),
+        );
+        let pass_full = cbx_config::i18n::translate_in_locale(
+            locale,
+            cbx_pass_placeholder_key(ProductPolicy::FULL),
+        );
+        assert!(forbidden.iter().any(|word| pass_full.contains(word)));
+        if locale == "zh-CN" {
             assert!(
-                forbidden.iter().any(|word| full.contains(word)),
-                "full key {full_key} in {locale} unexpectedly changed: {full}"
+                pass_lite.contains("历史")
+                    && pass_lite.contains("分组")
+                    && pass_lite.contains("可移植偏好设置")
+                    && pass_lite.contains("不包含旧保险箱数据"),
+                "zh-CN cbx_pass_placeholder_lite missing scope details: {pass_lite}"
             );
+        } else {
+            let lower = pass_lite.to_ascii_lowercase();
             assert!(
-                forbidden.iter().all(|word| !lite.contains(word)),
-                "lite key {lite_key} in {locale} leaked vault copy: {lite}"
+                lower.contains("history")
+                    && lower.contains("groups")
+                    && lower.contains("portable settings")
+                    && lower.contains("legacy vault excluded"),
+                "en-US cbx_pass_placeholder_lite missing scope details: {pass_lite}"
             );
         }
 
-        for config_exported in [false, true] {
+        let plain_lite = cbx_config::i18n::translate_in_locale(
+            locale,
+            cbx_export_plain_key(ProductPolicy::LITE),
+        );
+        let plain_full = cbx_config::i18n::translate_in_locale(
+            locale,
+            cbx_export_plain_key(ProductPolicy::FULL),
+        );
+        assert!(forbidden.iter().any(|word| plain_full.contains(word)));
+        assert!(
+            forbidden.iter().all(|word| !plain_lite.contains(word)),
+            "lite plain export button in {locale} leaked vault copy: {plain_lite}"
+        );
+        if locale == "zh-CN" {
+            assert!(
+                plain_lite.contains("历史")
+                    && plain_lite.contains("分组")
+                    && plain_lite.contains("可移植偏好设置"),
+                "zh-CN cbx_export_plain_lite missing scope details: {plain_lite}"
+            );
+        } else {
+            let lower = plain_lite.to_ascii_lowercase();
+            assert!(
+                lower.contains("history")
+                    && lower.contains("groups")
+                    && lower.contains("portable settings"),
+                "en-US cbx_export_plain_lite missing scope details: {plain_lite}"
+            );
+        }
+
+        for (encrypted, config_exported) in [(true, false), (true, true), (false, true)] {
             let stats = CbxExportStats {
                 history_exported: 12,
                 groups_exported: 3,
@@ -150,12 +195,18 @@ fn lite_storage_and_archive_copy_omits_vault_while_preserving_full_and_webdav() 
                 vault_skipped_unencrypted: false,
                 vault_skipped_locked: false,
                 blobs_exported: 1,
-                encrypted: true,
+                encrypted,
                 config_exported,
             };
             let lite = format_cbx_export_feedback(ProductPolicy::LITE, locale, &stats);
             let full = format_cbx_export_feedback(ProductPolicy::FULL, locale, &stats);
             assert!(lite.contains("12") && lite.contains('3'), "{lite}");
+            if config_exported {
+                assert!(
+                    lite.contains("偏好设置") || lite.to_ascii_lowercase().contains("settings"),
+                    "lite export toast with config_exported=true must mention settings: {lite}"
+                );
+            }
             assert!(
                 forbidden.iter().all(|word| !lite.contains(word)),
                 "lite export toast in {locale} leaked vault copy: {lite}"
