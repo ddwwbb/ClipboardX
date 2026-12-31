@@ -1235,7 +1235,13 @@ fn workspace_headless_word_explode_color_picker_tags_and_eviction_pool(cx: &mut 
     // 1. Word-explode UI chip has been retired in favor of direct mouse text selection inside the preview editor.
     assert!(vcx.debug_bounds("top-word-explode-chip").is_none());
 
-    // 2. Native Screen Magnifier Color Picker: capability gate inside the quick toolbox, 9x9 grid injection, 1px arrow nudge & `#RRGGBB` ingestion.
+    // 2. Native Screen Magnifier Color Picker: capability gate inside the quick toolbox (under Full
+    //    policy), 9x9 grid injection, 1px arrow nudge & `#RRGGBB` ingestion.
+    vcx.update(|_, cx| {
+        history.update(cx, |h, _| {
+            h.test_set_product_policy(cbx_domain::ProductPolicy::FULL)
+        });
+    });
     click_debug_selector(&mut vcx, "topbar-toolbox-btn", Modifiers::none());
     redraw_headless(&mut vcx);
     assert_eq!(

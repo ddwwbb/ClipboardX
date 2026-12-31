@@ -662,6 +662,9 @@ impl ShellController {
     }
 
     pub(super) fn start_color_loupe_picker(&mut self, cx: &mut App) {
+        if !cbx_domain::ProductPolicy::ACTIVE.screen_color_picker_enabled {
+            return;
+        }
         self.close_hover_preview(cx);
         self.close_color_loupe_picker(cx);
         self.claim_transient_popup_slot(cbx_shell_fsm::TransientPopupSlotKind::ColorLoupe, cx);

@@ -173,7 +173,8 @@ impl HistoryPanel {
         let q_snap = self.ports.paste().paste_queue_snapshot();
         let recording = q_snap.capture_recording;
         let has_pending_queue = q_snap.has_pending_items();
-        let supports_color_picker = self.ports.desktop().supports_screen_color_picker();
+        let supports_color_picker = self.product_policy.screen_color_picker_enabled
+            && self.ports.desktop().supports_screen_color_picker();
         let is_accounts = self.active_tab == FilterTab::Accounts;
         let batch_active = self.is_dual_batch_mode();
         let group_active = self.active_group.is_some();
@@ -374,7 +375,9 @@ impl HistoryPanel {
                     this.toolbox_popover_open = false;
                     this.close_group_popover();
                     this.confirm_clear_open = false;
-                    (this.on_request)(PanelRequest::StartScreenColorPick);
+                    if this.product_policy.screen_color_picker_enabled {
+                        (this.on_request)(PanelRequest::StartScreenColorPick);
+                    }
                     cx.notify();
                 }),
             ))

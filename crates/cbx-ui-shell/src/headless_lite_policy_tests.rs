@@ -4,10 +4,14 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use cbx_domain::{FilterTab, PasteActionMode, SettingsTab, ShortcutAction, VaultEntryDraft};
+use cbx_domain::{
+    FilterTab, PasteActionMode, SettingsTab, ShortcutAction, SmartSubtype, VaultEntryDraft,
+};
 use cbx_host::test_support::{IsolatedTestDir, build_test_runtime, ingest_text};
-use cbx_ui_core::test_support::{acquire_headless_ui_test_lock, redraw_headless};
-use gpui_kit::{AppContext, Styled, TestAppContext, VisualTestContext, px, size};
+use cbx_ui_core::test_support::{
+    acquire_headless_ui_test_lock, click_debug_selector, redraw_headless,
+};
+use gpui_kit::{AppContext, Modifiers, Styled, TestAppContext, VisualTestContext, px, size};
 
 use crate::AppWorkspaceView;
 
@@ -144,6 +148,68 @@ fn lite_policy_hides_password_vault_ui_navigation_and_shortcuts_while_preserving
 
     // 5. Underlying vault database remains intact on disk.
     assert!(runtime.history().render_snapshot().vault_exists);
+
+    runtime.shell().shutdown_gracefully();
+    runtime.history().shutdown();
+}
+
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "GPUI debug selectors stripped in release"
+)]
+#[gpui_kit::test]
+fn lite_policy_disables_screen_color_picker_entry_while_keeping_color_text_recognition(
+    cx: &mut TestAppContext,
+) {
+    let _serial_guard = acquire_headless_ui_test_lock();
+    let dir = IsolatedTestDir::new("lite_policy_color_picker_disabled");
+    let runtime = build_test_runtime(&dir).expect("bootstrap isolated runtime");
+    runtime.config().update_config(|c| {
+        c.window.is_compact_mode = false;
+        c.portable.paste_mode = PasteActionMode::CopyOnly;
+        c.portable.smooth_collapse_animation = false;
+    });
+    ingest_text(&runtime, "plain-text-entry", "Notes", 1_700_610_001_000);
+    ingest_text(&runtime, "#2563EB", "Figma", 1_700_610_002_000);
+    let _ = runtime.history().sync_barrier();
+
+    cx.update(gpui_kit::init);
+    let ws_slot: Rc<RefCell<Option<gpui_kit::Entity<AppWorkspaceView>>>> =
+        Rc::new(RefCell::new(None));
+    let ws_capture = Rc::clone(&ws_slot);
+    let rt = Rc::clone(&runtime);
+    let handle = cx.open_window(size(px(820.0), px(540.0)), move |window, cx| {
+        let view = cx.new(|cx| AppWorkspaceView::new_standalone(rt, window, cx));
+        *ws_capture.borrow_mut() = Some(view.clone());
+        gpui_kit::base::Root::new(view, window, cx).bg(gpui_kit::transparent_black())
+    });
+    let workspace = ws_slot.borrow_mut().take().expect("mount workspace");
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+    redraw_headless(&mut vcx);
+    let history = vcx.read(|cx| workspace.read(cx).test_history());
+
+    // 1. Toolbox omits screen color picker button under Lite.
+    click_debug_selector(&mut vcx, "topbar-toolbox-btn", Modifiers::none());
+    redraw_headless(&mut vcx);
+    assert!(vcx.debug_bounds("topbar-color-picker-btn").is_none());
+    click_debug_selector(&mut vcx, "topbar-toolbox-btn", Modifiers::none());
+    redraw_headless(&mut vcx);
+
+    // 2. Color text detection and FilterTab::Color continue to work identically.
+    vcx.update(|window, cx| {
+        history.update(cx, |panel, cx| {
+            panel.test_switch_filter_tab(FilterTab::Color, cx);
+        });
+        let _ = window.draw(cx);
+    });
+    vcx.run_until_parked();
+    redraw_headless(&mut vcx);
+    assert_eq!(vcx.read(|cx| history.read(cx).test_visible_row_count()), 1);
+    let first = vcx
+        .read(|cx| history.read(cx).test_first_clip_summary())
+        .expect("color clip summary");
+    assert_eq!(first.preview_text, "#2563EB");
+    assert_eq!(first.subtype, SmartSubtype::Color);
 
     runtime.shell().shutdown_gracefully();
     runtime.history().shutdown();
