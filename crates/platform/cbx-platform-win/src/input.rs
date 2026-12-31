@@ -321,6 +321,10 @@ impl InputBackend for WinInputBackend {
         win_hotkey::commit_passive_overlay_visible(epoch, main_handle);
     }
 
+    fn set_passive_overlay_font_scale_enabled(&self, enabled: bool) {
+        win_hotkey::set_passive_overlay_font_scale_enabled(enabled);
+    }
+
     fn disarm_passive_overlay_capture(&self) {
         win_hotkey::disarm_passive_overlay_capture();
     }

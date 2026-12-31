@@ -112,6 +112,7 @@ impl HookDecisionEngine {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn process(
         &mut self,
         input: RawKeyInput,
@@ -121,11 +122,39 @@ impl HookDecisionEngine {
         self.process_at(input, passive_overlay_active, residual_mods, Instant::now())
     }
 
+    pub(super) fn process_with_font_scale(
+        &mut self,
+        input: RawKeyInput,
+        passive_overlay_active: bool,
+        residual_mods: HotkeyModifiers,
+        allow_font_scale: bool,
+    ) -> HookDecision {
+        self.process_at_with_font_scale(
+            input,
+            passive_overlay_active,
+            residual_mods,
+            allow_font_scale,
+            Instant::now(),
+        )
+    }
+
+    #[cfg(test)]
     pub(super) fn process_at(
         &mut self,
         input: RawKeyInput,
         passive_overlay_active: bool,
         residual_mods: HotkeyModifiers,
+        now: Instant,
+    ) -> HookDecision {
+        self.process_at_with_font_scale(input, passive_overlay_active, residual_mods, true, now)
+    }
+
+    pub(super) fn process_at_with_font_scale(
+        &mut self,
+        input: RawKeyInput,
+        passive_overlay_active: bool,
+        residual_mods: HotkeyModifiers,
+        allow_font_scale: bool,
         now: Instant,
     ) -> HookDecision {
         if input.injection.is_self_synthesized() {
@@ -224,7 +253,16 @@ impl HookDecisionEngine {
                 && (!mods.shift || residual_mods.shift)
                 && (!mods.alt || residual_mods.alt)
                 && (!mods.meta || residual_mods.meta);
-            let routed = event.filter(|key| matches!(key, PassivePanelKeyEvent::Action(_)));
+            let routed = event.filter(|key| {
+                matches!(key, PassivePanelKeyEvent::Action(action)
+                    if allow_font_scale
+                        || !matches!(
+                            action,
+                            ShortcutAction::FontScaleIncrease
+                                | ShortcutAction::FontScaleDecrease
+                                | ShortcutAction::FontScaleReset
+                        ))
+            });
             if horizontal || routed.is_some() {
                 let mask_residual_menu =
                     (mods.meta && residual_mods.meta) || (mods.alt && residual_mods.alt);
@@ -814,5 +852,137 @@ mod tests {
         );
         assert!(enter_rep.suppress);
         assert_eq!(enter_rep.passive_key, None);
+    }
+
+    #[test]
+    fn passive_hook_yields_font_scale_chords_unless_empty_unblocked_passive_search() {
+        let cases = [
+            (0xBB_u32, false, ShortcutAction::FontScaleIncrease), // Ctrl+=
+            (0xBB_u32, true, ShortcutAction::FontScaleIncrease),  // Ctrl++
+            (0xBD_u32, false, ShortcutAction::FontScaleDecrease), // Ctrl+-
+            (0xBD_u32, true, ShortcutAction::FontScaleDecrease),  // Ctrl+_
+            (0x30_u32, false, ShortcutAction::FontScaleReset),    // Ctrl+0
+        ];
+        // Matrix: (label, passive_overlay_active, allow_font_scale, expects_consume)
+        let states = [
+            ("non_empty_search", true, false, false),
+            ("ime_composing", true, false, false),
+            ("editing_subform", true, false, false),
+            ("passive_inactive", false, true, false),
+            ("empty_search_passive", true, true, true),
+        ];
+
+        let t0 = Instant::now();
+        for (vk, shift, expected_action) in cases {
+            for (state_label, active, allow_font_scale, expects_consume) in states {
+                let mut engine = HookDecisionEngine::new(Vec::new());
+                let down = engine.process_at_with_font_scale(
+                    RawKeyInput {
+                        vk,
+                        is_key_down: true,
+                        injection: KeyInjectionKind::Hardware,
+                        logical_mods: HotkeyModifiers {
+                            ctrl: true,
+                            shift,
+                            alt: false,
+                            meta: false,
+                        },
+                    },
+                    active,
+                    NO_MODS,
+                    allow_font_scale,
+                    t0,
+                );
+                assert_eq!(
+                    down.suppress, expects_consume,
+                    "vk={vk:#x} shift={shift} state={state_label}"
+                );
+                assert_eq!(
+                    down.passive_key,
+                    expects_consume.then_some(PassivePanelKeyEvent::Action(expected_action)),
+                    "vk={vk:#x} shift={shift} state={state_label}"
+                );
+                // Key-up must mirror whether key-down was swallowed.
+                let up = engine.process_at_with_font_scale(
+                    RawKeyInput {
+                        vk,
+                        is_key_down: false,
+                        injection: KeyInjectionKind::Hardware,
+                        logical_mods: HotkeyModifiers {
+                            ctrl: true,
+                            shift,
+                            alt: false,
+                            meta: false,
+                        },
+                    },
+                    active,
+                    NO_MODS,
+                    allow_font_scale,
+                    t0 + Duration::from_millis(20),
+                );
+                assert_eq!(up.suppress, expects_consume);
+            }
+        }
+
+        // Ctrl+Shift+0 and AltGr chords always pass through even when font scale is allowed.
+        let mut engine = HookDecisionEngine::new(Vec::new());
+        let ctrl_shift_0 = engine.process_at_with_font_scale(
+            RawKeyInput {
+                vk: 0x30,
+                is_key_down: true,
+                injection: KeyInjectionKind::Hardware,
+                logical_mods: HotkeyModifiers {
+                    ctrl: true,
+                    shift: true,
+                    alt: false,
+                    meta: false,
+                },
+            },
+            true,
+            NO_MODS,
+            true,
+            t0,
+        );
+        assert!(!ctrl_shift_0.suppress);
+        assert_eq!(ctrl_shift_0.passive_key, None);
+
+        let alt_gr_minus = engine.process_at_with_font_scale(
+            RawKeyInput {
+                vk: 0xBD,
+                is_key_down: true,
+                injection: KeyInjectionKind::Hardware,
+                logical_mods: HotkeyModifiers {
+                    ctrl: true,
+                    shift: false,
+                    alt: true,
+                    meta: false,
+                },
+            },
+            true,
+            NO_MODS,
+            true,
+            t0,
+        );
+        assert!(!alt_gr_minus.suppress);
+        assert_eq!(alt_gr_minus.passive_key, None);
+
+        // Non-font-scale navigation keys remain routed even when font scale yields.
+        let down_nav = engine.process_at_with_font_scale(
+            RawKeyInput {
+                vk: 0x28,
+                is_key_down: true,
+                injection: KeyInjectionKind::Hardware,
+                logical_mods: NO_MODS,
+            },
+            true,
+            NO_MODS,
+            false,
+            t0,
+        );
+        assert!(down_nav.suppress);
+        assert_eq!(
+            down_nav.passive_key,
+            Some(PassivePanelKeyEvent::Action(ShortcutAction::SelectNext))
+        );
     }
 }

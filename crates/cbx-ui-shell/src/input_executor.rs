@@ -73,6 +73,31 @@ impl ShellController {
         self.ports
             .paste()
             .publish_input_session(self.input.current_session());
+        self.sync_passive_overlay_font_scale_state(cx);
+    }
+
+    /// Publishes live font-scale eligibility to the platform passive hook so `Ctrl+=/-/`0
+    /// are passed through unsuppressed while search is non-empty, editing, or composing.
+    pub(crate) fn sync_passive_overlay_font_scale_state(&self, cx: &mut App) {
+        let allow = if !self.input.is_capture_armed()
+            || self.input.panel_focus_mode() != PanelFocusMode::PassiveOverlay
+            || self.input.has_ime_composition()
+            || self.main_window_hidden
+        {
+            false
+        } else if let Some((handle, view)) = self.active_window.as_ref().cloned() {
+            handle
+                .update(cx, |_, window, cx| {
+                    view.read(cx).allows_passive_font_scale(window, cx)
+                })
+                .unwrap_or(false)
+        } else {
+            false
+        };
+        self.ports
+            .platform
+            .input
+            .set_passive_overlay_font_scale_enabled(allow);
     }
 
     /// Hands the selected entry over to the external target after a paste request: focus goes
@@ -306,6 +331,7 @@ impl ShellController {
         if take_active_input_promotion_request() {
             self.run_input(InputEvent::Promote, cx);
         }
+        self.sync_passive_overlay_font_scale_state(cx);
     }
 
     fn run_input_effect(&mut self, effect: InputEffect, cx: &mut App) -> Option<InputEvent> {

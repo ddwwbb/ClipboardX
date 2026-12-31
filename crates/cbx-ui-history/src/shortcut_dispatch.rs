@@ -13,6 +13,15 @@ use super::{HistoryPanel, INITIAL_FETCH_LIMIT, PanelRequest, RowEntry};
 impl HistoryPanel {
     /// Executes a canonical [`ShortcutAction`] resolved from either a GPUI `KeyDownEvent` or the
     /// non-activating passive-overlay keyboard router, returning `true` when consumed.
+    /// Returns `true` when passive-overlay font-scale shortcuts may be consumed without
+    /// stealing keystrokes from non-empty search text, inline subforms, or active IME input.
+    pub fn allows_passive_font_scale(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+        !self.is_subform_focused(window, cx)
+            && !self.has_active_ime_composition(cx)
+            && self.search_input.read(cx).value().is_empty()
+            && self.search_query.is_empty()
+    }
+
     pub fn dispatch_shortcut_action(
         &mut self,
         action: ShortcutAction,
@@ -524,11 +533,7 @@ impl HistoryPanel {
             | ShortcutAction::FontScaleDecrease
             | ShortcutAction::FontScaleReset => {
                 // Passive delivery can arrive before the deferred query catches up to the editor.
-                if self.is_subform_focused(window, cx)
-                    || self.has_active_ime_composition(cx)
-                    || !self.search_input.read(cx).value().is_empty()
-                    || !self.search_query.is_empty()
-                {
+                if !self.allows_passive_font_scale(window, cx) {
                     return false;
                 }
                 let mut next_pct = AppConfig::FONT_SCALE_DEFAULT;

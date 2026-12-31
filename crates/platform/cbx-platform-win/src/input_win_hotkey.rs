@@ -29,9 +29,14 @@ use crate::ffi::win32_hwnd::is_hwnd_currently_visible_lock_free;
 static DISPATCH_SLOT: GlobalHotkeyDispatchSlot = GlobalHotkeyDispatchSlot::new();
 static PASSIVE_OVERLAY_SESSION: PassiveOverlaySession = PassiveOverlaySession::new();
 static PASSIVE_OVERLAY_KEY_RING: LockFreePassiveKeyRing = LockFreePassiveKeyRing::new();
+static PASSIVE_OVERLAY_ALLOW_FONT_SCALE: AtomicBool = AtomicBool::new(false);
 
 pub(super) fn set_passive_overlay_wakeup(wakeup: Option<PassiveOverlayWakeupCallback>) {
     set_passive_wake_callback(wakeup);
+}
+
+pub(super) fn set_passive_overlay_font_scale_enabled(enabled: bool) {
+    PASSIVE_OVERLAY_ALLOW_FONT_SCALE.store(enabled, Ordering::Release);
 }
 
 pub(super) fn arm_passive_overlay_summon() -> PassiveOverlayEpoch {
@@ -52,6 +57,7 @@ pub(super) fn commit_passive_overlay_visible(
 }
 
 pub(super) fn disarm_passive_overlay_capture() {
+    PASSIVE_OVERLAY_ALLOW_FONT_SCALE.store(false, Ordering::Release);
     let _ = PASSIVE_OVERLAY_SESSION.disarm();
     PASSIVE_OVERLAY_KEY_RING.clear();
     request_text_handoff_reset();
@@ -140,13 +146,18 @@ impl LowLevelKeyHandler for RuntimeHookHandler {
             || now_ms,
         );
         if session_eval.fail_open_disarmed {
+            PASSIVE_OVERLAY_ALLOW_FONT_SCALE.store(false, Ordering::Release);
             PASSIVE_OVERLAY_KEY_RING.clear();
             crate::ffi::kbd_hook::request_text_handoff_reset();
             crate::ffi::kbd_hook::set_raw_keyboard_watch_from_any_thread(true);
         }
-        let dec = self
-            .engine
-            .process(input, session_eval.active, session_eval.residual_mods);
+        let allow_font_scale = PASSIVE_OVERLAY_ALLOW_FONT_SCALE.load(Ordering::Acquire);
+        let dec = self.engine.process_with_font_scale(
+            input,
+            session_eval.active,
+            session_eval.residual_mods,
+            allow_font_scale,
+        );
         if let Some(ev) = dec.emit {
             if ev == HotkeyEventKind::TogglePanelPressed {
                 let main_visible = fallback_main_hwnd != 0

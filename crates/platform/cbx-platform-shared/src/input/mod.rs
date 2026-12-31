@@ -443,6 +443,11 @@ pub trait InputBackend: Send + Sync {
     ) {
     }
 
+    /// Publishes whether passive-overlay font-scale shortcuts (`Ctrl+=/-/`0) may be consumed.
+    /// When `false` (non-empty search, active IME composition, inline editor, or Settings), the
+    /// low-level hook leaves those chords unsuppressed (`suppress: false`).
+    fn set_passive_overlay_font_scale_enabled(&self, _enabled: bool) {}
+
     /// Immediately disarms passive-overlay keyboard capture and drains any unread queued keys.
     fn disarm_passive_overlay_capture(&self) {}
 

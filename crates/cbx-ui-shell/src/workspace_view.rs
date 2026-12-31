@@ -479,6 +479,13 @@ impl AppWorkspaceView {
         self.page == ActivePage::Settings
     }
 
+    pub(crate) fn allows_passive_font_scale(&self, window: &Window, cx: &App) -> bool {
+        !self.is_on_settings()
+            && self
+                .history()
+                .is_some_and(|h| h.read(cx).allows_passive_font_scale(window, cx))
+    }
+
     pub(super) fn dual_width(&self) -> f32 {
         self.ports.config().snapshot_config().effective_dual_width()
     }

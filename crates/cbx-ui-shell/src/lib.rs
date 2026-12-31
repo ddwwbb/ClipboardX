@@ -700,6 +700,7 @@ impl ShellController {
         self.drain_host_deadlines(cx);
         self.drain_passive_overlay_keys(cx);
         self.pump_focus(cx);
+        self.sync_passive_overlay_font_scale_state(cx);
         self.sync_deadlines(cx);
     }
 
