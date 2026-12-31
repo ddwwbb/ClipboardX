@@ -42,11 +42,18 @@ struct Entry {
     kind: i32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ExportBatch {
+    id: i32,
+    size: i32,
+    version: i32,
+}
+
 #[derive(Default, Clone)]
 pub(super) struct Pending {
     pub(super) items: Vec<Account>,
     duplicates: usize,
-    batch: Option<(i32, i32)>,
+    batch: Option<ExportBatch>,
     pages: BTreeSet<i32>,
 }
 
@@ -166,7 +173,8 @@ fn migration_page(uri: &str) -> Result<Migration, TokenError> {
         return Err(invalid);
     }
     let page = Migration::decode(bytes.as_slice()).map_err(|_| invalid)?;
-    if !matches!(page.version, 0 | 1) {
+    // Only accept known envelope versions. All pages still require validated TOTP entries.
+    if !matches!(page.version, 0..=2) {
         return Err(TokenError::MigrationVersion(page.version));
     }
     if page.entries.is_empty()
@@ -189,8 +197,8 @@ impl Pending {
         TokenPreview {
             labels: self.items.iter().map(|a| a.label.clone()).collect(),
             duplicates: self.duplicates,
-            remaining: self.batch.map_or(0, |(_, size)| {
-                (size as usize).saturating_sub(self.pages.len())
+            remaining: self.batch.map_or(0, |batch| {
+                (batch.size as usize).saturating_sub(self.pages.len())
             }),
         }
     }
@@ -198,7 +206,7 @@ impl Pending {
         !self.items.is_empty()
             && self
                 .batch
-                .is_none_or(|(_, size)| size as usize == self.pages.len())
+                .is_none_or(|batch| batch.size as usize == self.pages.len())
     }
     fn add(&mut self, account: Account, stored: &[Account]) -> Result<(), TokenError> {
         account.validate()?;
@@ -231,7 +239,12 @@ impl Pending {
         if self.batch.is_none() && !self.items.is_empty() {
             return Err(TokenError::Incomplete);
         }
-        if *self.batch.get_or_insert((page.id, page.size)) != (page.id, page.size) {
+        let batch = ExportBatch {
+            id: page.id,
+            size: page.size,
+            version: page.version,
+        };
+        if *self.batch.get_or_insert(batch) != batch {
             return Err(TokenError::Incomplete);
         }
         if !self.pages.insert(page.index) {
@@ -464,6 +477,50 @@ mod tests {
                 assert_eq!(i32::from(a.algorithm), source.algorithm);
             }
         }
+    }
+
+    #[test]
+    fn v2_export_keeps_totp_parameters_and_rejects_mixed_version_pages() {
+        let encode = |data: &Migration| {
+            let payload = cbx_domain::encode_base64_standard(&data.encode_to_vec());
+            format!("otpauth-migration://offline?data={payload}")
+        };
+        let mut data = export_set();
+        data.version = 2;
+        data.size = 2;
+        data.entries[0].digits = 2;
+        let mut pending = Pending::default();
+        assert_eq!(pending.parse(&encode(&data), "", &[]), Ok(()));
+        assert!(!pending.ready());
+        assert_eq!(pending.preview().remaining, 1);
+        let original = pending.preview().labels;
+        for (account, entry) in pending.items.iter().zip(&data.entries) {
+            assert_eq!(account.period, 30);
+            assert_eq!(i32::from(account.algorithm), entry.algorithm);
+            assert_eq!(account.digits, if entry.digits == 2 { 8 } else { 6 });
+            assert!(account.secret == entry.secret);
+        }
+        data.entries.truncate(1);
+        data.entries[0].secret = vec![7; 20];
+        data.entries[0].name = "last".into();
+        data.index = 1;
+        data.version = 1;
+        assert_eq!(
+            pending.parse(&encode(&data), "", &[]),
+            Err(TokenError::Incomplete)
+        );
+        data.version = 2;
+        data.entries[0].kind = 1;
+        assert_eq!(
+            pending.parse(&encode(&data), "", &[]),
+            Err(TokenError::Unsupported)
+        );
+        assert_eq!(pending.preview().labels, original);
+        assert!(!pending.ready());
+        data.entries[0].kind = 2;
+        assert_eq!(pending.parse(&encode(&data), "", &[]), Ok(()));
+        assert!(pending.ready());
+        assert_eq!(pending.items.len(), 4);
     }
 
     #[test]

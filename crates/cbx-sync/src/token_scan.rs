@@ -189,19 +189,32 @@ mod tests {
     #[test]
     fn multi_account_camera_frame_reaches_preview_before_persistence()
     -> Result<(), Box<dyn std::error::Error>> {
+        check_multi_account_camera_frame(1)
+    }
+
+    #[test]
+    fn google_v2_camera_frame_reaches_preview_before_persistence()
+    -> Result<(), Box<dyn std::error::Error>> {
+        check_multi_account_camera_frame(2)
+    }
+
+    fn check_multi_account_camera_frame(version: u8) -> Result<(), Box<dyn std::error::Error>> {
         use cbx_domain::authenticator::{TokenCommand, TokenStore};
         use cbx_storage::{OsSecretStore, authenticator::LocalTokens};
         // Two synthetic TOTP entries, a single page and unpadded Base64.
-        let payload = b"\x0a\x15\x0a\x0a0123456789\x12\x01A\x20\x01\x28\x01\x30\x02\
+        let mut payload = b"\x0a\x15\x0a\x0a0123456789\x12\x01A\x20\x01\x28\x01\x30\x02\
                         \x0a\x15\x0a\x0aabcdefghij\x12\x01B\x20\x01\x28\x01\x30\x02\
-                        \x10\x01\x18\x01\x28\x09";
-        let data = cbx_domain::encode_base64_standard(payload);
+                        \x10"
+            .to_vec();
+        payload.extend_from_slice(&[version, 0x18, 1, 0x28, 9]);
+        let data = cbx_domain::encode_base64_standard(&payload);
         assert!(data.ends_with('='));
         let sample = format!(
             "otpauth-migration://offline?data={}",
             data.trim_end_matches('=')
         );
         let (reply, result) = scan_sample(&sample)?;
+        assert_eq!(result.as_ref().map(|_| ()), Ok(()));
         assert!(reply.ends_with("ok"));
         let input = result.map_err(|_| "QR not accepted")?;
         let dir = std::env::temp_dir().join(format!("cbx-scan-{}", rand::random::<u64>()));
