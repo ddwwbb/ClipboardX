@@ -631,6 +631,7 @@ fn counterexample_panel_summon_resets_scroll_selection_and_fetch_limit_to_top(
     runtime.config().update_config(|c| {
         c.portable.smooth_collapse_animation = false;
         c.portable.hide_favorites_in_all = false;
+        c.portable.dual_click_previews = false;
         c.window.is_compact_mode = false;
     });
 

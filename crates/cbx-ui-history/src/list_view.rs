@@ -7,7 +7,7 @@ mod list_row_widgets;
 
 #[path = "list_view_rows.rs"]
 mod list_view_rows;
-use self::list_view_rows::{render_clip_row, render_list_empty_state};
+use self::list_view_rows::{ListEmptyState, render_clip_row, render_list_empty_state};
 use crate::ports::HistoryPanelPorts;
 
 use std::rc::Rc;
@@ -518,11 +518,18 @@ impl HistoryPanel {
 
         let rows_snapshot = Rc::clone(&self.rows);
         if rows_snapshot.is_empty() {
+            let has_active_filter = !self.search_query.trim().is_empty()
+                || self.active_group.is_some()
+                || self.active_tab != cbx_domain::FilterTab::All;
             let empty_view = render_list_empty_state(
-                is_accounts,
-                self.list_invalid_regex.as_deref(),
-                self.list_query_error.as_deref(),
-                self.is_waiting_for_confirmed_rows(),
+                ListEmptyState {
+                    is_accounts,
+                    is_paused: self.ports.capture().is_paused(),
+                    has_active_filter,
+                    invalid_regex: self.list_invalid_regex.as_deref(),
+                    query_error: self.list_query_error.as_deref(),
+                    waiting_for_rows: self.is_waiting_for_confirmed_rows(),
+                },
                 ui_scale,
                 ctx.palette,
             );

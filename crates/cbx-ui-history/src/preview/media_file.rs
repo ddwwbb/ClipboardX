@@ -171,6 +171,7 @@ pub(crate) fn clamp_preview_image_pan(
 /// Precomputed image canvas view state shared by the canvas card and area renderers.
 struct ImageCanvasView<'a> {
     image_preview: Option<CachedGpuImage>,
+    image_unavailable: bool,
     actual_size: bool,
     zoom_factor: f32,
     dims: (u64, u64),
@@ -229,6 +230,7 @@ pub(super) fn render_image_main(
 
     let canvas_view = ImageCanvasView {
         image_preview: props.image_preview.clone(),
+        image_unavailable: props.image_unavailable,
         actual_size,
         zoom_factor,
         dims: prep.image_dims,
@@ -341,6 +343,11 @@ fn render_image_canvas_area(view: &ImageCanvasView<'_>) -> AnyElement {
     let (pan_x, pan_y) = view.pan;
     let is_panning = view.is_panning;
     let Some(decoded) = view.image_preview.clone() else {
+        let msg = if view.image_unavailable {
+            cbx_config::t!("preview.original_unavailable").to_string()
+        } else {
+            cbx_config::t!("preview.image_loading").to_string()
+        };
         return div()
             .flex_1()
             .flex()
@@ -348,8 +355,12 @@ fn render_image_canvas_area(view: &ImageCanvasView<'_>) -> AnyElement {
             .justify_center()
             .font_family(mono_font_family())
             .text_size(px(spx(ui_scale, 11.0)))
-            .text_color(palette.text_muted)
-            .child(cbx_config::t!("preview.image_loading").to_string())
+            .text_color(if view.image_unavailable {
+                palette.accent_amber_ink
+            } else {
+                palette.text_muted
+            })
+            .child(msg)
             .into_any_element();
     };
     let mut image_el = img(decoded.into_image_source()).rounded(px(spx(ui_scale, 6.0)));

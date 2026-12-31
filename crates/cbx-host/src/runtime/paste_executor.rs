@@ -856,8 +856,13 @@ impl AppRuntime {
     ) -> bool {
         let caps = self.capabilities();
         match classify_auto_paste_dispatch(copy_only, paste_mode, &caps) {
-            AutoPasteDispatch::SkipCopyOnly | AutoPasteDispatch::DegradeSilentUnsupported => {
+            AutoPasteDispatch::SkipCopyOnly => {
                 self.discard_pending_auto_paste(origin);
+                false
+            }
+            AutoPasteDispatch::DegradeSilentUnsupported => {
+                self.discard_pending_auto_paste(origin);
+                self.push_toast(cbx_config::t!("footer.manual_paste").into_owned());
                 false
             }
             AutoPasteDispatch::EnqueueVerifyAndPaste => {
@@ -952,6 +957,9 @@ impl AppRuntime {
             target_override,
             || self.notify_ui(UiEvent::HistoryUpdated),
         ) {
+            Ok(HeadlessQuickPasteOutcome::CopiedUnsupported) => {
+                self.push_toast(cbx_config::t!("footer.manual_paste").into_owned());
+            }
             Ok(HeadlessQuickPasteOutcome::CopiedMissingAccessibility) => {
                 let _ = self
                     .platform

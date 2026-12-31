@@ -728,15 +728,21 @@ pub(super) fn render_clip_row_compact_single(
     )
 }
 
+pub(super) struct ListEmptyState<'a> {
+    pub(super) is_accounts: bool,
+    pub(super) is_paused: bool,
+    pub(super) has_active_filter: bool,
+    pub(super) invalid_regex: Option<&'a str>,
+    pub(super) query_error: Option<&'a str>,
+    pub(super) waiting_for_rows: bool,
+}
+
 pub(super) fn render_list_empty_state(
-    is_accounts: bool,
-    invalid_regex: Option<&str>,
-    query_error: Option<&str>,
-    waiting_for_rows: bool,
+    state: ListEmptyState<'_>,
     ui_scale: f32,
     palette: &ThemePalette,
 ) -> AnyElement {
-    if waiting_for_rows {
+    if state.waiting_for_rows {
         return div()
             .size_full()
             .rounded(px(spx(ui_scale, 10.0)))
@@ -751,7 +757,7 @@ pub(super) fn render_list_empty_state(
             ))
             .into_any_element();
     }
-    let (badge, badge_bg, badge_fg, title, hint) = if let Some(err) = query_error {
+    let (badge, badge_bg, badge_fg, title, hint) = if let Some(err) = state.query_error {
         (
             "ERR",
             palette.accent_red_soft,
@@ -759,7 +765,7 @@ pub(super) fn render_list_empty_state(
             cbx_config::t!("search.query_error_title").to_string(),
             err.to_owned(),
         )
-    } else if invalid_regex.is_some() {
+    } else if state.invalid_regex.is_some() {
         (
             "/RE/",
             palette.accent_amber_soft,
@@ -767,7 +773,7 @@ pub(super) fn render_list_empty_state(
             cbx_config::t!("search.invalid_regex_title").to_string(),
             cbx_config::t!("search.invalid_regex_hint").to_string(),
         )
-    } else if is_accounts {
+    } else if state.is_accounts {
         (
             "KEY",
             palette.accent_amber_soft,
@@ -775,12 +781,28 @@ pub(super) fn render_list_empty_state(
             cbx_config::t!("vault.empty_title").to_string(),
             cbx_config::t!("vault.empty_hint").to_string(),
         )
-    } else {
+    } else if state.has_active_filter {
         (
             "CX",
             palette.accent_blue_soft,
             palette.accent_blue,
             cbx_config::t!("search.empty_title").to_string(),
+            cbx_config::t!("search.no_matches_hint").to_string(),
+        )
+    } else if state.is_paused {
+        (
+            "II",
+            palette.accent_amber_soft,
+            palette.accent_amber_ink,
+            cbx_config::t!("search.no_history").to_string(),
+            cbx_config::t!("search.paused_hint").to_string(),
+        )
+    } else {
+        (
+            "CX",
+            palette.accent_blue_soft,
+            palette.accent_blue,
+            cbx_config::t!("search.no_history").to_string(),
             cbx_config::t!("search.empty_hint").to_string(),
         )
     };

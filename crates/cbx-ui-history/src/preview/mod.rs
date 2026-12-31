@@ -354,6 +354,7 @@ pub struct PreviewRenderProps<'a> {
     pub prepared: Option<&'a PreparedPreview>,
     pub has_items: bool,
     pub image_preview: Option<CachedGpuImage>,
+    pub image_unavailable: bool,
     pub image_actual_size: bool,
     pub image_zoom_factor: f32,
     pub image_pan: (f32, f32),

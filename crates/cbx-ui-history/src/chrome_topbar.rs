@@ -231,9 +231,8 @@ impl HistoryPanel {
         } else {
             (palette.bg_recessed, palette.text_muted)
         };
-        let show_toolbox_dot = (slim_visual && (has_update_badge || sync_has_error))
-            || q_snap.capture_recording
-            || self.lan_drop.is_some();
+        let show_toolbox_dot =
+            (slim_visual && (has_update_badge || sync_has_error)) || self.lan_drop.is_some();
         let toolbox_icon = div()
             .relative()
             .flex()
@@ -250,8 +249,6 @@ impl HistoryPanel {
                         .rounded_full()
                         .bg(if slim_visual && sync_has_error {
                             palette.accent_red
-                        } else if q_snap.capture_recording {
-                            palette.accent_amber
                         } else {
                             palette.accent_green
                         }),

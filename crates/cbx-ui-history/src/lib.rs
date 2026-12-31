@@ -215,7 +215,14 @@ pub(crate) fn next_hover_state(
     hover_selects: bool,
 ) -> (Option<usize>, Option<usize>) {
     if entered {
-        (if hover_selects { Some(idx) } else { active_index }, Some(idx))
+        (
+            if hover_selects {
+                Some(idx)
+            } else {
+                active_index
+            },
+            Some(idx),
+        )
     } else if pointer_hovered_index == Some(idx) {
         (active_index, None)
     } else {

@@ -23,8 +23,10 @@ use cbx_domain::{ForegroundWindowToken, PlatformError};
 pub enum HeadlessQuickPasteOutcome {
     /// Slot was out of `1..=9` range or history currently holds fewer than `slot` items.
     SlotEmpty,
-    /// Clipboard was written; synthetic paste skipped (`CopyOnly` mode or unsupported display).
+    /// Clipboard was written; synthetic paste skipped (`CopyOnly` mode or no target window).
     CopiedOnly,
+    /// Clipboard was written; synthetic paste skipped because the platform does not support it.
+    CopiedUnsupported,
     /// Clipboard was written; synthetic paste skipped because OS Accessibility permission is absent.
     CopiedMissingAccessibility,
     /// Clipboard was written and native synthetic paste was enqueued onto the serial executor.
@@ -200,8 +202,9 @@ pub fn execute_headless_quick_paste_slot<G>(
     }
 
     match classify_auto_paste_dispatch(false, cfg.portable.paste_mode, &caps) {
-        AutoPasteDispatch::SkipCopyOnly | AutoPasteDispatch::DegradeSilentUnsupported => {
-            Ok(HeadlessQuickPasteOutcome::CopiedOnly)
+        AutoPasteDispatch::SkipCopyOnly => Ok(HeadlessQuickPasteOutcome::CopiedOnly),
+        AutoPasteDispatch::DegradeSilentUnsupported => {
+            Ok(HeadlessQuickPasteOutcome::CopiedUnsupported)
         }
         AutoPasteDispatch::BlockedMissingAccessibility => {
             Ok(HeadlessQuickPasteOutcome::CopiedMissingAccessibility)

@@ -240,7 +240,12 @@ impl SettingsView {
             cx,
             |c| c.portable.hide_favorites_in_all = !c.portable.hide_favorites_in_all,
         );
-        (row_a, dual_click_previews_card, dual_image_card, hide_fav_card)
+        (
+            row_a,
+            dual_click_previews_card,
+            dual_image_card,
+            hide_fav_card,
+        )
     }
 
     /// Renders the copy/paste sound cue switch row.
