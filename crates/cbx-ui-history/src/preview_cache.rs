@@ -127,11 +127,106 @@ fn clean_summary_text(summary: &ClipSummary) -> String {
     summary.preview_text.clone()
 }
 
+/// Maximum entries held by [`BoundedRowDisplayCache`] so virtualized hover/scroll frames reuse
+/// display title and sensitivity scan results without unbounded heap retention.
+const MAX_ROW_DISPLAY_CACHE_ENTRIES: usize = 256;
+
+fn fnv1a_feed_bytes(hash: &mut u64, bytes: &[u8]) {
+    for &b in bytes {
+        *hash ^= u64::from(b);
+        *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    *hash ^= 0xff;
+    *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+}
+
+fn row_display_fingerprint(
+    summary: &ClipSummary,
+    mask_sensitive: bool,
+    detect_sensitivity: bool,
+) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let flags = [
+        summary.kind as u8,
+        u8::from(mask_sensitive),
+        u8::from(detect_sensitivity),
+    ];
+    fnv1a_feed_bytes(&mut hash, &flags);
+    fnv1a_feed_bytes(&mut hash, summary.content_hash.as_bytes());
+    fnv1a_feed_bytes(&mut hash, summary.preview_text.as_bytes());
+    fnv1a_feed_bytes(&mut hash, summary.alias.as_bytes());
+    if let Some(dt) = summary.derived_text.as_deref() {
+        fnv1a_feed_bytes(&mut hash, &[1]);
+        fnv1a_feed_bytes(&mut hash, dt.as_bytes());
+    } else {
+        fnv1a_feed_bytes(&mut hash, &[0]);
+    }
+    hash
+}
+
+/// Bounded per-row display title and redaction cache avoiding repeated 7-detector sensitive scans
+/// across hover, scroll, and animation frames on unchanged visible history rows.
+#[derive(Debug, Default)]
+pub(crate) struct BoundedRowDisplayCache {
+    entries: HashMap<ClipItemId, (u64, String, bool)>,
+}
+
+impl BoundedRowDisplayCache {
+    pub(crate) fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn resolve(
+        &mut self,
+        summary: &ClipSummary,
+        mask_sensitive: bool,
+        detect_sensitivity: bool,
+    ) -> (String, bool) {
+        let fp = row_display_fingerprint(summary, mask_sensitive, detect_sensitivity);
+        if let Some((cached_fp, title, is_sensitive)) = self.entries.get(&summary.id)
+            && *cached_fp == fp
+        {
+            return (title.clone(), *is_sensitive);
+        }
+        let resolved =
+            resolve_display_preview_with_mode(summary, mask_sensitive, detect_sensitivity);
+        if !self.entries.contains_key(&summary.id)
+            && self.entries.len() >= MAX_ROW_DISPLAY_CACHE_ENTRIES
+        {
+            self.entries.clear();
+        }
+        self.entries
+            .insert(summary.id, (fp, resolved.0.clone(), resolved.1));
+        resolved
+    }
+
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(ClipItemId) -> bool) {
+        self.entries.retain(|id, _| keep(*id));
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+        self.entries.shrink_to_fit();
+    }
+}
+
 /// Resolves the display-time list row title and sensitivity flag for `summary`, applying dynamic
 /// span-level redaction when `mask_sensitive` is active while keeping user aliases readable.
-pub fn resolve_display_preview(summary: &ClipSummary, mask_sensitive: bool) -> (String, bool) {
+///
+/// When both `mask_sensitive` and `detect_sensitivity` are `false` (for example two-line list rows
+/// with masking disabled, which do not render a sensitivity icon), skips running the multi-detector
+/// sensitive scanner completely.
+pub fn resolve_display_preview_with_mode(
+    summary: &ClipSummary,
+    mask_sensitive: bool,
+    detect_sensitivity: bool,
+) -> (String, bool) {
     let raw = clean_summary_text(summary);
-    let redaction = if matches!(summary.kind, ClipKind::Text | ClipKind::RichText) {
+    let should_scan = (mask_sensitive || detect_sensitivity)
+        && matches!(summary.kind, ClipKind::Text | ClipKind::RichText);
+    let redaction = if should_scan {
         cbx_content::redact_preview_text(&raw)
     } else {
         None
@@ -145,6 +240,12 @@ pub fn resolve_display_preview(summary: &ClipSummary, mask_sensitive: bool) -> (
         return (redacted.masked_text, true);
     }
     (raw, is_sensitive)
+}
+
+/// Resolves the display-time list row title and sensitivity flag for `summary`, applying dynamic
+/// span-level redaction when `mask_sensitive` is active while keeping user aliases readable.
+pub fn resolve_display_preview(summary: &ClipSummary, mask_sensitive: bool) -> (String, bool) {
+    resolve_display_preview_with_mode(summary, mask_sensitive, true)
 }
 
 /// Resolves the concise `14px` micro-tag label placed at the start of a clip row's metadata line.
@@ -913,5 +1014,45 @@ mod tests {
             resolve_display_preview(&derived_row, false).0,
             "联系手机 13812345678"
         );
+    }
+
+    #[test]
+    fn row_display_cache_invalidates_on_mode_and_content_changes_and_stays_bounded() {
+        let secret = "ghp_AbCdEfGhIjKlMnOpQrStUvWxYz1234567890";
+        let mut row = dummy_clip_item(10, 0).summary;
+        row.preview_text = secret.to_owned();
+
+        let mut cache = BoundedRowDisplayCache::new();
+        // Two-line mode with masking off skips sensitive scanning (`detect_sensitivity = false`).
+        assert_eq!(
+            cache.resolve(&row, false, false),
+            (secret.to_owned(), false)
+        );
+        // Compact mode with masking off still detects sensitivity for the Shield icon.
+        assert_eq!(cache.resolve(&row, false, true), (secret.to_owned(), true));
+        // Enabling masking switches to redacted output immediately.
+        assert_eq!(
+            cache.resolve(&row, true, false),
+            ("ghp_••••7890".to_owned(), true)
+        );
+        // Setting an alias invalidates cached title while preserving sensitivity flag.
+        row.alias = "GitHub Token".to_owned();
+        assert_eq!(
+            cache.resolve(&row, true, false),
+            ("GitHub Token".to_owned(), true)
+        );
+
+        // Revocation retention drops unauthorized IDs cleanly.
+        cache.retain(|id| id != ClipItemId(10));
+        assert!(cache.entries.is_empty());
+
+        // Inserting more than MAX_ROW_DISPLAY_CACHE_ENTRIES stays bounded.
+        for i in 1..=(MAX_ROW_DISPLAY_CACHE_ENTRIES as i64 + 32) {
+            let item = dummy_clip_item(i, 0).summary;
+            let _ = cache.resolve(&item, false, false);
+            assert!(cache.entries.len() <= MAX_ROW_DISPLAY_CACHE_ENTRIES);
+        }
+        cache.clear();
+        assert!(cache.entries.is_empty());
     }
 }

@@ -64,17 +64,15 @@ pub fn find_first_case_insensitive_range(haystack: &str, needle: &str) -> Option
     }
     None
 }
-/// Streaming case-insensitive range collector capped at `max_total` total ranges.
-pub fn collect_case_insensitive_ranges(
+fn collect_case_insensitive_ranges_chars(
     haystack: &str,
-    needle: &str,
+    needle_chars: &[char],
     max_total: usize,
     out: &mut Vec<Range<usize>>,
 ) {
     if out.len() >= max_total {
         return;
     }
-    let needle_chars: Vec<char> = needle.chars().flat_map(char::to_lowercase).collect();
     let Some(&first_needle) = needle_chars.first() else {
         return;
     };
@@ -86,7 +84,7 @@ pub fn collect_case_insensitive_ranges(
             break;
         };
         if ch.to_lowercase().next() == Some(first_needle)
-            && let Some(byte_len) = match_case_insensitive_prefix(&haystack[pos..], &needle_chars)
+            && let Some(byte_len) = match_case_insensitive_prefix(&haystack[pos..], needle_chars)
             && byte_len > 0
         {
             out.push(pos..pos + byte_len);
@@ -95,6 +93,20 @@ pub fn collect_case_insensitive_ranges(
         }
         pos += ch.len_utf8();
     }
+}
+
+/// Streaming case-insensitive range collector capped at `max_total` total ranges.
+pub fn collect_case_insensitive_ranges(
+    haystack: &str,
+    needle: &str,
+    max_total: usize,
+    out: &mut Vec<Range<usize>>,
+) {
+    if out.len() >= max_total {
+        return;
+    }
+    let needle_chars: Vec<char> = needle.chars().flat_map(char::to_lowercase).collect();
+    collect_case_insensitive_ranges_chars(haystack, &needle_chars, max_total, out);
 }
 /// Maximum number of highlight ranges emitted for a single text entry to prevent UI layout stalls.
 pub const MAX_HIGHLIGHT_RANGES: usize = 256;
@@ -234,6 +246,103 @@ pub fn parse_query(raw: &str) -> ParsedQuery {
         free_text: free_tokens.join(" "),
     }
 }
+#[derive(Debug, Clone)]
+enum HighlightMatchMode {
+    Empty,
+    Regex(Regex),
+    Tokens(Vec<Vec<char>>),
+}
+
+/// Precompiled search-query matcher for UI highlight spans.
+///
+/// Compiles `/regex/` patterns and lowercased free-text tokens once per query edit so virtualized
+/// list and preview renders reuse the matcher across every visible row without recompiling regexes.
+#[derive(Debug, Clone)]
+pub struct QueryHighlightMatcher {
+    mode: HighlightMatchMode,
+}
+
+impl QueryHighlightMatcher {
+    /// Parses `raw_query` and precompiles any `/regex/` pattern or lowercased free-text tokens.
+    pub fn compile(raw_query: &str) -> Self {
+        if raw_query.trim().is_empty() {
+            return Self {
+                mode: HighlightMatchMode::Empty,
+            };
+        }
+        let parsed = parse_query(raw_query);
+        if let Some(pat) = &parsed.regex_pattern {
+            return match compile_safe_regex(pat) {
+                Some(re) => Self {
+                    mode: HighlightMatchMode::Regex(re),
+                },
+                None => Self {
+                    mode: HighlightMatchMode::Empty,
+                },
+            };
+        }
+        let tokens: Vec<Vec<char>> = parsed
+            .free_text
+            .split_whitespace()
+            .map(|tok| tok.chars().flat_map(char::to_lowercase).collect())
+            .filter(|chars: &Vec<char>| !chars.is_empty())
+            .collect();
+        if tokens.is_empty() {
+            Self {
+                mode: HighlightMatchMode::Empty,
+            }
+        } else {
+            Self {
+                mode: HighlightMatchMode::Tokens(tokens),
+            }
+        }
+    }
+
+    /// Returns `true` when this matcher matches nothing (empty query, filter-only query, or
+    /// invalid regex).
+    pub fn is_empty(&self) -> bool {
+        matches!(self.mode, HighlightMatchMode::Empty)
+    }
+
+    /// Computes strictly ordered, non-overlapping UTF-8 byte ranges in `text` matching this query,
+    /// capped at [`MAX_HIGHLIGHT_RANGES`].
+    pub fn match_ranges(&self, text: &str) -> Vec<Range<usize>> {
+        if text.is_empty() {
+            return Vec::new();
+        }
+        match &self.mode {
+            HighlightMatchMode::Empty => Vec::new(),
+            HighlightMatchMode::Regex(re) => {
+                let mut raw_ranges = Vec::new();
+                for mat in re.find_iter(text) {
+                    if mat.start() < mat.end() {
+                        raw_ranges.push(mat.start()..mat.end());
+                        if raw_ranges.len() >= MAX_HIGHLIGHT_RANGES {
+                            break;
+                        }
+                    }
+                }
+                merge_ranges(raw_ranges, MAX_HIGHLIGHT_RANGES)
+            }
+            HighlightMatchMode::Tokens(tokens) => {
+                let mut raw_ranges = Vec::new();
+                for tok in tokens {
+                    if raw_ranges.len() >= MAX_HIGHLIGHT_RANGES {
+                        break;
+                    }
+                    collect_case_insensitive_ranges_chars(
+                        text,
+                        tok,
+                        MAX_HIGHLIGHT_RANGES,
+                        &mut raw_ranges,
+                    );
+                }
+                merge_ranges(raw_ranges, MAX_HIGHLIGHT_RANGES)
+            }
+        }
+    }
+}
+
 /// Computes strictly ordered, non-overlapping UTF-8 byte ranges in `text` matching `raw_query`
 /// (supports `/regex/` and multi-token case-insensitive free text) for UI highlight spans,
 /// capped at [`MAX_HIGHLIGHT_RANGES`] to avoid layout stalls on massive repetitive inputs.
@@ -241,38 +350,34 @@ pub fn highlight_match_ranges(text: &str, raw_query: &str) -> Vec<Range<usize>> 
     if text.is_empty() || raw_query.trim().is_empty() {
         return Vec::new();
     }
-    let parsed = parse_query(raw_query);
-    let mut raw_ranges = Vec::new();
+    QueryHighlightMatcher::compile(raw_query).match_ranges(text)
+}
 
-    if let Some(pat) = &parsed.regex_pattern {
-        if let Some(re) = compile_safe_regex(pat) {
-            for mat in re.find_iter(text) {
-                if mat.start() < mat.end() {
-                    raw_ranges.push(mat.start()..mat.end());
-                    if raw_ranges.len() >= MAX_HIGHLIGHT_RANGES {
-                        break;
-                    }
-                }
-            }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compiled_query_highlight_matcher_matches_one_shot_helper_for_tokens_and_regex() {
+        let cases = [
+            ("", "hello world"),
+            ("type:code", "fn main() {}"),
+            ("hello WORLD", "Hello beautiful world, HELLO!"),
+            ("/[a-z]+_[0-9]+/", "id_123 foo bar_456"),
+            ("/[unclosed/", "id_123"),
+        ];
+        for (query, text) in cases {
+            let compiled = QueryHighlightMatcher::compile(query);
+            assert_eq!(
+                compiled.match_ranges(text),
+                highlight_match_ranges(text, query),
+                "query={query:?} text={text:?}"
+            );
         }
-        return merge_ranges(raw_ranges, MAX_HIGHLIGHT_RANGES);
+        assert!(QueryHighlightMatcher::compile("").is_empty());
+        assert!(QueryHighlightMatcher::compile("type:image").is_empty());
+        assert!(QueryHighlightMatcher::compile("/[unclosed/").is_empty());
+        assert!(!QueryHighlightMatcher::compile("hello").is_empty());
+        assert!(!QueryHighlightMatcher::compile("/abc/").is_empty());
     }
-
-    let tokens: Vec<&str> = parsed
-        .free_text
-        .split_whitespace()
-        .filter(|t| !t.is_empty())
-        .collect();
-    if tokens.is_empty() {
-        return Vec::new();
-    }
-
-    for tok in tokens {
-        if raw_ranges.len() >= MAX_HIGHLIGHT_RANGES {
-            break;
-        }
-        collect_case_insensitive_ranges(text, tok, MAX_HIGHLIGHT_RANGES, &mut raw_ranges);
-    }
-
-    merge_ranges(raw_ranges, MAX_HIGHLIGHT_RANGES)
 }

@@ -356,7 +356,7 @@ impl HistoryPanel {
                     .child(cbx_config::t!("multi_select.remove_from_group").to_string()),
             );
 
-        for group in &self.groups {
+        for group in self.groups.iter() {
             let gid = group.id;
             let gname = group.name.clone();
             chips = chips.child(

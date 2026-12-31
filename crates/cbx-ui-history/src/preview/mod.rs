@@ -39,7 +39,9 @@ use self::semantic_cards::{
     render_semantic_insights_strip, render_timestamp_card,
 };
 use self::smart_cards::{render_color_main, render_jwt_card, render_url_card};
-pub use self::text_code::{build_query_highlights, tokens_to_highlights};
+pub use self::text_code::{
+    build_query_highlights, build_query_highlights_with_matcher, tokens_to_highlights,
+};
 use self::text_code::{line_number_gutter_width, render_code_main, render_plain_text_main};
 
 /// Maximum UTF-8 byte window loaded into UI preview widgets and `TextareaState` (`64 KiB`),
@@ -366,7 +368,7 @@ pub struct PreviewRenderProps<'a> {
     pub ocr_enabled: bool,
     pub ocr_engine_available: bool,
     pub ocr_running: bool,
-    pub search_query: &'a str,
+    pub highlight_matcher: &'a cbx_content::QueryHighlightMatcher,
     pub ui_scale: f32,
     pub right_pane_width: f32,
     pub selectable_textarea: Option<&'a Entity<TextareaState>>,

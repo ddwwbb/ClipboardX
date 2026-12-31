@@ -38,7 +38,7 @@ impl HistoryPanel {
                 }),
             ));
 
-        for g in &self.groups {
+        for g in self.groups.iter() {
             let gid = g.id;
             group_chips = group_chips.child(
                 modal_group_chip(

@@ -365,8 +365,11 @@ pub struct HistoryPanel {
     pub(crate) tab_spring_last_tick: Option<Instant>,
     pub(crate) tab_anim_scheduled: bool,
     pub(crate) active_group: Option<GroupId>,
-    pub(crate) groups: Vec<Group>,
+    pub(crate) groups: Arc<[Group]>,
     pub search_query: String,
+    pub(crate) cached_highlight_query: String,
+    pub(crate) cached_highlight_matcher: Rc<cbx_content::QueryHighlightMatcher>,
+    pub(crate) row_display_cache: Rc<std::cell::RefCell<preview_cache::BoundedRowDisplayCache>>,
     focused_search_first_key: Option<u8>,
     pub(crate) pending_search_query: Option<String>,
     pub(crate) search_debounce_task: Option<Task<()>>,
@@ -377,6 +380,7 @@ pub struct HistoryPanel {
     pub(crate) query_task: Option<Task<()>>,
     pub(crate) fetch_limit: usize,
     pub(crate) rows: Rc<[RowEntry]>,
+    pub(crate) has_vault_rows: bool,
     pub(crate) total_count: u64,
     pub(crate) first_screen_confirmed: bool,
     pub(crate) active_index: Option<usize>,
@@ -661,7 +665,14 @@ impl HistoryPanel {
             tab_spring_last_tick: None,
             tab_anim_scheduled: false,
             active_group,
-            groups: Vec::new(),
+            groups: Arc::from([]),
+            cached_highlight_query: search_query.clone(),
+            cached_highlight_matcher: Rc::new(cbx_content::QueryHighlightMatcher::compile(
+                &search_query,
+            )),
+            row_display_cache: Rc::new(std::cell::RefCell::new(
+                preview_cache::BoundedRowDisplayCache::new(),
+            )),
             search_query,
             focused_search_first_key: None,
             pending_search_query: None,
@@ -672,6 +683,7 @@ impl HistoryPanel {
             query_task: None,
             fetch_limit: INITIAL_FETCH_LIMIT,
             rows: Rc::from([]),
+            has_vault_rows: false,
             total_count: 0,
             first_screen_confirmed: false,
             active_index: None,
@@ -732,6 +744,25 @@ impl HistoryPanel {
 
     pub fn is_slim(&self) -> bool {
         self.is_slim
+    }
+
+    pub(crate) fn replace_rows(&mut self, rows: Vec<RowEntry>) {
+        self.has_vault_rows = rows.iter().any(|r| matches!(r, RowEntry::Vault(_)));
+        self.rows = Rc::from(rows);
+    }
+
+    pub(crate) fn clear_rows(&mut self) {
+        self.has_vault_rows = false;
+        self.rows = Rc::from([]);
+    }
+
+    pub(crate) fn sync_cached_highlight_matcher(&mut self) {
+        if self.cached_highlight_query != self.search_query {
+            self.cached_highlight_query = self.search_query.clone();
+            self.cached_highlight_matcher = Rc::new(cbx_content::QueryHighlightMatcher::compile(
+                &self.search_query,
+            ));
+        }
     }
 
     pub(crate) fn dual_click_previews(&self) -> bool {

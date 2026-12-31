@@ -4,7 +4,7 @@
 //! without ever calling `sync_barrier()` or blocking on the single-writer engine thread, so
 //! summoning, typing, and dismissing stay responsive even while the writer is busy for seconds.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use cbx_domain::{FilterTab, ProjectionRevision};
 use gpui_kit::{Context, px};
@@ -77,6 +77,9 @@ impl HistoryPanel {
         // single-item suppression before rendering or warming previews.
         self.item_cache
             .retain(|id| history.authorize_clip_access(id, live_epochs.0, live_epochs.2));
+        self.row_display_cache
+            .borrow_mut()
+            .retain(|id| history.authorize_clip_access(id, live_epochs.0, live_epochs.2));
 
         let snap_epochs_ok = snap.matches_dataset_and_privacy(live_epochs.0, live_epochs.2);
         let snap_vault_ok = snap.matches_vault_epoch(live_epochs.1);
@@ -102,7 +105,7 @@ impl HistoryPanel {
                 || !first_epochs_ok
                 || snap_is_at_least_as_fresh)
         {
-            self.groups = snap.groups.to_vec();
+            self.groups = Arc::clone(&snap.groups);
             let vault_unlocked = snap.vault_unlocked && snap_vault_ok;
             self.vault_initialized = snap.vault_exists;
             self.vault_has_passphrase = snap.vault_has_passphrase;
@@ -173,7 +176,7 @@ impl HistoryPanel {
                 first.privacy_epoch,
                 first.projection_revision,
             );
-            self.groups = first.groups.to_vec();
+            self.groups = Arc::clone(&first.groups);
             self.vault_initialized = first.vault_exists;
             self.vault_has_passphrase = first.vault_has_passphrase;
             if !first.vault_unlocked || first.vault_epoch != live_epochs.1 {
@@ -209,7 +212,7 @@ impl HistoryPanel {
                 priv_ep,
                 minimum_revision,
             );
-            self.groups = Vec::new();
+            self.groups = Arc::from([]);
             self.vault_initialized = snap.vault_exists || first.vault_exists;
             self.vault_has_passphrase = snap.vault_has_passphrase || first.vault_has_passphrase;
             self.selected_vault = None;
@@ -223,7 +226,7 @@ impl HistoryPanel {
             need_async_filter = true;
         }
 
-        self.rows = Rc::from(combined);
+        self.replace_rows(combined);
         self.multi_selection.retain_in_rows(&self.rows);
         let row_stride = self.current_list_row_stride(&cfg);
         self.list_state

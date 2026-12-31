@@ -29,8 +29,9 @@ pub use parsers::{
 pub use password::generate_strong_password;
 pub use pinyin_index::build_pinyin_index;
 pub use query::{
-    MAX_HIGHLIGHT_RANGES, ParsedQuery, compile_safe_regex, compile_safe_regex_result,
-    highlight_match_ranges, parse_query, tags_match_filter_groups, validate_query_regex,
+    MAX_HIGHLIGHT_RANGES, ParsedQuery, QueryHighlightMatcher, compile_safe_regex,
+    compile_safe_regex_result, highlight_match_ranges, parse_query, tags_match_filter_groups,
+    validate_query_regex,
 };
 pub use redaction::{
     DeterministicSpanDetector, LayeredPreviewRedactor, MAX_REDACTION_SCAN_BYTES, RedactionPolicy,

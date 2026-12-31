@@ -290,6 +290,7 @@ impl HistoryPanel {
                 });
             });
         }
+        self.sync_cached_highlight_matcher();
         self.sync_pending_toast(cx);
         let copied_badge = self.current_copied_label();
         let is_paused = self.ports.capture().is_paused();
@@ -299,13 +300,13 @@ impl HistoryPanel {
             && (self.vault_ui.editor_open
                 || self.selected_vault.is_some()
                 || self.revealed_vault_secret.is_some()
-                || self.rows.iter().any(|r| matches!(r, RowEntry::Vault(_))))
+                || self.has_vault_rows)
         {
             self.selected_vault = None;
             self.revealed_vault_secret = None;
             self.vault_ui.clear_sensitive_editor(window, cx);
             if is_accounts {
-                self.rows = Rc::from([]);
+                self.clear_rows();
                 self.total_count = 0;
                 self.active_index = None;
             } else {
@@ -315,7 +316,7 @@ impl HistoryPanel {
                     .filter(|r| !matches!(r, RowEntry::Vault(_)))
                     .cloned()
                     .collect();
-                self.rows = Rc::from(filtered);
+                self.replace_rows(filtered);
                 if let Some(idx) = self.active_index
                     && idx >= self.rows.len()
                 {

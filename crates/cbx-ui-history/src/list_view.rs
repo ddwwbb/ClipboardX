@@ -59,9 +59,11 @@ pub(super) struct ClipRowActions {
 pub(super) struct ClipRowProps<'a> {
     ix: usize,
     summary: &'a ClipSummary,
+    display_title: String,
+    is_sensitive_row: bool,
     thumb: Option<CachedGpuImage>,
     group_label: Option<&'a str>,
-    search_query: &'a str,
+    highlight_matcher: &'a cbx_content::QueryHighlightMatcher,
     mask_sensitive: bool,
     batch_mode: bool,
     is_active: bool,
@@ -556,9 +558,11 @@ impl HistoryPanel {
         let active_index = self.active_index;
         let pointer_hovered_index = self.pointer_hovered_index;
         let images_for_list = Rc::clone(&self.images);
-        let groups_for_list = self.groups.clone();
-        let search_query_for_list = self.search_query.clone();
+        let groups_for_list = std::sync::Arc::clone(&self.groups);
+        let highlight_matcher_for_list = Rc::clone(&self.cached_highlight_matcher);
+        let row_display_cache_for_list = Rc::clone(&self.row_display_cache);
         let mask_sensitive_for_list = ctx.mask_sensitive;
+        let detect_sensitivity_for_list = list_item_style == ListItemStyle::CompactSingleLine;
         let batch_mode_for_list = !slim_visual && !is_accounts && self.is_dual_batch_mode();
         let active_row_drag = self
             .row_icon_drag
@@ -647,13 +651,21 @@ impl HistoryPanel {
                         },
                     );
                     let is_multi_selected = multi_sel_snapshot.contains(summary.id);
+                    let (display_title, is_sensitive_row) =
+                        row_display_cache_for_list.borrow_mut().resolve(
+                            summary,
+                            mask_sensitive_for_list,
+                            detect_sensitivity_for_list,
+                        );
                     render_clip_row(
                         ClipRowProps {
                             ix,
                             summary,
+                            display_title,
+                            is_sensitive_row,
                             thumb,
                             group_label,
-                            search_query: &search_query_for_list,
+                            highlight_matcher: highlight_matcher_for_list.as_ref(),
                             mask_sensitive: mask_sensitive_for_list,
                             batch_mode: batch_mode_for_list,
                             is_active,

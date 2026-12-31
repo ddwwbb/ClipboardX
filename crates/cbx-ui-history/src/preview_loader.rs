@@ -301,6 +301,7 @@ impl HistoryPanel {
         self.cancel_all_async_cold_loads();
         self.item_cache.clear();
         self.item_cache.shrink_to_fit();
+        self.row_display_cache.borrow_mut().clear();
         self.fetch_limit = INITIAL_FETCH_LIMIT;
         self.prepared_preview = None;
         self.replace_selected_item(None);

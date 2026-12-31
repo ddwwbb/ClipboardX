@@ -23,12 +23,10 @@ use gpui_kit::{
     AnyElement, FontWeight, HighlightStyle, MouseButton, ObjectFit, SharedString, div, img, px, rgb,
 };
 
-use crate::preview::build_query_highlights;
+use crate::preview::build_query_highlights_with_matcher;
 use cbx_ui_core::platform_bridge::ui_weight_bold;
 
-use super::super::preview_cache::{
-    build_two_line_meta_parts, resolve_display_preview, resolve_micro_type_tag_label,
-};
+use super::super::preview_cache::{build_two_line_meta_parts, resolve_micro_type_tag_label};
 use super::super::shared_ui::{
     TwoLineTypeIndicator, render_classic_clip_badge_anchor, resolve_inline_micro_tag_tone,
     resolve_two_line_type_indicator,
@@ -144,11 +142,12 @@ pub(super) fn render_clip_row(
                     | SmartSubtype::Timestamp
             ));
 
-    let (display_title, is_sensitive_row) = resolve_display_preview(summary, props.mask_sensitive);
+    let display_title = props.display_title.clone();
+    let is_sensitive_row = props.is_sensitive_row;
     let title_highlights = if props.mask_sensitive && is_sensitive_row {
         Vec::new()
     } else {
-        build_query_highlights(&display_title, props.search_query, palette)
+        build_query_highlights_with_matcher(&display_title, props.highlight_matcher, palette)
     };
     let (meta_body, rel_time, allow_subtitle_highlights) = build_two_line_meta_parts(
         summary,
@@ -157,7 +156,7 @@ pub(super) fn render_clip_row(
         is_sensitive_row,
     );
     let subtitle_highlights = if allow_subtitle_highlights {
-        build_query_highlights(&meta_body, props.search_query, palette)
+        build_query_highlights_with_matcher(&meta_body, props.highlight_matcher, palette)
     } else {
         Vec::new()
     };
@@ -549,7 +548,8 @@ pub(super) fn render_clip_row_compact_single(
     let ui_scale = props.ui_scale;
     let is_top_pinned = summary.is_top_pinned();
     let has_alias = !summary.alias.trim().is_empty();
-    let (display_title, is_sensitive) = resolve_display_preview(summary, props.mask_sensitive);
+    let display_title = props.display_title.clone();
+    let is_sensitive = props.is_sensitive_row;
     let is_color = summary.subtype == SmartSubtype::Color;
     let is_mono = !has_alias
         && (is_color
@@ -658,7 +658,7 @@ pub(super) fn render_clip_row_compact_single(
     let title_highlights = if props.mask_sensitive && is_sensitive {
         Vec::new()
     } else {
-        build_query_highlights(&display_title, props.search_query, palette)
+        build_query_highlights_with_matcher(&display_title, props.highlight_matcher, palette)
     };
     let pill_label = compact_source_pill_text(summary);
 

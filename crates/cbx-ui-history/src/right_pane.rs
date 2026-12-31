@@ -124,7 +124,7 @@ impl HistoryPanel {
             self.toast_banner = None;
         }
         if self.active_tab == FilterTab::Accounts {
-            self.rows = Rc::from([]);
+            self.clear_rows();
             self.total_count = 0;
             self.active_index = None;
             let cfg = self.ports.config().snapshot_config();
@@ -451,7 +451,7 @@ impl HistoryPanel {
                 ocr_enabled,
                 ocr_engine_available: ocr_enabled && self.ports.ocr().has_available_ocr_engine(),
                 ocr_running,
-                search_query: &self.search_query,
+                highlight_matcher: self.cached_highlight_matcher.as_ref(),
                 ui_scale: cfg.ui_scale_factor(),
                 right_pane_width,
                 selectable_textarea: Some(&self.preview_textarea),

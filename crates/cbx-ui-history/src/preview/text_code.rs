@@ -4,8 +4,8 @@
 use std::ops::Range;
 use std::rc::Rc;
 
+use cbx_content::QueryHighlightMatcher;
 use cbx_content::SyntaxTokenKind;
-use cbx_content::highlight_match_ranges;
 use cbx_domain::{ClipItem, ClipKind};
 use cbx_ui_primitives::{
     SelectableTextSpec, ThemePalette, mono_font_family, render_selectable_text_box, spx,
@@ -128,14 +128,14 @@ pub(super) fn render_plain_text_main(
 ) -> AnyElement {
     let selectable_textarea = props.selectable_textarea;
     let copied_badge = props.copied_badge;
-    let search_query = props.search_query;
+    let highlight_matcher = props.highlight_matcher;
     let ui_scale = props.ui_scale;
     let on_copy_snippet = Rc::clone(&callbacks.on_copy_snippet);
     let plain_full = item.full_text.clone();
     let plain_copied = copied_badge == Some("plain-copy-btn");
     let is_rtf = item.summary.kind == ClipKind::RichText;
     let body_text = prep.plain_truncated.clone();
-    let highlights = build_query_highlights(&body_text, search_query, palette);
+    let highlights = build_query_highlights_with_matcher(&body_text, highlight_matcher, palette);
 
     div()
         .size_full()
@@ -249,13 +249,17 @@ pub(super) fn render_plain_text_main(
         .into_any_element()
 }
 
-/// Maps search query matches in `text` to amber highlight spans for list titles, snippets, and previews.
-pub fn build_query_highlights(
+/// Maps precompiled search query matches in `text` to amber highlight spans without reparsing
+/// the query or recompiling `/regex/` patterns per row.
+pub fn build_query_highlights_with_matcher(
     text: &str,
-    query: &str,
+    matcher: &QueryHighlightMatcher,
     palette: &ThemePalette,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
-    let ranges = highlight_match_ranges(text, query);
+    if text.is_empty() || matcher.is_empty() {
+        return Vec::new();
+    }
+    let ranges = matcher.match_ranges(text);
     if ranges.is_empty() {
         return Vec::new();
     }
@@ -273,6 +277,16 @@ pub fn build_query_highlights(
             )
         })
         .collect()
+}
+
+/// Maps search query matches in `text` to amber highlight spans for list titles, snippets, and previews.
+pub fn build_query_highlights(
+    text: &str,
+    query: &str,
+    palette: &ThemePalette,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let matcher = QueryHighlightMatcher::compile(query);
+    build_query_highlights_with_matcher(text, &matcher, palette)
 }
 
 /// Maps precomputed lexical token spans to active theme `HighlightStyle` colors.

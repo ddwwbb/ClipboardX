@@ -1106,7 +1106,7 @@ impl HistoryPanel {
     }
 
     pub fn test_groups(&self) -> Vec<Group> {
-        self.groups.clone()
+        self.groups.to_vec()
     }
 }
 
