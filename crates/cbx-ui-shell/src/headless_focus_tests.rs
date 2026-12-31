@@ -117,11 +117,25 @@ fn counterexample_headless_search_opt_in_focus_capsule_hover_collapse_and_slim_c
     vcx.update(|window, cx| {
         workspace.update(cx, |ws, cx| {
             ws.open_settings(Some(SettingsTab::GeneralPaste), window, cx);
-            ws.exit_settings(window, cx);
-            ws.test_simulate_hover_expanded_with_passive_focus(cx);
         });
     });
+    vcx.run_until_parked();
     redraw_headless(&mut vcx);
+    assert!(
+        vcx.read(|cx| workspace.read(cx).is_on_settings()),
+        "expected Settings after drawer expansion"
+    );
+    vcx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| {
+            ws.exit_settings(window, cx);
+        });
+    });
+    vcx.run_until_parked();
+    redraw_headless(&mut vcx);
+    assert!(
+        !vcx.read(|cx| workspace.read(cx).is_on_settings()),
+        "expected History after exiting Settings"
+    );
     let focused_after_settings =
         vcx.update(|window, cx| history.read(cx).test_is_search_focused(window, cx));
     assert!(
