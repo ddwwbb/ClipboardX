@@ -107,7 +107,6 @@ impl Drop for TempDirGuard {
 #[cfg(feature = "network")]
 struct ManifestVerifyPolicy<'a> {
     verifying_key_hex: Option<&'a str>,
-    require_signature: bool,
     enforce_https_asset: bool,
 }
 
@@ -492,7 +491,6 @@ impl OcrPluginManager {
             trimmed_url,
             ManifestVerifyPolicy {
                 verifying_key_hex: Some(public_key_hex),
-                require_signature: true,
                 enforce_https_asset: true,
             },
             on_progress,
@@ -540,7 +538,6 @@ impl OcrPluginManager {
                 trimmed_url,
                 ManifestVerifyPolicy {
                     verifying_key_hex: Some(&verifying_key),
-                    require_signature: true,
                     enforce_https_asset: true,
                 },
                 on_progress,
@@ -687,7 +684,6 @@ impl OcrPluginManager {
             &raw,
             &target_key,
             policy.verifying_key_hex,
-            policy.require_signature,
             policy.enforce_https_asset,
         )?;
 

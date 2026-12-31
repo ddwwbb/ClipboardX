@@ -374,7 +374,6 @@ fn loopback_http_signed_manifest_verifies_ed25519_and_installs_plugin() {
         &manifest_url,
         ManifestVerifyPolicy {
             verifying_key_hex: Some(&pub_hex),
-            require_signature: true,
             enforce_https_asset: false,
         },
         |_, _, _| {},
@@ -710,5 +709,39 @@ fn staging_refuses_existing_hard_link_without_modifying_target()
     let mut writer = StagingWriter::new(stage.path(), 10, &cancel);
     assert!(writer.extract("model", false, 3, &mut &b"new"[..]).is_err());
     assert_eq!(fs::read(outside)?, b"untouched");
+    Ok(())
+}
+
+#[cfg(feature = "network")]
+#[test]
+fn manifest_asset_always_requires_matching_signature() -> Result<(), Box<dyn std::error::Error>> {
+    let key = SigningKey::from_bytes(&[73; 32]);
+    let public = hex::encode(key.verifying_key().to_bytes());
+    let wrong = hex::encode(SigningKey::from_bytes(&[74; 32]).verifying_key().to_bytes());
+    let sha = "a".repeat(64);
+    let target = "macos-aarch64";
+    let message =
+        crate::catalog::canonical_ocr_plugin_signing_bytes("rapidocr.onnx", "0.2.0", target, &sha);
+    let signature = hex::encode(key.sign(&message).to_bytes());
+    let mut manifest = serde_json::json!({
+        "id":"rapidocr.onnx","version":"0.2.0",
+        "platforms":{(target):{"url":"https://example.invalid/asset.zip","sha256":sha}}
+    });
+    let verify =
+        |raw: &[u8], verifier| parse_and_verify_manifest_asset(raw, target, verifier, true);
+    let raw = serde_json::to_vec(&manifest)?;
+    assert!(verify(&raw, None).is_err(), "accepted missing signature");
+    assert!(verify(&raw, Some(&public)).is_err());
+    for empty in ["", "   "] {
+        manifest["platforms"][target]["signature_hex"] = empty.into();
+        assert!(verify(&serde_json::to_vec(&manifest)?, None).is_err());
+    }
+    manifest["platforms"][target]["signature_hex"] = signature.into();
+    let raw = serde_json::to_vec(&manifest)?;
+    assert!(verify(&raw, None).is_err());
+    assert!(verify(&raw, Some(&wrong)).is_err());
+    let verified = verify(&raw, Some(&public))?;
+    assert_eq!(verified.sha256, sha);
+    assert_eq!(verified.plugin_id, "rapidocr.onnx");
     Ok(())
 }

@@ -65,6 +65,7 @@
   - [Windows 安装交接](../../crates/cbx-updater/src/windows_msi.rs) 由复制到更新暂存区的 helper 接管更新会话和移交锁。原进程交出会话后才开始安装。失败或取消删除可回收的阶段文件，仍被占用的 helper 在安全时机清理。正常退出关闭检查、下载和应用操作的准入，发送取消并等待已启动的任务清理阶段文件。
   - [installer.rs](../../crates/cbx-updater/src/installer.rs) 快照优先 `hard_link`、回退复制时 `remove_source = false` 绝不删活二进制；原地替换统一返回 `UpdateApplyOutcome::SwappedPendingExitRelaunch`，依次释放 `startup_guard`、`log_guard`、`instance_guard` 后经 [launch.rs](../../crates/cbx-host/src/launch.rs) 剥离 `.cbx-prev` 并 Clean-Room 重启。
 - **OCR 插件与归档闸门**：
+  - 远程 OCR 清单的目标资产必须携带有效 Ed25519 签名。未指定公钥时使用内置公钥，缺签、空签或验签失败均在下载前拒绝；
   - [validate_plugin_id](../../crates/cbx-ocr/src/catalog.rs) 仅允许单个 `Component::Normal` 且不含路径分隔符或保留设备名；
   - [normalized_archive_relative_components](../../crates/cbx-ocr/src/archive_gate.rs) 是 ZIP/7z 唯一路径入口，拒绝绝对路径、`..`、控制字符、保留名及大小写归一化重复条目。内置 sevenz-rust2 解码 7z，限制解码内存和每块字典总量（32 MiB）。ZIP 和 7z 写入前审计清单，逐项流式核对实际字节，拒绝链接和设备，仅在独占暂存目录创建新文件，校验完成再替换。OCR 外部进程使用[受管运行器](../../crates/cbx-ocr/src/process.rs)。Unix 使用独立进程组。Windows 子进程在恢复运行前须加入独立 Job Object，纳管失败时放弃启动。取消或超时终止该 Job，有限等待其中所有进程退出。若终止或等待失败，关闭 Job 时由系统继续清理。自动识别在接收和执行时检查配置，退出时关闭队列、取消外部请求并忽略迟到结果。
 
