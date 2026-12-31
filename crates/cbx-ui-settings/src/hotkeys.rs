@@ -16,7 +16,7 @@ use cbx_ui_primitives::{
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, FontWeight, MouseButton, Window, div, px};
 
-use cbx_ipc::host::HotkeySlot;
+use cbx_ipc::host::{HotkeySlot, hotkey::HotkeyStatus};
 use cbx_ui_core::platform_bridge::ui_weight_bold;
 
 use super::SettingsView;
@@ -426,10 +426,37 @@ impl SettingsView {
     ) -> AnyElement {
         let slot_card =
             |id, label: &str, combo: &str, primary, slot, cx: &mut Context<'_, Self>| {
+                let status = self.ports.hotkeys().hotkey_status(slot);
+                let clear = (!disabled && !combo.trim().is_empty()).then(|| {
+                    div()
+                        .id(gpui_kit::SharedString::from(format!("{id}-clear")))
+                        .debug_selector(move || format!("{id}-clear"))
+                        .flex_none()
+                        .cursor_pointer()
+                        .text_color(palette.accent_blue)
+                        .px(px(spx(s, 4.0)))
+                        .child(cbx_config::t!("settings.hotkeys.clear").into_owned())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if was_blind_drag_consumed() {
+                                return;
+                            }
+                            this.stop_hotkey_recording();
+                            this.hotkeys.error = this
+                                .ports
+                                .hotkeys()
+                                .update_hotkey(slot, String::new())
+                                .err();
+                            cx.notify();
+                        }))
+                        .into_any_element()
+                });
                 hotkey_record_card(
                     id,
                     label,
                     combo,
+                    status,
+                    clear,
                     primary,
                     self.hotkeys.recording_hotkey == Some(slot),
                     disabled,
@@ -489,11 +516,18 @@ impl SettingsView {
                 s,
             ))
             .child(status_banner(
-                cbx_config::t!(
-                    "settings.hotkeys.queue_workflow_hint",
-                    hotkey = cfg.portable.queue_paste_hotkey
-                )
-                .into_owned(),
+                if !cfg.portable.queue_paste_hotkey.trim().is_empty()
+                    && self.ports.hotkeys().hotkey_status(HotkeySlot::QueueAdvance)
+                        == HotkeyStatus::Bound
+                {
+                    cbx_config::t!(
+                        "settings.hotkeys.queue_workflow_hint",
+                        hotkey = cfg.portable.queue_paste_hotkey
+                    )
+                    .into_owned()
+                } else {
+                    cbx_config::t!("settings.hotkeys.queue_manual_hint").into_owned()
+                },
                 palette.bg_subcard,
                 palette.text_secondary,
                 s,
@@ -594,6 +628,8 @@ fn hotkey_record_card(
     id: &'static str,
     label: &str,
     combo: &str,
+    status: HotkeyStatus,
+    clear: Option<AnyElement>,
     is_primary_slot: bool,
     recording: bool,
     disabled: bool,
@@ -603,8 +639,22 @@ fn hotkey_record_card(
 ) -> AnyElement {
     let pill_text = if recording {
         cbx_config::t!("settings.general.hotkey_press_prompt").into_owned()
+    } else if combo.trim().is_empty() {
+        cbx_config::t!("settings.hotkeys.unbound").into_owned()
     } else {
-        format_hotkey_display(combo)
+        let detail = match status {
+            HotkeyStatus::Bound => None,
+            HotkeyStatus::Unbound => Some(cbx_config::t!("settings.hotkeys.unbound")),
+            HotkeyStatus::Pending => Some(cbx_config::t!("settings.hotkeys.pending")),
+            HotkeyStatus::Rejected => Some(cbx_config::t!("settings.hotkeys.rejected")),
+            HotkeyStatus::Unsupported => Some(cbx_config::t!("settings.hotkeys.unsupported")),
+            HotkeyStatus::Failed => Some(cbx_config::t!("settings.hotkeys.failed")),
+        };
+        let key = format_hotkey_display(combo);
+        match detail {
+            Some(status) => format!("{status} · {key}"),
+            None => key,
+        }
     };
     let highlighted = recording || is_primary_slot;
     let (pill_bg, pill_fg) = if disabled {
@@ -651,8 +701,11 @@ fn hotkey_record_card(
                 .line_height(px(spx(ui_scale, SettingsTypography::PAGE_SUBTITLE_LH)))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(palette.text_secondary)
-                .truncate()
-                .child(label.to_owned()),
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(div().flex_1().min_w_0().truncate().child(label.to_owned()))
+                .children(clear),
         )
         .child(
             div()

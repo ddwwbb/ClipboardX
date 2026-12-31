@@ -1429,6 +1429,40 @@ fn headless_hotkeys_settings_quick_paste_prefix_selector_and_conflict_banner(
     });
     vcx.run_until_parked();
 
+    if runtime
+        .shell()
+        .capabilities()
+        .global_hotkey_state()
+        .is_usable()
+    {
+        for id in [
+            "hotkey-row-toggle-clear",
+            "hotkey-row-compact-clear",
+            "hotkey-row-pause-clear",
+            "hotkey-row-queue-advance-clear",
+        ] {
+            assert!(vcx.debug_bounds(id).is_some(), "missing {id}");
+        }
+        // Clear the last chord so this isolated test never registers an OS hotkey.
+        runtime.config().update_config(|c| {
+            c.portable.pause_hotkey.clear();
+            c.portable.compact_hotkey.clear();
+            c.portable.queue_paste_hotkey.clear();
+        });
+        redraw_headless(&mut vcx);
+        click_debug_selector(&mut vcx, "hotkey-row-toggle-clear", Modifiers::none());
+        redraw_headless(&mut vcx);
+        assert!(
+            runtime
+                .config()
+                .snapshot_config()
+                .portable
+                .toggle_hotkey
+                .is_empty()
+        );
+        assert!(vcx.debug_bounds("hotkey-row-toggle-clear").is_none());
+    }
+
     if runtime.shell().capabilities().supports_quick_paste_hotkeys {
         assert!(vcx.debug_bounds("quick-paste-hotkeys-section").is_some());
         assert!(vcx.debug_bounds("quick-paste-conflict-banner").is_none());

@@ -32,9 +32,16 @@ impl AppRuntime {
             .unwrap_or(0);
         if total > 0 {
             let hotkey = self.snapshot_config().portable.queue_paste_hotkey.clone();
-            self.push_toast(
-                cbx_config::t!("queue.enqueued_toast", total = total, hotkey = hotkey).into_owned(),
-            );
+            self.push_toast(if self.queue_hotkey_available(&hotkey) {
+                cbx_config::t!("queue.enqueued_toast", total = total, hotkey = hotkey).into_owned()
+            } else {
+                cbx_config::t!(
+                    "queue.enqueued_manual",
+                    total = total,
+                    action = cbx_config::t!("queue.advance_now")
+                )
+                .into_owned()
+            });
             self.notify_ui(UiEvent::HistoryUpdated);
         }
         total
@@ -50,9 +57,15 @@ impl AppRuntime {
             .unwrap_or(target);
         if next {
             let hotkey = self.snapshot_config().portable.queue_paste_hotkey.clone();
-            self.push_toast(
-                cbx_config::t!("queue.recording_on_toast", hotkey = hotkey).into_owned(),
-            );
+            self.push_toast(if self.queue_hotkey_available(&hotkey) {
+                cbx_config::t!("queue.recording_on_toast", hotkey = hotkey).into_owned()
+            } else {
+                cbx_config::t!(
+                    "queue.recording_manual",
+                    action = cbx_config::t!("queue.advance_now")
+                )
+                .into_owned()
+            });
         }
         self.notify_ui(UiEvent::HistoryUpdated);
         next
@@ -137,9 +150,27 @@ impl AppRuntime {
         ClipboardXError::validation("paste queue unavailable")
     }
 
+    fn queue_hotkey_available(&self, hotkey: &str) -> bool {
+        use cbx_ipc::host::{HotkeySlot, hotkey::HotkeyStatus};
+        !hotkey.trim().is_empty()
+            && match self.hotkey_status(HotkeySlot::QueueAdvance) {
+                HotkeyStatus::Bound => true,
+                HotkeyStatus::Pending => !self.async_portal_hotkey_init,
+                _ => false,
+            }
+    }
+
     fn report_empty_queue(&self) -> QueueAdvanceOutcome {
         let hotkey = self.snapshot_config().portable.queue_paste_hotkey.clone();
-        self.push_toast(cbx_config::t!("queue.empty_hint_toast", hotkey = hotkey).into_owned());
+        self.push_toast(if self.queue_hotkey_available(&hotkey) {
+            cbx_config::t!("queue.empty_hint_toast", hotkey = hotkey).into_owned()
+        } else {
+            cbx_config::t!(
+                "queue.empty_manual",
+                action = cbx_config::t!("queue.advance_now")
+            )
+            .into_owned()
+        });
         self.notify_ui(UiEvent::HistoryUpdated);
         QueueAdvanceOutcome::Empty
     }
@@ -621,6 +652,19 @@ mod tests {
                 rt.paste_queue
                     .lock()
                     .is_ok_and(|q| q.items().last() == Some(&next))
+            );
+        })
+    }
+
+    #[test]
+    fn unbound_queue_hotkey_guidance_names_the_manual_action() -> Result<(), ClipboardXError> {
+        with_queue(|rt| {
+            rt.update_config(|c| c.portable.queue_paste_hotkey.clear());
+            rt.report_empty_queue();
+            let toast = rt.take_pending_toast().unwrap_or_default();
+            assert!(
+                toast.contains(cbx_config::t!("queue.advance_now").as_ref()),
+                "{toast}"
             );
         })
     }

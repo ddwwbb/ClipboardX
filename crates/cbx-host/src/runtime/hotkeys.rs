@@ -254,10 +254,15 @@ impl AppRuntime {
         let result = match result {
             Ok(()) => Ok(()),
             Err(RebindError::Invalid(reason)) => return Err(reason),
-            Err(RebindError::Restored(reason)) => Err(reason),
-            Err(RebindError::RestoreFailed(reason, rollback)) => {
-                Err(format!("{reason} (restore failed: {rollback})"))
+            Err(RebindError::Restored(reason)) => {
+                Err(cbx_config::t!("settings.hotkeys.restored", reason = reason).into_owned())
             }
+            Err(RebindError::RestoreFailed(reason, rollback)) => Err(cbx_config::t!(
+                "settings.hotkeys.restore_failed",
+                reason = reason,
+                rollback = rollback
+            )
+            .into_owned()),
         };
         if active.is_none() {
             let mut state = self

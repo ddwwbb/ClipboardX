@@ -253,7 +253,8 @@ impl Render for TrayMenuView {
                             id: "tray-item-show",
                             icon: AppIcon::Clipboard,
                             label: show_hide_label.as_ref(),
-                            shortcut: Some(cfg.portable.toggle_hotkey.as_str()),
+                            shortcut: Some(cfg.portable.toggle_hotkey.trim())
+                                .filter(|s| !s.is_empty()),
                             icon_color: palette.accent_blue,
                             label_color: palette.text_primary,
                             ui_scale,
@@ -268,7 +269,8 @@ impl Render for TrayMenuView {
                             id: "tray-item-pause",
                             icon: AppIcon::Pause,
                             label: &pause_label,
-                            shortcut: Some(cfg.portable.pause_hotkey.as_str()),
+                            shortcut: Some(cfg.portable.pause_hotkey.trim())
+                                .filter(|s| !s.is_empty()),
                             icon_color: if is_paused {
                                 palette.accent_amber
                             } else {
