@@ -489,3 +489,51 @@ fn counterexample_v2_archive_roundtrips_large_richtext_formats_tags_and_derived_
     let _ = fs::remove_dir_all(dir);
     Ok(())
 }
+
+#[test]
+fn archive_lite_preferences_preserve_local_shortcuts_only_across_platforms() -> TestResult {
+    let dir = temp_dir("lite_config")?;
+    let path = dir.join("settings.cbx");
+    let history = HistoryStore::open(
+        &dir.join("history.db"),
+        Arc::new(BlobStore::new(dir.join("blobs"))?),
+    )?;
+    let mut src = AppConfig::default_for_os(OsKind::Windows);
+    src.portable.auto_ocr_native = false;
+    src.portable.toggle_hotkey = "Ctrl+Shift+F6".into();
+    src.portable.compact_hotkey = "Ctrl+Shift+F7".into();
+    src.portable.pause_hotkey = "Ctrl+Shift+F8".into();
+    src.portable.queue_paste_hotkey = "Ctrl+Shift+F9".into();
+    CbxArchive::export_to_path_with_config_for_os(
+        &path,
+        &history,
+        None,
+        Some(&src),
+        None,
+        OsKind::Windows,
+    )?;
+    let (stats, restored) = CbxArchive::import_from_path_with_config(&path, &history, None, None)?;
+    assert_eq!(stats.source_os, Some(OsKind::Windows));
+    let restored = restored.ok_or("missing portable preferences")?;
+    for os in [OsKind::Windows, OsKind::MacOs, OsKind::Linux] {
+        let local = AppConfig::default_for_os(os);
+        let merged =
+            merge_imported_preferences_for_os(&local, restored.clone(), stats.source_os, os);
+        let expected = if os == OsKind::Windows {
+            &src.portable
+        } else {
+            &local.portable
+        };
+        assert!(!merged.portable.auto_ocr_native);
+        assert_eq!(merged.portable.toggle_hotkey, expected.toggle_hotkey);
+        assert_eq!(merged.portable.compact_hotkey, expected.compact_hotkey);
+        assert_eq!(merged.portable.pause_hotkey, expected.pause_hotkey);
+        assert_eq!(
+            merged.portable.queue_paste_hotkey,
+            expected.queue_paste_hotkey
+        );
+    }
+    drop(history);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}

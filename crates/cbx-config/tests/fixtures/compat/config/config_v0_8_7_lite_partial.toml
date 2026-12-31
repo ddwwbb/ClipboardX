@@ -1,0 +1,4 @@
+auto_ocr_native = false
+font_scale_percent = 85
+pause_hotkey = ""
+compact_hotkey = "Ctrl+Shift+F10"

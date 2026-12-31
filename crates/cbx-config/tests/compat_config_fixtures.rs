@@ -452,3 +452,68 @@ fn separate_image_retention_config_persists_and_stays_compatible_with_legacy_fil
     );
     Ok(())
 }
+
+#[test]
+fn historical_configs_keep_geometry_separate_from_portable_preferences() -> TestResult {
+    let dir = TempDirGuard::new("geometry")?;
+    let store = dir.store_from_fixture("config_v0_8_6.toml")?;
+    let legacy = store.load_or_default_for_os(OsKind::Windows)?;
+    assert_eq!(legacy.portable.ui_scale_percent, 125);
+    assert_eq!(legacy.window.remembered_window_origin, Some((80, 180)));
+    assert_eq!(store.load_window_state()?, legacy.window);
+    fs::copy(fixture_path("window-state.toml"), store.window_state_path())?;
+    for name in ["config_v0_8_6.toml", "config_v0_8_26.toml"] {
+        let store = dir.store_from_fixture(name)?;
+        let loaded = store.load_or_default_for_os(OsKind::MacOs)?;
+        assert_eq!(loaded.window.remembered_window_origin, Some((320, 150)));
+        assert_eq!(loaded.window.remembered_window_height, Some(640.0));
+        assert!(loaded.window.is_compact_mode);
+        if name == "config_v0_8_26.toml" {
+            assert_eq!(loaded.portable.toggle_hotkey, "Cmd+Shift+V");
+            assert!(loaded.portable.auto_ocr_native);
+        }
+        store.save(&loaded)?;
+        assert_eq!(store.load_or_default_for_os(OsKind::MacOs)?, loaded);
+    }
+    Ok(())
+}
+
+#[test]
+fn lite_explicit_ocr_and_empty_slots_survive_missing_key_defaults() -> TestResult {
+    for os in [OsKind::Windows, OsKind::MacOs, OsKind::Linux] {
+        for (name, font, partial) in [
+            ("config_v0_8_7_lite.toml", 135, false),
+            ("config_v0_8_7_lite_partial.toml", 85, true),
+        ] {
+            let dir = TempDirGuard::new("lite")?;
+            let store = dir.store_from_fixture(name)?;
+            let cfg = store.load_or_default_for_os(os)?;
+            let defaults = AppConfig::default_for_os(os).portable;
+            let prefs = &cfg.portable;
+            assert!(!prefs.auto_ocr_native);
+            assert!(prefs.pause_hotkey.is_empty());
+            if partial {
+                assert_eq!(prefs.toggle_hotkey, defaults.toggle_hotkey);
+                assert_eq!(prefs.queue_paste_hotkey, defaults.queue_paste_hotkey);
+                assert_eq!(prefs.compact_hotkey, "Ctrl+Shift+F10");
+            } else {
+                assert!(
+                    prefs.toggle_hotkey.is_empty()
+                        && prefs.compact_hotkey.is_empty()
+                        && prefs.queue_paste_hotkey.is_empty()
+                );
+                assert_eq!(prefs.ui_scale_percent, 110);
+                assert_eq!(
+                    prefs.quick_paste_hotkey_prefix,
+                    cbx_domain::QuickPasteHotkeyPrefix::CtrlAlt
+                );
+            }
+            // Check the original Lite field independently of the current UI scale.
+            let raw: toml::Value = toml::from_str(&fs::read_to_string(store.path())?)?;
+            assert_eq!(raw["font_scale_percent"].as_integer(), Some(font));
+            store.save(&cfg)?;
+            assert_eq!(store.load_or_default_for_os(os)?, cfg);
+        }
+    }
+    Ok(())
+}

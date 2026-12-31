@@ -1,0 +1,4 @@
+auto_ocr_native = true
+toggle_hotkey = "Cmd+Shift+V"
+queue_paste_hotkey = "Cmd+Shift+G"
+ui_scale_percent = 125

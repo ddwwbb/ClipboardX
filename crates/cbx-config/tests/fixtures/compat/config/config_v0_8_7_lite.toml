@@ -1,0 +1,8 @@
+auto_ocr_native = false
+font_scale_percent = 135
+ui_scale_percent = 110
+toggle_hotkey = ""
+compact_hotkey = ""
+pause_hotkey = ""
+queue_paste_hotkey = ""
+quick_paste_hotkey_prefix = "ctrl_alt"
