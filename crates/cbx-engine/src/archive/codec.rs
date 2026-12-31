@@ -73,7 +73,7 @@ pub fn merge_imported_preferences_for_os(
 fn is_hotkey_compatible_with_os(hotkey: &str, local_os: OsKind, is_toggle_slot: bool) -> bool {
     let trimmed = hotkey.trim();
     if trimmed.is_empty() {
-        return false;
+        return hotkey.is_empty();
     }
     let tokens: Vec<String> = trimmed
         .split('+')

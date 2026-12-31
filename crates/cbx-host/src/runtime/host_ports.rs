@@ -892,6 +892,9 @@ impl SyncPort for AppRuntime {
 }
 
 impl HotkeyPort for AppRuntime {
+    fn hotkey_status(&self, slot: HotkeySlot) -> cbx_ipc::host::hotkey::HotkeyStatus {
+        AppRuntime::hotkey_status(self, slot)
+    }
     fn update_hotkey(&self, slot: HotkeySlot, new_spec: String) -> Result<(), String> {
         AppRuntime::update_hotkey(self, slot, new_spec)
     }

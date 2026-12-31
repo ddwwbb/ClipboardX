@@ -10,8 +10,20 @@ pub enum HotkeySlot {
     QueueAdvance,
 }
 
+/// Effective registration for one core shortcut in the current desktop session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotkeyStatus {
+    Unbound,
+    Pending,
+    Bound,
+    Rejected,
+    Unsupported,
+    Failed,
+}
+
 /// Shortcut registration, validation and recording.
 pub trait HotkeyPort {
+    fn hotkey_status(&self, slot: HotkeySlot) -> HotkeyStatus;
     /// Rebinds `slot` to `new_spec`; the error is a user-facing message.
     fn update_hotkey(&self, slot: HotkeySlot, new_spec: String) -> Result<(), String>;
     /// Restores every binding to its platform default.

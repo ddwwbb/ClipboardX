@@ -170,3 +170,57 @@ fn property_and_counterexample_wakeup_signal_file_roundtrips_paste_slots_and_rej
     drop(inbox);
     std::fs::remove_dir_all(base)
 }
+
+#[test]
+fn hotkey_slot_matrix_filters_empty_chords_and_keeps_quick_paste() -> Result<(), PlatformError> {
+    for mask in 0u32..16 {
+        for prefix in [
+            QuickPasteHotkeyPrefix::Disabled,
+            QuickPasteHotkeyPrefix::CtrlAlt,
+        ] {
+            let mut cfg = AppConfig::default();
+            let p = &mut cfg.portable;
+            for (i, field) in [
+                &mut p.toggle_hotkey,
+                &mut p.compact_hotkey,
+                &mut p.pause_hotkey,
+                &mut p.queue_paste_hotkey,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                *field = if mask & (1 << i) == 0 {
+                    String::new()
+                } else {
+                    format!("Ctrl+Shift+F{}", i + 5)
+                };
+            }
+            p.quick_paste_hotkey_prefix = prefix;
+            let slots = GlobalHotkeySlots::from_config(&cfg);
+            validate_global_hotkey_slots(&slots)?;
+            let plan = plan_and_register_global_hotkeys(
+                &slots,
+                None,
+                false,
+                &noop_issue_cb(),
+                |_| Ok(()),
+                |_| {},
+            )?;
+            assert_eq!(slots.core_entries().len(), mask.count_ones() as usize);
+            assert_eq!(
+                plan.bindings.len(),
+                mask.count_ones() as usize + prefix.expand_slot_specs().len()
+            );
+            for (slot, spec) in prefix.expand_slot_specs() {
+                assert_eq!(
+                    resolve_hotkey_event(
+                        &plan.bindings,
+                        cbx_platform_shared::parse_hotkey(&spec)?.id()
+                    ),
+                    Some(HotkeyEventKind::QuickPasteSlot(slot))
+                );
+            }
+        }
+    }
+    Ok(())
+}

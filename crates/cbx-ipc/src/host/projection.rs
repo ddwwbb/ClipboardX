@@ -298,6 +298,9 @@ impl VaultSessionPort for HostProjection {
 }
 
 impl HotkeyPort for HostProjection {
+    fn hotkey_status(&self, slot: HotkeySlot) -> crate::host::hotkey::HotkeyStatus {
+        self.0.hotkeys().hotkey_status(slot)
+    }
     fn update_hotkey(&self, slot: HotkeySlot, new_spec: String) -> Result<(), String> {
         self.0.hotkeys().update_hotkey(slot, new_spec)
     }

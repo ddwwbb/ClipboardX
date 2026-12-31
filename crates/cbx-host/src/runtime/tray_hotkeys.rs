@@ -10,9 +10,10 @@ use super::config_persister::push_toast_to_slot;
 use super::{AppRuntime, UiEvent, WorkerOwnedHotkeySubscription, trigger_ui_wakeup};
 
 impl AppRuntime {
-    fn build_hotkey_issue_callback(&self) -> HotkeyRegistrationIssueCallback {
+    fn build_hotkey_issue_callback(&self, generation: u64) -> HotkeyRegistrationIssueCallback {
         Self::hotkey_issue_callback(
-            Arc::clone(&self.last_hotkey_issue),
+            Arc::clone(&self.registration),
+            generation,
             Arc::clone(&self.ui.pending_toast),
             self.ui.ui_tx.clone(),
             Arc::clone(&self.ui.ui_wakeup),
@@ -20,7 +21,8 @@ impl AppRuntime {
     }
 
     pub(super) fn hotkey_issue_callback(
-        sink: Arc<std::sync::Mutex<Option<String>>>,
+        sink: Arc<std::sync::Mutex<super::hotkeys::Registration>>,
+        generation: u64,
         toast_slot: super::PendingToastSlot,
         ui_tx: std::sync::mpsc::Sender<UiEvent>,
         wakeup: super::UiWakeupSlot,
@@ -32,8 +34,15 @@ impl AppRuntime {
                 reason = %issue.reason,
                 "global hotkey registration reported issue"
             );
-            if let Ok(mut guard) = sink.lock() {
-                *guard = Some(format!("{}: {}", issue.shortcut, issue.reason));
+            if !sink.lock().is_ok_and(|mut state| {
+                state.report(
+                    generation,
+                    issue.slot,
+                    cbx_ipc::host::hotkey::HotkeyStatus::Rejected,
+                    format!("{}: {}", issue.shortcut, issue.reason),
+                )
+            }) {
+                return;
             }
             if issue.slot == Some(HotkeyEventKind::TogglePanelPressed) {
                 let msg = cbx_config::t!(
@@ -55,10 +64,10 @@ impl AppRuntime {
     /// Returns the most recent asynchronous global hotkey registration diagnostic (e.g. Wayland
     /// Portal cancellation or secondary shortcut conflict), if any.
     pub fn last_hotkey_issue(&self) -> Option<String> {
-        self.last_hotkey_issue
+        self.registration
             .lock()
             .ok()
-            .and_then(|guard| guard.clone())
+            .and_then(|guard| guard.issue.clone())
     }
 
     pub(super) fn register_hotkeys_with_slot(
@@ -66,14 +75,24 @@ impl AppRuntime {
         slots: &GlobalHotkeySlots,
         required_slot: Option<HotkeyEventKind>,
     ) -> Result<Box<dyn HotkeySubscription>, cbx_domain::PlatformError> {
-        if let Ok(mut guard) = self.last_hotkey_issue.lock() {
-            *guard = None;
-        }
-        let sub = self.platform.input.register_global_hotkeys(
+        let generation = self
+            .registration
+            .lock()
+            .map_err(|_| cbx_domain::PlatformError::hotkey("hotkey state poisoned".to_owned()))?
+            .begin(slots);
+        let result = self.platform.input.register_global_hotkeys(
             slots,
             required_slot,
-            self.build_hotkey_issue_callback(),
-        )?;
+            self.build_hotkey_issue_callback(generation),
+        );
+        if let Ok(mut state) = self.registration.lock() {
+            state.finish(
+                generation,
+                self.async_portal_hotkey_init,
+                result.as_ref().err(),
+            );
+        }
+        let sub = result?;
         Self::attach_hotkey_wakeup(sub.as_ref(), Arc::clone(&self.ui.ui_wakeup));
         Ok(sub)
     }
@@ -95,17 +114,28 @@ impl AppRuntime {
         let cfg = self.snapshot_config();
         if !self.hotkey_sub.lock().is_ok_and(|slot| slot.is_some()) {
             let slots = GlobalHotkeySlots::from_config(&cfg);
-            let sub: Option<Box<dyn HotkeySubscription>> = if self.async_portal_hotkey_init {
-                if let Ok(mut guard) = self.last_hotkey_issue.lock() {
-                    *guard = None;
-                }
+            let sub: Option<Box<dyn HotkeySubscription>> = if slots.configured_entries().is_empty()
+            {
+                None
+            } else if self.async_portal_hotkey_init {
+                let registration = Arc::clone(&self.registration);
+                let generation = registration
+                    .lock()
+                    .map(|mut s| s.begin(&slots))
+                    .unwrap_or_default();
                 let input = Arc::clone(&self.platform.input);
-                let issue_cb = self.build_hotkey_issue_callback();
+                let issue_cb = self.build_hotkey_issue_callback(generation);
                 let ui_tx = self.ui.ui_tx.clone();
                 let wakeup = Arc::clone(&self.ui.ui_wakeup);
                 let wakeup_on_event = Arc::clone(&self.ui.ui_wakeup);
                 let proxy = WorkerOwnedHotkeySubscription::spawn(
-                    move || input.register_global_hotkeys(&slots, None, issue_cb),
+                    move || {
+                        let result = input.register_global_hotkeys(&slots, None, issue_cb);
+                        if let Ok(mut state) = registration.lock() {
+                            state.finish(generation, true, result.as_ref().err());
+                        }
+                        result
+                    },
                     move || {
                         let _ = ui_tx.send(UiEvent::ConfigUpdated);
                         trigger_ui_wakeup(&wakeup);

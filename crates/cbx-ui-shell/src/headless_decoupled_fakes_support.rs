@@ -235,6 +235,9 @@ impl PreviewCopyPort for FakePortsImpl {
 pub(crate) mod paste;
 
 impl HotkeyPort for FakePortsImpl {
+    fn hotkey_status(&self, _slot: HotkeySlot) -> cbx_ipc::host::hotkey::HotkeyStatus {
+        cbx_ipc::host::hotkey::HotkeyStatus::Pending
+    }
     fn update_hotkey(&self, _slot: HotkeySlot, _new_spec: String) -> Result<(), String> {
         Ok(())
     }

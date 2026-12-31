@@ -420,10 +420,24 @@ impl AppRuntime {
     ) {
         if let Some(restored) = restored_cfg_opt {
             let local_os = self.platform.capabilities().os_kind();
-            self.update_config(|current| {
-                *current =
-                    merge_imported_preferences_for_os(current, restored, source_os, local_os);
-            });
+            let current = self.snapshot_config();
+            let mut merged =
+                merge_imported_preferences_for_os(&current, restored, source_os, local_os);
+            if super::GlobalHotkeySlots::from_config(&current)
+                != super::GlobalHotkeySlots::from_config(&merged)
+                && let Err(reason) = self.rebind_hotkeys(&merged)
+            {
+                let p = &mut merged.portable;
+                p.toggle_hotkey.clone_from(&current.portable.toggle_hotkey);
+                p.compact_hotkey
+                    .clone_from(&current.portable.compact_hotkey);
+                p.pause_hotkey.clone_from(&current.portable.pause_hotkey);
+                p.queue_paste_hotkey
+                    .clone_from(&current.portable.queue_paste_hotkey);
+                p.quick_paste_hotkey_prefix = current.portable.quick_paste_hotkey_prefix;
+                self.push_toast(reason);
+            }
+            self.update_config(|cfg| cfg.portable = merged.portable);
         }
         self.notify_ui(UiEvent::HistoryUpdated);
     }

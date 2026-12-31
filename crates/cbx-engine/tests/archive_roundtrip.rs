@@ -537,3 +537,23 @@ fn archive_lite_preferences_preserve_local_shortcuts_only_across_platforms() -> 
     fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[test]
+fn archive_same_os_explicit_unbind_survives_merge() {
+    let local = AppConfig::default_for_os(OsKind::Windows);
+    let mut imported = local.portable.clone();
+    imported.toggle_hotkey.clear();
+    imported.compact_hotkey.clear();
+    imported.pause_hotkey.clear();
+    imported.queue_paste_hotkey.clear();
+    let merged = merge_imported_preferences_for_os(
+        &local,
+        imported.clone(),
+        Some(OsKind::Windows),
+        OsKind::Windows,
+    );
+    assert_eq!(merged.portable, imported);
+    let cross =
+        merge_imported_preferences_for_os(&local, imported, Some(OsKind::Linux), OsKind::Windows);
+    assert_eq!(cross.portable, local.portable);
+}

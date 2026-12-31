@@ -583,11 +583,6 @@ struct ParsedSlotEntry {
 fn parse_and_validate_core_slots(
     slots: &GlobalHotkeySlots,
 ) -> Result<Vec<ParsedSlotEntry>, PlatformError> {
-    if slots.toggle.trim().is_empty() {
-        return Err(PlatformError::hotkey(
-            "toggle shortcut cannot be empty".to_owned(),
-        ));
-    }
     let mut validated = Vec::with_capacity(4);
     for (event, spec) in slots.core_entries() {
         let parsed = parse_global_hotkey_spec(spec)?;
