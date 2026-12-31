@@ -863,7 +863,7 @@ impl AppRuntime {
             }
             AutoPasteDispatch::DegradeSilentUnsupported => {
                 self.discard_pending_auto_paste(origin);
-                self.push_toast(cbx_config::t!("footer.manual_paste").into_owned());
+                self.notify_ui(UiEvent::ManualPasteRequired);
                 false
             }
             AutoPasteDispatch::EnqueueVerifyAndPaste => {
@@ -962,7 +962,7 @@ impl AppRuntime {
             || self.notify_ui(UiEvent::HistoryUpdated),
         ) {
             Ok(HeadlessQuickPasteOutcome::CopiedUnsupported) => {
-                self.push_toast(cbx_config::t!("footer.manual_paste").into_owned());
+                self.notify_ui(UiEvent::ManualPasteRequired);
             }
             Ok(HeadlessQuickPasteOutcome::CopiedMissingAccessibility) => {
                 let _ = self

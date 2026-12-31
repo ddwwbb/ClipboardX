@@ -7,6 +7,7 @@ pub enum UiEvent {
     ConfigUpdated,
     UpdateStateChanged,
     ToastUpdated,
+    ManualPasteRequired,
     ActivateExistingInstance,
     TogglePanelFromCli,
     QuickPasteSlotFromCli(u8),

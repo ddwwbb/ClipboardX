@@ -199,6 +199,7 @@ pub struct ShellController {
     machine: ShellMachine,
     pub(crate) active_window: Option<(AnyWindowHandle, Entity<AppWorkspaceView>)>,
     pub(crate) main_native_handle: Option<NativeWindowHandle>,
+    manual_paste_notice_open: Rc<Cell<bool>>,
     pub(crate) main_window_hidden: bool,
     pub(crate) main_window_opening: bool,
     initial_window_result: Option<Box<dyn FnOnce(bool)>>,

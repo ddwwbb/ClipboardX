@@ -22,6 +22,8 @@ pub enum UiEventRoute {
     RefreshUpdate,
     /// Refresh toast chrome.
     RefreshToast,
+    /// Display a non-activating notice even without a history window.
+    ManualPasteRequired,
 }
 
 /// Maps every [`UiEvent`] variant to its single shell route (exhaustive match: no wildcard arm).
@@ -31,6 +33,7 @@ pub const fn classify_ui_event(ev: UiEvent) -> UiEventRoute {
         UiEvent::HistoryUpdated => UiEventRoute::RefreshHistory,
         UiEvent::ConfigUpdated => UiEventRoute::RefreshConfig,
         UiEvent::UpdateStateChanged => UiEventRoute::RefreshUpdate,
+        UiEvent::ManualPasteRequired => UiEventRoute::ManualPasteRequired,
         UiEvent::ToastUpdated => UiEventRoute::RefreshToast,
         UiEvent::ActivateExistingInstance => UiEventRoute::CliActivateExistingInstance,
         UiEvent::TogglePanelFromCli => UiEventRoute::CliTogglePanel,
@@ -48,6 +51,10 @@ mod tests {
             (UiEvent::HistoryUpdated, UiEventRoute::RefreshHistory),
             (UiEvent::ConfigUpdated, UiEventRoute::RefreshConfig),
             (UiEvent::UpdateStateChanged, UiEventRoute::RefreshUpdate),
+            (
+                UiEvent::ManualPasteRequired,
+                UiEventRoute::ManualPasteRequired,
+            ),
             (UiEvent::ToastUpdated, UiEventRoute::RefreshToast),
             (
                 UiEvent::ActivateExistingInstance,
@@ -60,7 +67,7 @@ mod tests {
             ),
             (UiEvent::ShutdownAndRelaunch, UiEventRoute::Shutdown),
         ];
-        assert_eq!(cases.len(), 8, "all UiEvent variants must be classified");
+        assert_eq!(cases.len(), 9, "all UiEvent variants must be classified");
         for (event, expected) in cases {
             assert_eq!(classify_ui_event(*event), *expected, "{event:?}");
         }

@@ -511,10 +511,12 @@ fn unsupported_auto_paste_emits_manual_paste_toast_while_copy_only_stays_silent(
     //    `footer.manual_paste` toast without injecting keystrokes.
     runtime.execute_quick_paste_slot(1, None);
     flush(&runtime);
-    assert_eq!(
-        runtime.take_pending_toast().as_deref(),
-        Some(cbx_config::t!("footer.manual_paste").as_ref())
+    assert!(
+        runtime
+            .drain_ui_events()
+            .contains(&cbx_ipc::host::UiEvent::ManualPasteRequired)
     );
+    assert_eq!(runtime.take_pending_toast(), None);
     assert!(
         desktop
             .deliveries
@@ -533,10 +535,12 @@ fn unsupported_auto_paste_emits_manual_paste_toast_while_copy_only_stays_silent(
         "panel-paste",
     );
     assert!(!dispatched);
-    assert_eq!(
-        runtime.take_pending_toast().as_deref(),
-        Some(cbx_config::t!("footer.manual_paste").as_ref())
+    assert!(
+        runtime
+            .drain_ui_events()
+            .contains(&cbx_ipc::host::UiEvent::ManualPasteRequired)
     );
+    assert_eq!(runtime.take_pending_toast(), None);
 
     // 3. Explicit CopyOnly mode (both panel dispatch and quick-paste slot) must stay silent.
     let origin = runtime.pending_paste_handoff();
@@ -548,11 +552,21 @@ fn unsupported_auto_paste_emits_manual_paste_toast_while_copy_only_stays_silent(
         "panel-copy-only",
     ));
     assert_eq!(runtime.take_pending_toast(), None);
+    assert!(
+        !runtime
+            .drain_ui_events()
+            .contains(&cbx_ipc::host::UiEvent::ManualPasteRequired)
+    );
 
     runtime.update_config(|cfg| cfg.portable.paste_mode = cbx_domain::PasteActionMode::CopyOnly);
     runtime.execute_quick_paste_slot(1, None);
     flush(&runtime);
     assert_eq!(runtime.take_pending_toast(), None);
+    assert!(
+        !runtime
+            .drain_ui_events()
+            .contains(&cbx_ipc::host::UiEvent::ManualPasteRequired)
+    );
 
     runtime.shutdown_gracefully();
 }

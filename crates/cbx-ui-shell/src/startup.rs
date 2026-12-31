@@ -266,6 +266,7 @@ impl ShellController {
             color_loupe_native_handle: None,
             color_loupe_opening: false,
             color_loupe_gen: Rc::new(Cell::new(0)),
+            manual_paste_notice_open: Default::default(),
             hover_preview_window: None,
             hover_preview_native_handle: None,
             hover_preview_opening: false,

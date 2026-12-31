@@ -1147,3 +1147,39 @@ fn capsule_callbacks_belong_to_the_live_window_and_geometry(cx: &mut TestAppCont
         assert_eq!(shell.pending_capsule_expand, None);
     });
 }
+
+#[gpui_kit::test]
+fn manual_paste_notice_is_visible_outside_history_and_expires(cx: &mut TestAppContext) {
+    let _lock = acquire_headless_ui_test_lock();
+    cx.update(gpui_kit::init);
+    let (_, _, ports) = build_fake_bundles(Vec::new());
+    let controller = cx.update(|cx| ShellController::build_with_ports(ports, cx));
+    for hidden in [true, false] {
+        cx.update(|cx| {
+            let mut shell = controller.borrow_mut();
+            shell.main_window_hidden = hidden;
+            crate::ui_event_dispatch::dispatch_ui_events(
+                &mut shell,
+                &[UiEvent::ManualPasteRequired],
+                false,
+                cx,
+            );
+            shell.main_window_hidden = true;
+        });
+        cx.run_until_parked();
+        assert!(controller.borrow().active_window.is_none());
+        let notice = cx.update(|cx| {
+            assert_eq!(cx.windows().len(), 1, "notice must not depend on history");
+            cx.windows()[0]
+        });
+        if cfg!(debug_assertions) {
+            let mut vcx = VisualTestContext::from_window(notice, cx);
+            cbx_ui_core::test_support::redraw_headless(&mut vcx);
+            assert!(vcx.debug_bounds("manual-paste-notice").is_some());
+        }
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(4));
+        cx.run_until_parked();
+        cx.update(|cx| assert!(cx.windows().is_empty()));
+    }
+}
