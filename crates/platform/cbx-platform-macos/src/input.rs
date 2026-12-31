@@ -166,6 +166,7 @@ type MacosHotkeyWakeupSlot =
 
 #[cfg(target_os = "macos")]
 struct ActiveMacosHotkeySink {
+    toggle_down: std::cell::Cell<bool>,
     generation: u64,
     bindings: Vec<(u32, HotkeyEventKind)>,
     tx: std::sync::mpsc::SyncSender<TimedHotkey>,
@@ -182,6 +183,28 @@ static MACOS_HOTKEY_RELAY_ACTIVE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(target_os = "macos")]
+fn map_macos_edge(
+    toggle_down: &std::cell::Cell<bool>,
+    state: HotKeyState,
+    kind: HotkeyEventKind,
+) -> Option<HotkeyEventKind> {
+    // Carbon may repeat Press while a key is held. Track physical edges per registration.
+    if kind == HotkeyEventKind::TogglePanelPressed {
+        let pressed = state == HotKeyState::Pressed;
+        if toggle_down.replace(pressed) == pressed {
+            return None;
+        }
+    }
+    match (state, kind) {
+        (HotKeyState::Pressed, kind) => Some(kind),
+        (HotKeyState::Released, HotkeyEventKind::TogglePanelPressed) => {
+            Some(HotkeyEventKind::TogglePanelReleased)
+        }
+        (HotKeyState::Released, _) => None,
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn ensure_macos_hotkey_relay_thread() -> bool {
     MACOS_HOTKEY_RELAY_INIT.get_or_init(|| {
         if std::thread::Builder::new()
@@ -196,14 +219,11 @@ fn ensure_macos_hotkey_relay_thread() -> bool {
                         {
                             return None;
                         }
-                        let mapped = match (ev.state, resolve_hotkey_event(&sink.bindings, ev.id)?)
-                        {
-                            (HotKeyState::Pressed, kind) => kind,
-                            (HotKeyState::Released, HotkeyEventKind::TogglePanelPressed) => {
-                                HotkeyEventKind::TogglePanelReleased
-                            }
-                            (HotKeyState::Released, _) => return None,
-                        };
+                        let mapped = map_macos_edge(
+                            &sink.toggle_down,
+                            ev.state,
+                            resolve_hotkey_event(&sink.bindings, ev.id)?,
+                        )?;
                         let _ = sink.tx.try_send(TimedHotkey::observed(mapped));
                         sink.wakeup.lock().ok().and_then(|w| w.clone())
                     });
@@ -222,6 +242,7 @@ fn ensure_macos_hotkey_relay_thread() -> bool {
 
 #[cfg(target_os = "macos")]
 struct MacosHotkeySubscription {
+    toggle_down: std::cell::Cell<bool>,
     manager: GlobalHotKeyManager,
     rx: std::sync::Mutex<std::sync::mpsc::Receiver<TimedHotkey>>,
     wakeup: MacosHotkeyWakeupSlot,
@@ -246,14 +267,10 @@ impl HotkeySubscription for MacosHotkeySubscription {
             return None;
         }
         while let Ok(ev) = GlobalHotKeyEvent::receiver().try_recv() {
-            if let Some(kind) = resolve_hotkey_event(&self.bindings, ev.id) {
-                match (ev.state, kind) {
-                    (HotKeyState::Pressed, k) => return Some(TimedHotkey::observed(k)),
-                    (HotKeyState::Released, HotkeyEventKind::TogglePanelPressed) => {
-                        return Some(TimedHotkey::observed(HotkeyEventKind::TogglePanelReleased));
-                    }
-                    (HotKeyState::Released, _) => {}
-                }
+            if let Some(kind) = resolve_hotkey_event(&self.bindings, ev.id)
+                && let Some(mapped) = map_macos_edge(&self.toggle_down, ev.state, kind)
+            {
+                return Some(TimedHotkey::observed(mapped));
             }
         }
         None
@@ -317,6 +334,7 @@ fn register_hotkey_slots(
     let generation = ACTIVE_HOTKEY_GEN.load(std::sync::atomic::Ordering::Acquire);
     if let Ok(mut slot) = ACTIVE_MACOS_HOTKEY_SINK.lock() {
         *slot = Some(ActiveMacosHotkeySink {
+            toggle_down: std::cell::Cell::new(false),
             generation,
             bindings: plan.bindings.clone(),
             tx,
@@ -331,6 +349,7 @@ fn register_hotkey_slots(
         "registered macOS global hotkeys"
     );
     Ok(Box::new(MacosHotkeySubscription {
+        toggle_down: std::cell::Cell::new(false),
         manager,
         rx: std::sync::Mutex::new(rx),
         wakeup,
@@ -616,6 +635,44 @@ mod tests {
     use cbx_platform_shared::{HotkeyRegistrationIssue, resolve_hotkey_event};
 
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn rapid_macos_hotkey_edges_preserve_four_taps_and_drop_repeats() {
+        use HotKeyState::{Pressed, Released};
+        use cbx_domain::HotkeyTriggerMode;
+        use cbx_platform_shared::{HotkeyTriggerStateMachine, TriggerOutcome};
+        let mode = HotkeyTriggerMode::SmartHybrid;
+        let mut sm = HotkeyTriggerStateMachine::new();
+        let mut outcomes = Vec::new();
+        let down = std::cell::Cell::new(false);
+        for _ in 0..4 {
+            for state in [Pressed, Pressed, Released] {
+                let Some(kind) = map_macos_edge(&down, state, HotkeyEventKind::TogglePanelPressed)
+                else {
+                    continue;
+                };
+                let event = TimedHotkey::observed(kind);
+                if event.kind == HotkeyEventKind::TogglePanelPressed {
+                    outcomes.push(sm.on_hotkey_pressed(mode, event.occurred_at));
+                } else if let Some(session) = sm.active_session() {
+                    assert_eq!(
+                        sm.on_hotkey_release_event(
+                            session,
+                            mode,
+                            false,
+                            false,
+                            260,
+                            event.occurred_at
+                        ),
+                        TriggerOutcome::None
+                    );
+                }
+            }
+        }
+        use TriggerOutcome::{Hide, Show};
+        assert_eq!(outcomes, [Show, Hide, Show, Hide]);
+    }
 
     #[test]
     fn paste_flags_and_keycodes_match_coregraphics_contract() {
