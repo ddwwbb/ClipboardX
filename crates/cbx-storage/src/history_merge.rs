@@ -37,6 +37,9 @@ pub struct IngestWriteOutcome {
     /// `true` when this capture created a brand-new row or resurrected a tombstoned row into an
     /// active item; `false` when it matched or merged into an already-active history item.
     pub was_newly_created: bool,
+    /// `true` only when this capture restored a row out of `pending_eviction` back into `active`
+    /// state, requiring `pending_eviction` stats and tag caches to refresh.
+    pub restored_from_pending_eviction: bool,
 }
 
 struct PlainMergeInput<'a> {
@@ -200,6 +203,7 @@ impl ClipRepo<'_> {
                 IngestWriteOutcome {
                     id: ClipItemId(merged_id),
                     was_newly_created: false,
+                    restored_from_pending_eviction: false,
                 }
             } else {
                 // 3. Check for a pending-eviction row to restore losslessly, a tombstoned row to
@@ -321,6 +325,7 @@ impl ClipRepo<'_> {
         Ok(Some(IngestWriteOutcome {
             id: ClipItemId(id),
             was_newly_created: false,
+            restored_from_pending_eviction: false,
         }))
     }
 
@@ -383,6 +388,7 @@ impl ClipRepo<'_> {
             return Ok(IngestWriteOutcome {
                 id: ClipItemId(id),
                 was_newly_created: true,
+                restored_from_pending_eviction: true,
             });
         }
 
@@ -456,6 +462,7 @@ impl ClipRepo<'_> {
             return Ok(IngestWriteOutcome {
                 id: ClipItemId(id),
                 was_newly_created: true,
+                restored_from_pending_eviction: false,
             });
         }
 
@@ -500,6 +507,7 @@ impl ClipRepo<'_> {
         Ok(IngestWriteOutcome {
             id: ClipItemId(id),
             was_newly_created: true,
+            restored_from_pending_eviction: false,
         })
     }
 

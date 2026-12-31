@@ -35,6 +35,7 @@ impl CoreEngine {
         };
 
         let id = outcome.id;
+        let mut transient_retracted = false;
         if let Some(transient_id) = self.borrow_tracker.observe_ingest(&outcome)
             && transient_id != id
             && let Ok(transient_item) = self.store.clips().get_item(transient_id)
@@ -43,16 +44,20 @@ impl CoreEngine {
             self.store.clips().delete_item(transient_id)?;
             self.revocation_gate.suppress_clips(&[transient_id]);
             let _ = self.hot_index.remove(transient_id);
+            transient_retracted = true;
         }
 
         self.upsert_hot_item_from_storage(id)?;
         self.revocation_gate.unsuppress_clips(&[id]);
         self.advance_data_revision();
-        self.apply_effects(
-            MutationEffects::TOTAL_COUNT
-                | MutationEffects::TAGS_AND_EVICTION
-                | MutationEffects::BACKGROUND_SNAPSHOT,
-        )?;
+        let mut effects = MutationEffects::BACKGROUND_SNAPSHOT;
+        if outcome.was_newly_created || transient_retracted {
+            effects = effects | MutationEffects::TOTAL_COUNT;
+        }
+        if outcome.restored_from_pending_eviction {
+            effects = effects | MutationEffects::TAGS_AND_EVICTION;
+        }
+        self.apply_effects(effects)?;
         Ok(Some(id))
     }
 

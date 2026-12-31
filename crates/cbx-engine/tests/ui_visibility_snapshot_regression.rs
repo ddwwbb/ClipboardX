@@ -319,3 +319,129 @@ fn counterexample_failed_cold_search_clears_stale_rows_and_retries_same_query_af
     assert!(snap_miss.invalid_regex.is_none());
     Ok(())
 }
+
+#[test]
+fn ingest_eviction_restore_and_first_screen_redaction_cache_stay_consistent()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDirGuard::new("ingest_redaction_and_eviction")?;
+    let mut engine = open_test_engine(dir.path(), b"RedactionCache#2026")?;
+
+    // 1. Enable sensitive masking and ingest a token clip + ordinary clip.
+    let mut cfg = AppConfig::default();
+    cfg.portable.mask_sensitive_preview = true;
+    cfg.portable.retention.max_items = 2;
+    cfg.portable.retention.max_days = 0;
+    engine.update_config(cfg.clone())?;
+
+    let secret = "ghp_AbCdEfGhIjKlMnOpQrStUvWxYz1234567890";
+    let secret_id = engine
+        .ingest_event(CapturedClipboardEvent {
+            payload: ClipboardPayload::Text {
+                plain: secret.to_owned(),
+            },
+            native_formats: Vec::new(),
+            source_app_name: Some("Terminal".to_owned()),
+            source_app_id: None,
+            source_window_title: None,
+            captured_at_ms: 1_766_000_001_000,
+        })?
+        .expect("secret clip ingested");
+
+    let first_masked = engine.current_first_screen();
+    assert_eq!(first_masked.clips[0].id, secret_id);
+    assert_eq!(first_masked.clips[0].preview_text, "ghp_••••7890");
+
+    // 2. Subsequent ordinary captures reuse cached redaction without drifting total_count or tags,
+    //    and duplicate captures keep total_count exact without extra queries.
+    let other_id = engine
+        .ingest_event(CapturedClipboardEvent {
+            payload: ClipboardPayload::Text {
+                plain: "plain-second-item".to_owned(),
+            },
+            native_formats: Vec::new(),
+            source_app_name: Some("Editor".to_owned()),
+            source_app_id: None,
+            source_window_title: None,
+            captured_at_ms: 1_766_000_002_000,
+        })?
+        .expect("second clip ingested");
+    let dup_id = engine
+        .ingest_event(CapturedClipboardEvent {
+            payload: ClipboardPayload::Text {
+                plain: "plain-second-item".to_owned(),
+            },
+            native_formats: Vec::new(),
+            source_app_name: Some("Editor".to_owned()),
+            source_app_id: None,
+            source_window_title: None,
+            captured_at_ms: 1_766_000_003_000,
+        })?
+        .expect("duplicate clip ingested");
+    assert_eq!(dup_id, other_id);
+    assert_eq!(engine.current_snapshot().total_clip_count, 2);
+    let first_after_plain = engine.current_first_screen();
+    let masked_entry = first_after_plain
+        .clips
+        .iter()
+        .find(|c| c.id == secret_id)
+        .expect("secret row present");
+    assert_eq!(masked_entry.preview_text, "ghp_••••7890");
+
+    // 3. Re-copying a clip moved into pending_eviction must refresh pending_eviction_cache cleanly.
+    let _third_id = engine.ingest_event(CapturedClipboardEvent {
+        payload: ClipboardPayload::Text {
+            plain: "plain-third-item".to_owned(),
+        },
+        native_formats: Vec::new(),
+        source_app_name: Some("Editor".to_owned()),
+        source_app_id: None,
+        source_window_title: None,
+        captured_at_ms: 1_766_000_004_000,
+    })?;
+    let _ = engine.prune_retention()?;
+    assert_eq!(engine.current_snapshot().pending_eviction.item_count, 1);
+
+    let restored_id = engine
+        .ingest_event(CapturedClipboardEvent {
+            payload: ClipboardPayload::Text {
+                plain: secret.to_owned(),
+            },
+            native_formats: Vec::new(),
+            source_app_name: Some("Terminal".to_owned()),
+            source_app_id: None,
+            source_window_title: None,
+            captured_at_ms: 1_766_000_005_000,
+        })?
+        .expect("pending_eviction secret restored");
+    assert_eq!(restored_id, secret_id);
+    assert_eq!(
+        engine.current_snapshot().pending_eviction.item_count,
+        0,
+        "restoring a pending_eviction row via ingest_event must refresh pending_eviction stats"
+    );
+
+    // 4. Toggling mask_sensitive_preview off invalidates cached redaction immediately, and
+    //    shrink_memory while hidden safely trims standby state.
+    cfg.portable.mask_sensitive_preview = false;
+    engine.update_config(cfg)?;
+    let first_unmasked = engine.current_first_screen();
+    let unmasked_entry = first_unmasked
+        .clips
+        .iter()
+        .find(|c| c.id == secret_id)
+        .expect("secret row present after unmask");
+    assert_eq!(unmasked_entry.preview_text, secret);
+
+    engine.set_filter(ViewFilterState {
+        limit: 1200,
+        ..ViewFilterState::default()
+    })?;
+    engine.set_ui_visible(false)?;
+    engine.shrink_memory();
+    engine.set_ui_visible(true)?;
+    assert_eq!(
+        engine.current_snapshot().query_limit,
+        cbx_domain::DEFAULT_SNAPSHOT_QUERY_LIMIT
+    );
+    Ok(())
+}

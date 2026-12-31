@@ -79,6 +79,7 @@ pub fn ingest_event_detailed(
             return Ok(Some(IngestEventOutcome {
                 id: existing.id,
                 was_newly_created: false,
+                restored_from_pending_eviction: false,
                 plain_sha256: None,
                 captured_at_ms,
             }));
@@ -118,6 +119,7 @@ pub fn ingest_event_detailed(
         return Ok(Some(IngestEventOutcome {
             id: revert_id,
             was_newly_created: false,
+            restored_from_pending_eviction: false,
             plain_sha256: built.plain_sha256,
             captured_at_ms,
         }));
@@ -132,6 +134,7 @@ pub fn ingest_event_detailed(
     Ok(Some(IngestEventOutcome {
         id: write_out.id,
         was_newly_created: write_out.was_newly_created,
+        restored_from_pending_eviction: write_out.restored_from_pending_eviction,
         plain_sha256: built.plain_sha256,
         captured_at_ms,
     }))

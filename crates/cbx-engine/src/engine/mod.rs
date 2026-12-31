@@ -10,11 +10,12 @@ mod write_commands;
 
 use cbx_content::{detect_sensitive_credential, parse_query, redact_preview_text};
 use cbx_domain::{
-    DataRevision, DeletedClipSnapshot, FIRST_SCREEN_MAX_ITEMS, FirstScreenProjection,
-    HistoryProjection, ProjectionHealth, ProjectionPendingKind, ProjectionRevision, QueryRequest,
-    RenderSnapshot, ViewFilterState, detect_otp_code, estimate_clip_summary_bytes,
-    project_summary_for_first_screen,
+    DEFAULT_SNAPSHOT_QUERY_LIMIT, DataRevision, DeletedClipSnapshot, FIRST_SCREEN_MAX_ITEMS,
+    FirstScreenProjection, HistoryProjection, ProjectionHealth, ProjectionPendingKind,
+    ProjectionRevision, QueryRequest, RenderSnapshot, ViewFilterState, detect_otp_code,
+    estimate_clip_summary_bytes, project_summary_for_first_screen,
 };
+use std::collections::HashMap;
 use std::ops::BitOr;
 use std::sync::Arc;
 
@@ -93,6 +94,7 @@ pub struct CoreEngine {
     pub(super) groups_cache: Arc<[Group]>,
     pub(super) tags_cache: Arc<[TagSummary]>,
     pub(super) pending_eviction_cache: PendingEvictionStats,
+    pub(super) first_screen_redaction_cache: HashMap<ClipItemId, (u64, Option<String>)>,
     pub(super) snapshot_cell: Arc<ArcSwap<RenderSnapshot>>,
     pub(super) first_screen_cell: Arc<ArcSwap<FirstScreenProjection>>,
     pub(super) revocation_gate: Arc<SnapshotRevocationGate>,
@@ -165,6 +167,7 @@ impl CoreEngine {
             groups_cache,
             tags_cache,
             pending_eviction_cache,
+            first_screen_redaction_cache: HashMap::new(),
             snapshot_cell,
             first_screen_cell,
             revocation_gate,
@@ -402,12 +405,19 @@ impl CoreEngine {
     }
 
     pub fn shrink_memory(&mut self) {
+        self.first_screen_redaction_cache.clear();
+        self.first_screen_redaction_cache.shrink_to_fit();
+        if !self.ui_visible && self.view_filter.limit > DEFAULT_SNAPSHOT_QUERY_LIMIT {
+            self.view_filter.limit = DEFAULT_SNAPSHOT_QUERY_LIMIT;
+            self.snapshot_dirty = true;
+        }
         self.hot_index.shrink_to_fit();
         self.store.shrink_memory();
         self.vault.shrink_memory();
     }
 
     pub fn reload_from_storage(&mut self) -> Result<(), ClipboardXError> {
+        self.first_screen_redaction_cache.clear();
         self.revocation_gate.bump_dataset_epoch();
         self.revocation_gate.bump_vault_epoch();
         self.vault.lock();
@@ -765,16 +775,38 @@ impl CoreEngine {
             ctx,
             FIRST_SCREEN_MAX_ITEMS,
         );
-        let projected_iter = raw_rows.into_iter().filter_map(|summary| {
+        if !mask_sensitive && !self.first_screen_redaction_cache.is_empty() {
+            self.first_screen_redaction_cache.clear();
+        }
+        let mut next_redaction_cache = if mask_sensitive {
+            HashMap::with_capacity(raw_rows.len())
+        } else {
+            HashMap::new()
+        };
+        let mut projected_rows = Vec::with_capacity(raw_rows.len());
+        for summary in raw_rows {
             if self.revocation_gate.is_clip_suppressed(summary.id) {
-                return None;
+                continue;
             }
-            let redacted = redact_summary_if_sensitive(&summary, mask_sensitive);
-            Some(project_summary_for_first_screen(
+            let redacted = if mask_sensitive {
+                let fp = first_screen_redaction_fingerprint(&summary);
+                let computed = match self.first_screen_redaction_cache.get(&summary.id) {
+                    Some((cached_fp, cached_redacted)) if *cached_fp == fp => {
+                        cached_redacted.clone()
+                    }
+                    _ => redact_summary_if_sensitive(&summary, true),
+                };
+                next_redaction_cache.insert(summary.id, (fp, computed.clone()));
+                computed
+            } else {
+                None
+            };
+            projected_rows.push(project_summary_for_first_screen(
                 &summary,
                 redacted.as_deref(),
-            ))
-        });
+            ));
+        }
+        self.first_screen_redaction_cache = next_redaction_cache;
         let data_rev = DataRevision(self.data_revision);
         let vault_exists = self.vault.exists();
         let vault_has_passphrase = self.vault.has_passphrase_envelope();
@@ -785,7 +817,7 @@ impl CoreEngine {
             self.revocation_gate.current_epochs().privacy,
             data_rev,
             ProjectionRevision(self.data_revision),
-            projected_iter,
+            projected_rows,
             self.hot_index.total_db_count(),
             Arc::clone(&self.groups_cache),
             Arc::clone(&self.tags_cache),
@@ -1166,6 +1198,27 @@ pub fn should_bump_privacy_epoch_on_config_change(prev: &AppConfig, next: &AppCo
         || (next.portable.app_blacklist.len() > prev.portable.app_blacklist.len())
         || (next.portable.app_blacklist != prev.portable.app_blacklist
             && !next.portable.app_blacklist.is_empty())
+}
+
+fn first_screen_redaction_fingerprint(summary: &ClipSummary) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let feed = |h: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        *h ^= 0xff;
+        *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    feed(&mut hash, summary.content_hash.as_bytes());
+    feed(&mut hash, summary.preview_text.as_bytes());
+    if let Some(dt) = summary.derived_text.as_deref() {
+        feed(&mut hash, &[1]);
+        feed(&mut hash, dt.as_bytes());
+    } else {
+        feed(&mut hash, &[0]);
+    }
+    hash
 }
 
 /// Computes a display-safe masked preview string when privacy masking is active and `summary`

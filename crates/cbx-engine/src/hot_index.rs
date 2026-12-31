@@ -575,6 +575,7 @@ impl HotIndex {
 
     /// Releases spare heap capacity across all SoA vectors and lookup maps during idle standby.
     pub fn shrink_to_fit(&mut self) {
+        self.clear_timeline_ranks();
         self.ids.shrink_to_fit();
         self.kinds.shrink_to_fit();
         self.subtypes.shrink_to_fit();

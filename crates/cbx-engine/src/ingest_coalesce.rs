@@ -21,6 +21,8 @@ pub struct IngestEventOutcome {
     /// `true` only when this capture inserted a fresh row (or resurrected a tombstoned row) rather
     /// than hitting or merging into an already-active history item.
     pub was_newly_created: bool,
+    /// `true` only when this capture restored a `pending_eviction` row back to `active`.
+    pub restored_from_pending_eviction: bool,
     /// Optional SHA-256 hex digest of the exact untrimmed plain text for `Text` and `RichText` items.
     pub plain_sha256: Option<String>,
     pub captured_at_ms: i64,

@@ -374,3 +374,30 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn shrink_to_fit_clears_cached_timeline_ranks() {
+    let rows = vec![
+        make_candidate(1, "alpha", 100),
+        make_candidate(2, "beta", 200),
+        make_candidate(3, "gamma", 300),
+    ];
+    let mut hot = HotIndex::from_candidates(rows, 3, 100);
+    assert_eq!(
+        hot.locate_timeline_index(ClipItemId(1), FilterTab::All, false),
+        Some(2)
+    );
+    assert!(
+        hot.timeline_ranks.borrow().is_some(),
+        "locate_timeline_index must populate cached timeline ranks"
+    );
+    hot.shrink_to_fit();
+    assert!(
+        hot.timeline_ranks.borrow().is_none(),
+        "shrink_to_fit must release cached timeline ranks during standby"
+    );
+    assert_eq!(
+        hot.locate_timeline_index(ClipItemId(1), FilterTab::All, false),
+        Some(2)
+    );
+}
