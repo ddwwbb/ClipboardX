@@ -53,6 +53,39 @@ pub enum SoundCue {
     PasteDispatched,
 }
 
+/// Compile-time product capability policy distinguishing the full edition from Lite.
+///
+/// Lite turns off floating edge capsule docking, built-in password vault UI/navigation, screen
+/// color picker entry points, and in-app updater UI / background checks / downloads while keeping
+/// all 24 workspace crates, stored user data (`vault.db`, WebDAV credentials), color text
+/// recognition (`SmartSubtype::Color`), `RememberLast` window geometry, and startup recovery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProductPolicy {
+    pub floating_capsule_enabled: bool,
+    pub password_vault_enabled: bool,
+    pub screen_color_picker_enabled: bool,
+    pub in_app_updater_enabled: bool,
+}
+
+impl ProductPolicy {
+    pub const FULL: Self = Self {
+        floating_capsule_enabled: true,
+        password_vault_enabled: true,
+        screen_color_picker_enabled: true,
+        in_app_updater_enabled: true,
+    };
+
+    pub const LITE: Self = Self {
+        floating_capsule_enabled: false,
+        password_vault_enabled: false,
+        screen_color_picker_enabled: false,
+        in_app_updater_enabled: false,
+    };
+
+    /// Active product policy for this ClipboardX Lite build.
+    pub const ACTIVE: Self = Self::LITE;
+}
+
 /// Behavior when the floating panel loses focus to another desktop window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -838,7 +871,11 @@ impl PortablePreferences {
             show_tray_icon: true,
             hide_capsule_in_fullscreen: true,
             move_to_top_on_use: true,
-            blur_behavior: WindowBlurBehavior::DockRightCapsule,
+            blur_behavior: if ProductPolicy::ACTIVE.floating_capsule_enabled {
+                WindowBlurBehavior::DockRightCapsule
+            } else {
+                WindowBlurBehavior::AutoHide
+            },
             popup_position: WindowPopupPosition::AutoEdge,
             follow_cursor_monitor: true,
             pin_double_click_close: true,
@@ -1067,16 +1104,26 @@ impl AppConfig {
         }
     }
 
-    /// Resolves the effective focus-loss behavior for `caps`, degrading `DockRightCapsule` to
-    /// `AutoHide` on sessions (such as native Wayland) where client-driven screen-edge capsule
-    /// docking is unsupported so idle panels tear down their GPU swapchain instead of retaining
-    /// ~200 MB of Vulkan/Mesa surface memory without mutating `self.portable.blur_behavior`.
-    pub const fn effective_blur_behavior(&self, caps: &PlatformCapabilities) -> WindowBlurBehavior {
-        if caps.edge_capsule_docking {
+    /// Resolves the effective focus-loss behavior for `caps` under an explicit [`ProductPolicy`],
+    /// degrading `DockRightCapsule` to `AutoHide` whenever floating capsule docking is disabled by
+    /// product policy or unsupported by the desktop session without mutating
+    /// `self.portable.blur_behavior`.
+    pub const fn effective_blur_behavior_with_policy(
+        &self,
+        caps: &PlatformCapabilities,
+        policy: ProductPolicy,
+    ) -> WindowBlurBehavior {
+        if policy.floating_capsule_enabled && caps.edge_capsule_docking {
             self.portable.blur_behavior
         } else {
             WindowBlurBehavior::AutoHide
         }
+    }
+
+    /// Resolves the effective focus-loss behavior for `caps` under [`ProductPolicy::ACTIVE`],
+    /// degrading `DockRightCapsule` to `AutoHide` without mutating `self.portable.blur_behavior`.
+    pub const fn effective_blur_behavior(&self, caps: &PlatformCapabilities) -> WindowBlurBehavior {
+        self.effective_blur_behavior_with_policy(caps, ProductPolicy::ACTIVE)
     }
 
     /// Normalizes legacy configuration fields loaded from disk without overriding custom values.

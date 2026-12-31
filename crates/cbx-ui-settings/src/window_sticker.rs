@@ -35,86 +35,94 @@ impl SettingsView {
         let (popup_pos_card, follow_monitor_card) =
             self.render_popup_position_cards(cfg, s, bold, palette, cx);
 
-        let capsule_supported = self.cached_capabilities.edge_capsule_docking;
-        let win_seg_row = self.render_capsule_blur_and_trigger_row(cfg, s, bold, palette, cx);
+        let capsule_enabled = self.product_policy.floating_capsule_enabled;
+        let capsule_controls = capsule_enabled.then(|| {
+            let capsule_supported = self.cached_capabilities.edge_capsule_docking;
+            let win_seg_row = self.render_capsule_blur_and_trigger_row(cfg, s, bold, palette, cx);
 
-        let delay_spec = SegmentedTrackSpec {
-            pill_pad_y: 3.5,
-            pill_pad_x: 6.5,
-            ..SegmentedTrackSpec::settings_compact(s)
-        };
-        let delay_card = bento_horizontal_card(
-            &cbx_config::t!("settings.general.capsule_collapse_delay"),
-            None,
-            Some(&cbx_config::t!(
-                "settings.general.capsule_collapse_delay_sub"
-            )),
-            self.config_enum_segmented(
-                "capsule-delay-seg",
-                delay_spec,
-                bold,
-                palette,
-                cfg.portable.capsule_collapse_delay_ms,
-                AppConfig::CAPSULE_COLLAPSE_DELAY_PRESETS_MS
-                    .iter()
-                    .copied()
-                    .map(|ms| (format_collapse_delay_label(ms), ms)),
-                |c, ms| c.portable.capsule_collapse_delay_ms = ms,
-                cx,
-            ),
-            SettingsTypography::CARD_PAD_Y,
-            12.0,
-            11.0,
-            s,
-            palette,
-        );
-
-        let win_sw_row = two_col_row(
-            self.config_switch_card(
-                "toggle-edge-snap",
-                &cbx_config::t!("settings.general.capsule_snap_label"),
-                &cbx_config::t!("settings.general.capsule_snap_sub"),
-                cfg.portable.auto_edge_snap,
-                !capsule_supported,
+            let delay_spec = SegmentedTrackSpec {
+                pill_pad_y: 3.5,
+                pill_pad_x: 6.5,
+                ..SegmentedTrackSpec::settings_compact(s)
+            };
+            let delay_card = bento_horizontal_card(
+                &cbx_config::t!("settings.general.capsule_collapse_delay"),
+                None,
+                Some(&cbx_config::t!(
+                    "settings.general.capsule_collapse_delay_sub"
+                )),
+                self.config_enum_segmented(
+                    "capsule-delay-seg",
+                    delay_spec,
+                    bold,
+                    palette,
+                    cfg.portable.capsule_collapse_delay_ms,
+                    AppConfig::CAPSULE_COLLAPSE_DELAY_PRESETS_MS
+                        .iter()
+                        .copied()
+                        .map(|ms| (format_collapse_delay_label(ms), ms)),
+                    |c, ms| c.portable.capsule_collapse_delay_ms = ms,
+                    cx,
+                ),
+                SettingsTypography::CARD_PAD_Y,
+                12.0,
+                11.0,
                 s,
                 palette,
-                cx,
-                |c| c.portable.auto_edge_snap = !c.portable.auto_edge_snap,
-            ),
-            self.config_switch_card(
-                "toggle-hide-capsule-fullscreen",
-                &cbx_config::t!("settings.general.capsule_fullscreen_label"),
-                &cbx_config::t!("settings.general.capsule_fullscreen_short_sub"),
-                cfg.portable.hide_capsule_in_fullscreen,
-                false,
+            );
+
+            let win_sw_row = two_col_row(
+                self.config_switch_card(
+                    "toggle-edge-snap",
+                    &cbx_config::t!("settings.general.capsule_snap_label"),
+                    &cbx_config::t!("settings.general.capsule_snap_sub"),
+                    cfg.portable.auto_edge_snap,
+                    !capsule_supported,
+                    s,
+                    palette,
+                    cx,
+                    |c| c.portable.auto_edge_snap = !c.portable.auto_edge_snap,
+                ),
+                self.config_switch_card(
+                    "toggle-hide-capsule-fullscreen",
+                    &cbx_config::t!("settings.general.capsule_fullscreen_label"),
+                    &cbx_config::t!("settings.general.capsule_fullscreen_short_sub"),
+                    cfg.portable.hide_capsule_in_fullscreen,
+                    false,
+                    s,
+                    palette,
+                    cx,
+                    |c| {
+                        c.portable.hide_capsule_in_fullscreen =
+                            !c.portable.hide_capsule_in_fullscreen
+                    },
+                ),
+                8.0,
                 s,
-                palette,
-                cx,
-                |c| c.portable.hide_capsule_in_fullscreen = !c.portable.hide_capsule_in_fullscreen,
-            ),
-            8.0,
-            s,
-        );
+            );
+            (win_seg_row, delay_card, win_sw_row)
+        });
 
         let (pin_opacity_card, pin_sw_row) =
             self.render_pin_opacity_and_switch_rows(cfg, s, bold, palette, cx);
+
+        let window_section_title = if capsule_enabled {
+            cbx_config::t!("settings.general.window_capsule_section_title")
+        } else {
+            cbx_config::t!("settings.general.window_section_title")
+        };
 
         div()
             .w_full()
             .flex()
             .flex_col()
             .gap(px(spx(s, 8.0)))
-            .child(sec_head(
-                &cbx_config::t!("settings.general.window_capsule_section_title"),
-                None,
-                s,
-                palette,
-            ))
+            .child(sec_head(&window_section_title, None, s, palette))
             .child(popup_pos_card)
             .child(follow_monitor_card)
-            .child(win_seg_row)
-            .child(delay_card)
-            .child(win_sw_row)
+            .when_some(capsule_controls, |el, (seg_row, delay_card, sw_row)| {
+                el.child(seg_row).child(delay_card).child(sw_row)
+            })
             .child(sec_head(
                 &cbx_config::t!("settings.general.pin_sticker_title"),
                 None,
@@ -236,7 +244,8 @@ impl SettingsView {
             ..SegmentedTrackSpec::settings_full_width(s)
         };
         let capsule_supported = self.cached_capabilities.edge_capsule_docking;
-        let effective_blur = cfg.effective_blur_behavior(&self.cached_capabilities);
+        let effective_blur =
+            cfg.effective_blur_behavior_with_policy(&self.cached_capabilities, self.product_policy);
         let rt_blur = self.ports.clone();
         let blur_title = if capsule_supported {
             cbx_config::t!("settings.general.blur_behavior").into_owned()

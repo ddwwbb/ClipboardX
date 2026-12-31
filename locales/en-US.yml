@@ -413,6 +413,7 @@ settings:
     paste_section_title: "Paste & List Behavior"
     tray_startup_section_title: "System Tray & Startup"
     window_capsule_section_title: "Window Popup & Floating Capsule"
+    window_section_title: "Window Placement"
     hotkey_global_section_title: "Global Hotkeys (Click Card to Record)"
     hotkey_mechanism_section_title: "Activation Trigger Mode"
     hotkey_cheatsheet_section_title: "Built-in Panel Shortcuts (Read-Only)"

@@ -349,22 +349,24 @@ fn counterexample_legacy_260ms_hold_threshold_migrates_to_500ms_without_overwrit
 #[test]
 fn counterexample_wayland_default_capsule_config_resolves_to_auto_hide_for_zero_swapchain_standby()
 {
-    let cfg = AppConfig::default();
-    assert_eq!(
-        cfg.portable.blur_behavior,
-        WindowBlurBehavior::DockRightCapsule
-    );
+    let mut cfg = AppConfig::default();
+    assert_eq!(cfg.portable.blur_behavior, WindowBlurBehavior::AutoHide);
+    cfg.portable.blur_behavior = WindowBlurBehavior::DockRightCapsule;
 
     let wayland_pure =
         PlatformCapabilities::linux_wayland(false, crate::ClipboardWatchMode::EventDriven);
     let wayland_xw =
         PlatformCapabilities::linux_wayland(true, crate::ClipboardWatchMode::EventDriven);
     assert_eq!(
-        cfg.effective_blur_behavior(&wayland_pure),
+        cfg.effective_blur_behavior_with_policy(&wayland_pure, ProductPolicy::FULL),
         WindowBlurBehavior::AutoHide
     );
     assert_eq!(
-        cfg.effective_blur_behavior(&wayland_xw),
+        cfg.effective_blur_behavior_with_policy(&wayland_xw, ProductPolicy::FULL),
+        WindowBlurBehavior::AutoHide
+    );
+    assert_eq!(
+        cfg.effective_blur_behavior(&PlatformCapabilities::macos_cocoa(true)),
         WindowBlurBehavior::AutoHide
     );
     assert_eq!(
@@ -390,12 +392,20 @@ fn property_effective_blur_behavior_degrades_capsule_only_without_edge_docking_a
         let mut cfg = AppConfig::default();
         cfg.portable.blur_behavior = configured;
         for caps in &all_caps {
-            let effective = cfg.effective_blur_behavior(caps);
+            let full_effective = cfg.effective_blur_behavior_with_policy(caps, ProductPolicy::FULL);
             if caps.edge_capsule_docking {
-                assert_eq!(effective, configured);
+                assert_eq!(full_effective, configured);
             } else {
-                assert_eq!(effective, WindowBlurBehavior::AutoHide);
+                assert_eq!(full_effective, WindowBlurBehavior::AutoHide);
             }
+            assert_eq!(
+                cfg.effective_blur_behavior_with_policy(caps, ProductPolicy::LITE),
+                WindowBlurBehavior::AutoHide
+            );
+            assert_eq!(
+                cfg.effective_blur_behavior(caps),
+                WindowBlurBehavior::AutoHide
+            );
             assert_eq!(cfg.portable.blur_behavior, configured);
         }
     }

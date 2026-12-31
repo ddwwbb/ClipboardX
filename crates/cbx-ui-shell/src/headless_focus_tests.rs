@@ -646,7 +646,9 @@ fn counterexample_headless_brand_pin_slot_hovers_pins_unpins_and_resets_on_escap
     );
     assert!(vcx.debug_bounds("topbar-brand-logo-icon").is_some());
 
-    // 6. Settings -> Window & Sticker retains strictly 2 blur behavior options (no permanent KeepOpen).
+    // 6. Settings -> Window & Sticker hides floating capsule controls under Lite while retaining
+    //    popup placement (including RememberLast), and keeps strictly 2 blur behavior options under
+    //    ProductPolicy::FULL (no permanent KeepOpen).
     vcx.update(|window, cx| {
         workspace.update(cx, |ws, cx| {
             ws.open_settings(Some(SettingsTab::WindowSticker), window, cx);
@@ -654,12 +656,38 @@ fn counterexample_headless_brand_pin_slot_hovers_pins_unpins_and_resets_on_escap
     });
     vcx.run_until_parked();
     redraw_headless(&mut vcx);
+    assert!(vcx.debug_bounds("popup-pos-card").is_some());
+    assert!(vcx.debug_bounds("popup-pos-seg-3").is_some());
+    assert!(vcx.debug_bounds("toggle-follow-cursor-monitor").is_some());
+    assert!(vcx.debug_bounds("win-blur-seg-0").is_none());
+    assert!(vcx.debug_bounds("win-blur-seg-1").is_none());
+    assert!(vcx.debug_bounds("capsule-delay-seg-0").is_none());
+    assert!(vcx.debug_bounds("toggle-edge-snap").is_none());
+    assert!(vcx.debug_bounds("toggle-hide-capsule-fullscreen").is_none());
+
+    vcx.update(|_, cx| {
+        if let Some(settings) = workspace.read(cx).test_settings() {
+            settings.update(cx, |s, cx| {
+                s.test_set_product_policy(cbx_domain::ProductPolicy::FULL);
+                cx.notify();
+            });
+        }
+    });
+    redraw_headless(&mut vcx);
     assert!(vcx.debug_bounds("win-blur-seg-0").is_some());
     assert!(vcx.debug_bounds("win-blur-seg-1").is_some());
     assert!(
         vcx.debug_bounds("win-blur-seg-2").is_none(),
         "permanent KeepOpen option must not appear in Settings"
     );
+    vcx.update(|_, cx| {
+        if let Some(settings) = workspace.read(cx).test_settings() {
+            settings.update(cx, |s, cx| {
+                s.test_set_product_policy(cbx_domain::ProductPolicy::ACTIVE);
+                cx.notify();
+            });
+        }
+    });
 
     // 7. Settings -> General & Paste exposes opt-in copy & paste sound cue switches (off by default).
     assert!(!runtime.config().snapshot_config().portable.sound_on_copy);

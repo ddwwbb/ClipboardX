@@ -103,6 +103,20 @@ fn counterexample_first_cli_toggle_after_minimized_start_expands_parked_capsule(
         Some((FloatingStage::FullPanel, true, true)),
         "an explicit summon must expose the mounted history without waiting for a fade"
     );
+    assert_eq!(
+        main_window_state(&ctrl, cx),
+        Some((FloatingStage::FullPanel, false)),
+        "the first CLI toggle must expose the full panel immediately"
+    );
+    if !docked {
+        // Under AutoHide / Lite, a freshly opened non-activating headless window has no OS key
+        // focus until activated; activate it here (mirroring macOS NSPanel key presentation) so
+        // settle checks steady-state visibility rather than headless blur dismissal.
+        let opened_handle = cx.update(|_| ctrl.borrow().active_window.as_ref().map(|(h, _)| *h));
+        if let Some(handle) = opened_handle {
+            let _ = cx.update(|cx| handle.update(cx, |_, window, _| window.activate_window()));
+        }
+    }
     settle(&ctrl, cx, 1_000);
     assert_eq!(
         main_window_state(&ctrl, cx),
@@ -251,6 +265,8 @@ fn minimized_start_keeps_workspace_unmounted_until_explicit_summon(cx: &mut Test
     runtime.config().update_config(|config| {
         config.portable.blur_behavior = cbx_domain::WindowBlurBehavior::DockRightCapsule;
     });
+    let docked = effective_blur_behavior(&runtime.config().snapshot_config())
+        == WindowBlurBehavior::DockRightCapsule;
     let controller = cx.update(|cx| {
         gpui_kit::init(cx);
         let controller = crate::ShellController::build(runtime.clone(), cx);
@@ -258,17 +274,29 @@ fn minimized_start_keeps_workspace_unmounted_until_explicit_summon(cx: &mut Test
         controller
     });
     cx.run_until_parked();
+    if !docked {
+        assert!(
+            controller.borrow().active_window.is_none(),
+            "Lite / AutoHide minimized startup must not allocate a floating capsule window"
+        );
+        cx.update(|cx| controller.borrow_mut().show_panel(cx));
+        cx.run_until_parked();
+    }
     let (window, view) = controller
         .borrow()
         .active_window
         .clone()
-        .expect("parked capsule");
+        .expect("mounted workspace window");
     cx.update(|cx| {
-        assert!(view.read(cx).test_is_mini_capsule_idle());
-        assert!(view.read(cx).history().is_none());
-        assert!(view.read(cx).settings_view().is_none());
-        assert!(cx.try_global::<cbx_ui_history::HistoryUndo>().is_none());
-        controller.borrow_mut().show_panel(cx);
+        if docked {
+            assert!(view.read(cx).test_is_mini_capsule_idle());
+            assert!(view.read(cx).history().is_none());
+            assert!(view.read(cx).settings_view().is_none());
+            assert!(cx.try_global::<cbx_ui_history::HistoryUndo>().is_none());
+            controller.borrow_mut().show_panel(cx);
+        } else {
+            assert!(view.read(cx).history().is_some());
+        }
     });
     cx.run_until_parked();
     for _ in 0..3 {

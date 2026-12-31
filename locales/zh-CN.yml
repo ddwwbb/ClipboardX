@@ -413,6 +413,7 @@ settings:
     paste_section_title: "粘贴与列表行为"
     tray_startup_section_title: "系统托盘与启动"
     window_capsule_section_title: "主窗弹出与悬浮胶囊"
+    window_section_title: "主窗弹出位置"
     hotkey_global_section_title: "全局快捷键（点击卡片录入）"
     hotkey_mechanism_section_title: "唤起触发机制"
     hotkey_cheatsheet_section_title: "内置面板快捷速查（只读）"

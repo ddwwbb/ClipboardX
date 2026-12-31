@@ -31,7 +31,8 @@ use std::time::Duration;
 use cbx_domain::CapturedHotkeyEvent;
 use cbx_domain::InstalledOcrPlugin;
 use cbx_domain::{
-    AppConfig, LayoutSpec, Locale, PlatformCapabilities, SelfUpdateStrategy, SettingsTab,
+    AppConfig, LayoutSpec, Locale, PlatformCapabilities, ProductPolicy, SelfUpdateStrategy,
+    SettingsTab,
 };
 use cbx_ui_primitives::{
     AppIcon, KitIcon, SettingsTypography, ThemePalette, app_icon, brand_app_icon,
@@ -62,6 +63,7 @@ use self::sync_card::{SyncInputEntities, build_sync_input_entities};
 pub struct SettingsView {
     pub(crate) ports: SettingsViewPorts,
     pub(crate) on_close: CloseCallback,
+    pub(crate) product_policy: ProductPolicy,
     focus_handle: FocusHandle,
     pub active_tab: SettingsTab,
     pub(crate) release_notes_expanded: bool,
@@ -312,6 +314,7 @@ impl SettingsView {
         Self {
             ports,
             on_close,
+            product_policy: ProductPolicy::ACTIVE,
             focus_handle,
             active_tab: SettingsTab::GeneralPaste,
             release_notes_expanded: false,
@@ -390,6 +393,11 @@ impl SettingsView {
     /// Transfers keyboard focus to the root settings view handle via the focus driver.
     pub fn focus_self(&self, window: &mut Window, cx: &mut App) {
         focus_raw_handle(&self.focus_handle, window, cx);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_set_product_policy(&mut self, policy: ProductPolicy) {
+        self.product_policy = policy;
     }
 
     /// Displays a transient floating notification pill anchored at the bottom of the Settings

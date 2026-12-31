@@ -116,11 +116,11 @@ pub use render_snapshot::{
 };
 pub use settings::{
     AppConfig, CapsuleExpandTrigger, HotkeyTriggerMode, ListItemStyle, LocalMachineConfig, Locale,
-    OcrLanguageStrategy, PasteActionMode, PortablePreferences, RenderPreference, RetentionPolicy,
-    SavedCapsule, SavedCapsuleAnchor, SettingsTab, SoundCue, UpdateChannel, VaultAuthOrigin,
-    VaultAuthTicket, VaultLockReason, VaultPolicyChangeOutcome, VaultTrustedUnlockOrigin,
-    VaultUnlockPolicy, WebDavSyncCadence, WindowBlurBehavior, WindowGeometryState,
-    WindowPopupPosition,
+    OcrLanguageStrategy, PasteActionMode, PortablePreferences, ProductPolicy, RenderPreference,
+    RetentionPolicy, SavedCapsule, SavedCapsuleAnchor, SettingsTab, SoundCue, UpdateChannel,
+    VaultAuthOrigin, VaultAuthTicket, VaultLockReason, VaultPolicyChangeOutcome,
+    VaultTrustedUnlockOrigin, VaultUnlockPolicy, WebDavSyncCadence, WindowBlurBehavior,
+    WindowGeometryState, WindowPopupPosition,
 };
 pub use shortcuts::{
     FOOTER_HINTS_DUAL, FOOTER_HINTS_SLIM, FooterHintSpec, PassivePanelKeyEvent, SHORTCUT_SPECS,
