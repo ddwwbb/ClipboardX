@@ -378,7 +378,7 @@ pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
         37,
         ("⌘+", "^+"),
         ("⌘+", "Ctrl++"),
-        false,
+        true,
         false,
     ),
     spec(
@@ -386,7 +386,7 @@ pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
         38,
         ("⌘-", "^-"),
         ("⌘-", "Ctrl+-"),
-        false,
+        true,
         false,
     ),
     spec(
@@ -394,7 +394,7 @@ pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
         39,
         ("⌘0", "^0"),
         ("⌘0", "Ctrl+0"),
-        false,
+        true,
         false,
     ),
 ];

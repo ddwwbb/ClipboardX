@@ -523,6 +523,14 @@ impl HistoryPanel {
             ShortcutAction::FontScaleIncrease
             | ShortcutAction::FontScaleDecrease
             | ShortcutAction::FontScaleReset => {
+                // Passive delivery can arrive before the deferred query catches up to the editor.
+                if self.is_subform_focused(window, cx)
+                    || self.has_active_ime_composition(cx)
+                    || !self.search_input.read(cx).value().is_empty()
+                    || !self.search_query.is_empty()
+                {
+                    return false;
+                }
                 let mut next_pct = AppConfig::FONT_SCALE_DEFAULT;
                 self.ports.config().update_config(|c| {
                     next_pct = match action {

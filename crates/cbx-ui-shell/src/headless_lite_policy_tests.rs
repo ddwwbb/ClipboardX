@@ -355,6 +355,41 @@ fn independent_font_scale_controls_and_shortcuts_adjust_without_resizing_window(
         runtime.config().snapshot_config().effective_dual_width(),
         initial_dual_w
     );
+    let chords = if runtime.shell().capabilities().primary_modifier_is_command {
+        ["cmd-=", "cmd-+", "cmd--", "cmd-0"]
+    } else {
+        ["ctrl-=", "ctrl-+", "ctrl--", "ctrl-0"]
+    };
+    click_debug_selector(&mut vcx, "topbar-search-box", Modifiers::none());
+    redraw_headless(&mut vcx);
+    vcx.simulate_input("f");
+    vcx.run_until_parked();
+    assert!(vcx.update(|window, cx| history.read(cx).test_is_search_focused(window, cx)));
+    assert_eq!(
+        vcx.read(|cx| history.read(cx).test_search_query_str().to_owned()),
+        "f"
+    );
+    let scale = || {
+        runtime
+            .config()
+            .snapshot_config()
+            .normalized_font_scale_percent()
+    };
+    for chord in chords {
+        vcx.simulate_keystrokes(chord);
+        assert_eq!(scale(), 110, "{chord} must yield to search");
+    }
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    click_debug_selector(&mut vcx, "topbar-search-box", Modifiers::none());
+    redraw_headless(&mut vcx);
+    for (chord, expected) in chords.into_iter().zip([115, 120, 115, 100]) {
+        vcx.simulate_keystrokes(chord);
+        assert_eq!(scale(), expected, "{chord} in empty search");
+    }
+    vcx.simulate_keystrokes(chords[0]);
+    vcx.simulate_keystrokes(chords[0]);
+    assert_eq!(scale(), 110);
 
     vcx.update(|window, cx| {
         history.update(cx, |panel, cx| {
