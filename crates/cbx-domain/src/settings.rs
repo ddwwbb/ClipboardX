@@ -56,11 +56,12 @@ pub enum SoundCue {
 /// Compile-time product capability policy distinguishing the full edition from Lite.
 ///
 /// Lite turns off floating edge capsule docking, built-in password vault UI/navigation, screen
-/// color picker entry points, and in-app updater UI / background checks / downloads while keeping
+/// color picker entry points, the Color tab, and in-app updater UI / checks / downloads while keeping
 /// all 24 workspace crates, stored user data (`vault.db`, WebDAV credentials), color text
 /// recognition (`SmartSubtype::Color`), `RememberLast` window geometry, and startup recovery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProductPolicy {
+    pub(crate) history_tabs: &'static [crate::FilterTab],
     pub floating_capsule_enabled: bool,
     pub password_vault_enabled: bool,
     pub screen_color_picker_enabled: bool,
@@ -69,6 +70,7 @@ pub struct ProductPolicy {
 
 impl ProductPolicy {
     pub const FULL: Self = Self {
+        history_tabs: crate::FilterTab::ALL_FULL,
         floating_capsule_enabled: true,
         password_vault_enabled: true,
         screen_color_picker_enabled: true,
@@ -76,6 +78,7 @@ impl ProductPolicy {
     };
 
     pub const LITE: Self = Self {
+        history_tabs: crate::FilterTab::ALL_LITE,
         floating_capsule_enabled: false,
         password_vault_enabled: false,
         screen_color_picker_enabled: false,

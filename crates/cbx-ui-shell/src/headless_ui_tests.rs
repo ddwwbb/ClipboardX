@@ -290,9 +290,11 @@ fn workspace_headless_renders_history_filters_search_and_settings(cx: &mut TestA
     );
     assert_eq!(vcx.read(|cx| history.read(cx).test_visible_row_count()), 1);
 
-    // Filter by Color tab -> only hex color item remains.
     vcx.update(|window, cx| {
-        history.update(cx, |h, cx| h.test_switch_filter_tab(FilterTab::Color, cx));
+        history.update(cx, |h, cx| {
+            h.test_set_product_policy(cbx_domain::ProductPolicy::FULL);
+            h.test_switch_filter_tab(FilterTab::Color, cx);
+        });
         let _ = window.draw(cx);
     });
     vcx.run_until_parked();
@@ -301,7 +303,7 @@ fn workspace_headless_renders_history_filters_search_and_settings(cx: &mut TestA
     // Switch back to All and run search query -> matches Chinese text entry.
     vcx.update(|window, cx| {
         history.update(cx, |h, cx| {
-            h.test_switch_filter_tab(FilterTab::All, cx);
+            h.test_set_product_policy(cbx_domain::ProductPolicy::LITE);
             h.test_set_search_query("无头", cx);
         });
         let _ = window.draw(cx);

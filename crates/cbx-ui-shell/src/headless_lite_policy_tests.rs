@@ -69,15 +69,15 @@ fn lite_policy_hides_password_vault_ui_navigation_and_shortcuts_while_preserving
     redraw_headless(&mut vcx);
     let history = vcx.read(|cx| workspace.read(cx).test_history());
 
-    // 1. Filter bar hides Accounts and keeps the 7 non-vault tabs (including Color).
+    // 1. The Lite filter bar omits both Accounts and Color.
     assert!(vcx.debug_bounds("tab-filter.accounts").is_none());
+    assert!(vcx.debug_bounds("tab-filter.color").is_none());
     for visible_key in [
         "tab-filter.all",
         "tab-filter.favorites",
         "tab-filter.text",
         "tab-filter.image",
         "tab-filter.code",
-        "tab-filter.color",
         "tab-filter.files",
     ] {
         assert!(
@@ -105,10 +105,17 @@ fn lite_policy_hides_password_vault_ui_navigation_and_shortcuts_while_preserving
         });
     });
 
-    // 3. Cycling forward across all 7 tabs never lands on Accounts.
+    // 3. Keyboard navigation follows the visible strip.
     vcx.update(|window, cx| {
         history.update(cx, |panel, cx| {
-            for _ in 0..7 {
+            for expected in [
+                FilterTab::Favorites,
+                FilterTab::Text,
+                FilterTab::Image,
+                FilterTab::Code,
+                FilterTab::Files,
+                FilterTab::All,
+            ] {
                 assert!(panel.dispatch_shortcut_action(
                     ShortcutAction::NextFilterTab,
                     false,
@@ -116,9 +123,8 @@ fn lite_policy_hides_password_vault_ui_navigation_and_shortcuts_while_preserving
                     window,
                     cx
                 ));
-                assert_ne!(panel.test_active_tab(), FilterTab::Accounts);
+                assert_eq!(panel.test_active_tab(), expected);
             }
-            assert_eq!(panel.test_active_tab(), FilterTab::All);
         });
     });
 
@@ -196,16 +202,17 @@ fn lite_policy_disables_screen_color_picker_entry_while_keeping_color_text_recog
     click_debug_selector(&mut vcx, "topbar-toolbox-btn", Modifiers::none());
     redraw_headless(&mut vcx);
 
-    // 2. Color text detection and FilterTab::Color continue to work identically.
+    // 2. A previously selected Color tab falls back to All without losing color recognition.
     vcx.update(|window, cx| {
         history.update(cx, |panel, cx| {
             panel.test_switch_filter_tab(FilterTab::Color, cx);
+            assert_eq!(panel.test_active_tab(), FilterTab::All);
         });
         let _ = window.draw(cx);
     });
     vcx.run_until_parked();
     redraw_headless(&mut vcx);
-    assert_eq!(vcx.read(|cx| history.read(cx).test_visible_row_count()), 1);
+    assert_eq!(vcx.read(|cx| history.read(cx).test_visible_row_count()), 2);
     let first = vcx
         .read(|cx| history.read(cx).test_first_clip_summary())
         .expect("color clip summary");

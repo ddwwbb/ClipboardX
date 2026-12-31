@@ -261,7 +261,7 @@ pub fn resolve_vault_monogram(title: &str) -> (String, BadgeTone) {
 
 /// Top filter strip tabs driving dual-pane, slim-pane, and search query prefixes.
 ///
-/// Both dual-pane (`700x440`) and slim-pane (`336x440`) views share the full 8-tab track.
+/// Dual-pane and slim-pane views share the same product-specific tab order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum FilterTab {
@@ -288,32 +288,27 @@ impl FilterTab {
         Self::Files,
     ];
 
-    pub const ALL_WITHOUT_ACCOUNTS: &'static [Self] = &[
+    pub(crate) const ALL_LITE: &'static [Self] = &[
         Self::All,
         Self::Favorites,
         Self::Text,
         Self::Image,
         Self::Code,
-        Self::Color,
         Self::Files,
     ];
 
     /// Ordered filter tabs visible under `policy`.
     pub const fn visible_tabs(policy: crate::ProductPolicy) -> &'static [Self] {
-        if policy.password_vault_enabled {
-            Self::ALL_FULL
-        } else {
-            Self::ALL_WITHOUT_ACCOUNTS
-        }
+        policy.history_tabs
     }
 
     /// Returns `true` when this filter tab is enabled under `policy`.
-    pub const fn is_enabled(self, policy: crate::ProductPolicy) -> bool {
-        !matches!(self, Self::Accounts) || policy.password_vault_enabled
+    pub fn is_enabled(self, policy: crate::ProductPolicy) -> bool {
+        Self::visible_tabs(policy).contains(&self)
     }
 
     /// Falls back to [`Self::All`] when this filter tab is disabled under `policy`.
-    pub const fn normalize_for_policy(self, policy: crate::ProductPolicy) -> Self {
+    pub fn normalize_for_policy(self, policy: crate::ProductPolicy) -> Self {
         if self.is_enabled(policy) {
             self
         } else {
@@ -323,10 +318,9 @@ impl FilterTab {
 
     /// Zero-based display order index within [`Self::visible_tabs(policy)`].
     pub fn display_index(self, policy: crate::ProductPolicy) -> usize {
-        let normalized = self.normalize_for_policy(policy);
         Self::visible_tabs(policy)
             .iter()
-            .position(|&candidate| candidate == normalized)
+            .position(|&candidate| candidate == self)
             .unwrap_or(0)
     }
 

@@ -20,31 +20,24 @@ fn filter_tabs_define_unified_eight_tab_track() {
 }
 
 #[test]
-fn lite_policy_hides_accounts_tab_and_cycles_seven_tabs() {
+fn lite_filter_tabs_skip_accounts_and_color_in_both_directions() {
+    use FilterTab::{Accounts, All, Code, Color, Favorites, Files, Image, Text};
     let lite = crate::ProductPolicy::LITE;
     let full = crate::ProductPolicy::FULL;
     let visible = FilterTab::visible_tabs(lite);
-    assert_eq!(visible.len(), 7);
-    assert!(!visible.contains(&FilterTab::Accounts));
-    assert!(visible.contains(&FilterTab::Color));
-    assert!(!FilterTab::Accounts.is_enabled(lite));
-    assert_eq!(
-        FilterTab::Accounts.normalize_for_policy(lite),
-        FilterTab::All
-    );
-    assert!(FilterTab::Accounts.is_enabled(full));
-    assert_eq!(
-        FilterTab::Favorites.next_for_policy(lite),
-        FilterTab::Text,
-        "Lite tab cycling must skip Accounts"
-    );
-    assert_eq!(FilterTab::Text.prev_for_policy(lite), FilterTab::Favorites);
-    let mut cursor = FilterTab::All;
-    for _ in 0..7 {
-        cursor = cursor.next_for_policy(lite);
-        assert_ne!(cursor, FilterTab::Accounts);
+    assert_eq!(visible, &[All, Favorites, Text, Image, Code, Files]);
+    for hidden in [Accounts, Color] {
+        assert!(!hidden.is_enabled(lite));
+        assert_eq!(hidden.normalize_for_policy(lite), All);
+        assert!(hidden.is_enabled(full));
     }
-    assert_eq!(cursor, FilterTab::All);
+    for (index, &tab) in visible.iter().enumerate() {
+        let next = visible[(index + 1) % visible.len()];
+        assert_eq!(tab.display_index(lite), index);
+        assert_eq!(tab.next_for_policy(lite), next);
+        assert_eq!(next.prev_for_policy(lite), tab);
+    }
+    assert_eq!(Code.next_for_policy(full), Color);
 }
 
 #[test]
