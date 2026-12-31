@@ -741,3 +741,55 @@ fn actor_shrink_memory_then_propagates_idle_timeout_and_runs_after_hook()
     assert!(!actor.snapshot_handle().load_full().vault_unlocked);
     Ok(())
 }
+
+#[test]
+fn actor_expire_vault_if_timed_out_preserves_concurrent_manual_lock_reason()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDirGuard::new("actor-timeout-sweep-race")?;
+    let blobs = Arc::new(BlobStore::new(dir.path().join("blobs"))?);
+    let store = HistoryStore::open(&dir.path().join("history.db"), blobs)?;
+    let vault_store = VaultStore::new(dir.path().join("vault.db"));
+    vault_store.set_lock_config(VaultUnlockPolicy::PromptWithTimeout, 15);
+    vault_store.init_with_passphrase(b"SweepRacePass#2026", None)?;
+    let vault_service = VaultService::new(
+        vault_store.clone(),
+        Arc::new(OsSecretStore::local_file_only(dir.path().to_path_buf())),
+    );
+    let mut cfg = AppConfig::default();
+    cfg.local.vault_unlock_policy = VaultUnlockPolicy::PromptWithTimeout;
+    cfg.local.vault_timeout_minutes = 15;
+    let engine =
+        CoreEngine::new_for_policy(cbx_domain::ProductPolicy::FULL, store, vault_service, cfg)?;
+    let epoch_before = engine.current_snapshot().vault_epoch;
+    let actor = cbx_engine::CoreEngineActor::spawn(engine)?;
+
+    // 1. Consistent epoch: timeout sweep bumps epoch once and records IdleTimeout.
+    vault_store.lock();
+    assert!(actor.expire_vault_if_timed_out()?);
+    assert_eq!(
+        actor.vault_lock_reason(),
+        cbx_domain::VaultLockReason::IdleTimeout
+    );
+    let after_timeout = actor.snapshot_handle().load_full();
+    assert!(!after_timeout.vault_unlocked);
+    assert!(after_timeout.vault_epoch > epoch_before);
+
+    // 2. Concurrent ManualUserLock bumped vault_epoch before sweep won: preserve ManualUserLock
+    //    and do not double-bump the epoch.
+    actor.unlock_vault_with_passphrase(b"SweepRacePass#2026", false)?;
+    assert!(actor.snapshot_handle().load_full().vault_unlocked);
+    let _ = actor.lock_vault_with_reason_receipt(cbx_domain::VaultLockReason::ManualUserLock);
+    let revoked_epoch = actor.snapshot_handle().gate().current_epochs().vault;
+    vault_store.lock();
+    assert!(!actor.expire_vault_if_timed_out()?);
+    assert_eq!(
+        actor.vault_lock_reason(),
+        cbx_domain::VaultLockReason::ManualUserLock
+    );
+    assert_eq!(
+        actor.snapshot_handle().gate().current_epochs().vault,
+        revoked_epoch
+    );
+    assert!(!actor.snapshot_handle().load_full().vault_unlocked);
+    Ok(())
+}

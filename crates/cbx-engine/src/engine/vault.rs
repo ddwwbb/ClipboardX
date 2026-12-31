@@ -95,19 +95,37 @@ impl CoreEngine {
     /// Passively checks whether the active vault session has timed out, zeroing its DEK and
     /// publishing a locked snapshot immediately when an unlocked session transitions to locked.
     pub fn expire_vault_if_timed_out(&mut self) -> Result<bool, ClipboardXError> {
+        Ok(self.expire_vault_if_timed_out_epoch()?.is_some())
+    }
+
+    /// Same as [`Self::expire_vault_if_timed_out`], returning the bumped `VaultEpoch` only when
+    /// this sweep won the transition (not when a concurrent revocation already bumped the epoch).
+    pub(crate) fn expire_vault_if_timed_out_epoch(
+        &mut self,
+    ) -> Result<Option<cbx_domain::VaultEpoch>, ClipboardXError> {
         let expired = self.vault.expire_if_timed_out();
-        if expired || (self.snapshot_cell.load().vault_unlocked && !self.vault.is_unlocked()) {
-            self.revocation_gate.bump_vault_epoch();
-            self.clear_vault_rows_cache();
-            if self.ui_visible {
-                self.apply_effects(MutationEffects::VAULT_AND_SNAPSHOT)?;
-            } else {
-                self.store_standby_snapshot();
-                self.publish_first_screen_projection_inner(true);
-            }
-            return Ok(true);
+        let prior = self.snapshot_cell.load();
+        let raw_unlocked = self.vault.is_unlocked();
+        if !(expired || (prior.vault_unlocked && !raw_unlocked)) {
+            return Ok(None);
         }
-        Ok(false)
+        let gate = std::sync::Arc::clone(&self.revocation_gate);
+        let bumped_epoch = gate.with_vault_transition_lock(|| {
+            let current_epoch = gate.current_epochs().vault;
+            if prior.vault_epoch != current_epoch {
+                None
+            } else {
+                Some(gate.bump_vault_epoch())
+            }
+        });
+        self.clear_vault_rows_cache();
+        if self.ui_visible {
+            self.apply_effects(MutationEffects::VAULT_AND_SNAPSHOT)?;
+        } else {
+            self.store_standby_snapshot();
+            self.publish_first_screen_projection_inner(true);
+        }
+        Ok(bumped_epoch)
     }
 
     pub(crate) fn try_unlock_vault_trusted_raw(&mut self) -> Result<bool, ClipboardXError> {

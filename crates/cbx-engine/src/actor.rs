@@ -717,14 +717,7 @@ impl CoreEngineActor {
         let control_state = Arc::clone(&self.control_state);
         self.send_background_task(64, move |e| {
             if let Some(expired_epoch) = e.shrink_memory_with_expiry() {
-                let handle = e.snapshot_handle();
-                handle.gate().with_vault_transition_lock(|| {
-                    if handle.gate().current_epochs().vault == expired_epoch {
-                        control_state.request_lock_vault_with_reason(
-                            cbx_domain::VaultLockReason::IdleTimeout,
-                        );
-                    }
-                });
+                record_idle_timeout_if_current(e, &control_state, expired_epoch);
             }
             after();
         })
@@ -1121,6 +1114,19 @@ fn estimate_captured_event_bytes(event: &CapturedClipboardEvent) -> usize {
         total = total.saturating_add(name.capacity());
     }
     total
+}
+
+pub(crate) fn record_idle_timeout_if_current(
+    engine: &CoreEngine,
+    control_state: &PendingControlState,
+    expired_epoch: cbx_domain::VaultEpoch,
+) {
+    let handle = engine.snapshot_handle();
+    handle.gate().with_vault_transition_lock(|| {
+        if handle.gate().current_epochs().vault == expired_epoch {
+            control_state.request_lock_vault_with_reason(cbx_domain::VaultLockReason::IdleTimeout);
+        }
+    });
 }
 
 fn drain_pending_lock_vault(engine: &mut CoreEngine, control_state: &PendingControlState) {

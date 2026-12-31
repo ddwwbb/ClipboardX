@@ -543,12 +543,11 @@ impl CoreEngineActor {
     pub fn expire_vault_if_timed_out(&self) -> Result<bool, ClipboardXError> {
         let control_state = Arc::clone(&self.control_state);
         self.exec(move |engine| {
-            let expired = engine.expire_vault_if_timed_out()?;
-            if expired {
-                let _gen =
-                    control_state.request_lock_vault_with_reason(VaultLockReason::IdleTimeout);
+            let expired_epoch = engine.expire_vault_if_timed_out_epoch()?;
+            if let Some(epoch) = expired_epoch {
+                crate::actor::record_idle_timeout_if_current(engine, &control_state, epoch);
             }
-            Ok(expired)
+            Ok(expired_epoch.is_some())
         })
     }
 
