@@ -124,11 +124,48 @@ impl CoreEngine {
         hot_soft_cap: usize,
         wakeup: Option<EngineWakeup>,
     ) -> Result<Self, ClipboardXError> {
+        Self::with_options_for_policy(
+            cbx_domain::ProductPolicy::ACTIVE,
+            store,
+            vault,
+            config,
+            hot_soft_cap,
+            wakeup,
+        )
+    }
+
+    pub fn new_for_policy(
+        policy: cbx_domain::ProductPolicy,
+        store: HistoryStore,
+        vault: VaultService,
+        config: AppConfig,
+    ) -> Result<Self, ClipboardXError> {
+        Self::with_options_for_policy(
+            policy,
+            store,
+            vault,
+            config,
+            DEFAULT_HOT_INDEX_SOFT_CAP,
+            None,
+        )
+    }
+
+    pub fn with_options_for_policy(
+        policy: cbx_domain::ProductPolicy,
+        store: HistoryStore,
+        mut vault: VaultService,
+        config: AppConfig,
+        hot_soft_cap: usize,
+        wakeup: Option<EngineWakeup>,
+    ) -> Result<Self, ClipboardXError> {
+        vault.enabled = policy.password_vault_enabled;
         vault.set_lock_config(
             config.local.vault_unlock_policy,
             config.local.vault_timeout_minutes,
         );
-        if config.local.vault_unlock_policy == VaultUnlockPolicy::TrustedDeviceNoPrompt {
+        if vault.enabled
+            && config.local.vault_unlock_policy == VaultUnlockPolicy::TrustedDeviceNoPrompt
+        {
             let _ = vault.try_unlock_trusted(config.local.vault_unlock_policy);
         }
 

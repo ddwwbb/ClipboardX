@@ -58,7 +58,12 @@ fn matrix_create_edit_pin_batch_delete_undo_vault_and_sync_enforce_five_state_re
     let dir = TempDirGuard::new("w02_matrix_all_ops")?;
     let db_path = dir.path().join("history.db");
     let (store, vault) = open_services(dir.path())?;
-    let mut engine = CoreEngine::new(store.clone(), vault, AppConfig::default())?;
+    let mut engine = CoreEngine::new_for_policy(
+        cbx_domain::ProductPolicy::FULL,
+        store.clone(),
+        vault,
+        AppConfig::default(),
+    )?;
     let _ = engine.set_ui_visible(true);
     let ds = engine.snapshot_handle().load_full().dataset_epoch;
 
@@ -445,7 +450,7 @@ proptest::proptest! {
             .map_err(|e| proptest::test_runner::TestCaseError::fail(e.to_string()))?;
         let (store, vault) = open_services(dir.path())
             .map_err(|e| proptest::test_runner::TestCaseError::fail(e.to_string()))?;
-        let mut engine = CoreEngine::new(store.clone(), vault, AppConfig::default())
+        let mut engine = CoreEngine::new_for_policy(cbx_domain::ProductPolicy::FULL,store.clone(), vault, AppConfig::default())
             .map_err(|e| proptest::test_runner::TestCaseError::fail(e.to_string()))?;
         let ds = engine.snapshot_handle().load_full().dataset_epoch;
 

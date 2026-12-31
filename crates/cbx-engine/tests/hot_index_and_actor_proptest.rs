@@ -442,7 +442,14 @@ fn actor_concurrent_commands_publish_password_free_snapshots_and_load_vault_secr
         }
     });
 
-    let engine = CoreEngine::with_options(service, vault, config, 64, Some(wakeup))?;
+    let engine = CoreEngine::with_options_for_policy(
+        cbx_domain::ProductPolicy::FULL,
+        service,
+        vault,
+        config,
+        64,
+        Some(wakeup),
+    )?;
     let actor = CoreEngineActor::spawn(engine)?;
     let reader_handle = actor.snapshot_handle();
 

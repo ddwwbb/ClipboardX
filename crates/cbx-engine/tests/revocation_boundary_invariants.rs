@@ -33,7 +33,12 @@ fn text_event(text: &str, ts_ms: i64) -> CapturedClipboardEvent {
 fn rev01_stale_unlocked_snapshot_must_never_be_restamped_to_newer_vault_epoch() -> TestResult {
     let dir = TempDirGuard::new("rev01_vault_restamp")?;
     let (history, vault) = open_services(dir.path())?;
-    let engine = CoreEngine::new(history, vault, AppConfig::default())?;
+    let engine = CoreEngine::new_for_policy(
+        cbx_domain::ProductPolicy::FULL,
+        history,
+        vault,
+        AppConfig::default(),
+    )?;
     let actor = CoreEngineActor::spawn(engine)?;
     let handle = actor.snapshot_handle();
 

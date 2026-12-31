@@ -52,6 +52,7 @@ pub enum EngineCommand {
 /// from SQLite locks while offering lock-free [`SnapshotReadHandle`] reads and typed RPC helpers.
 #[derive(Clone)]
 pub struct CoreEngineActor {
+    vault_enabled: bool,
     pub(crate) control_tx: Sender<ControlCommand>,
     pub(crate) work_tx: Arc<ArcSwapOption<Sender<WorkEnvelope>>>,
     pub(crate) accounting: Arc<EngineQueueAccounting>,
@@ -67,6 +68,16 @@ pub struct CoreEngineActor {
 }
 
 impl CoreEngineActor {
+    pub fn vault_enabled(&self) -> bool {
+        self.vault_enabled
+    }
+    pub fn require_vault(&self) -> Result<(), ClipboardXError> {
+        if self.vault_enabled {
+            Ok(())
+        } else {
+            Err(StorageError::VaultLocked.into())
+        }
+    }
     /// Spawns a dedicated background worker thread owning `engine` with default queue limits.
     pub fn spawn(engine: CoreEngine) -> Result<Self, ClipboardXError> {
         Self::spawn_with_limits(engine, EngineQueueLimits::default())
@@ -78,6 +89,7 @@ impl CoreEngineActor {
         engine: CoreEngine,
         limits: EngineQueueLimits,
     ) -> Result<Self, ClipboardXError> {
+        let vault_enabled = engine.vault().enabled;
         let snapshot = engine.snapshot_handle();
         let visibility = Arc::new(VisibilityCoalescer::new(engine.is_ui_visible()));
         let accounting = Arc::new(EngineQueueAccounting::new(limits));
@@ -105,6 +117,7 @@ impl CoreEngineActor {
                 )))
             })?;
         Ok(Self {
+            vault_enabled,
             control_tx,
             work_tx: Arc::new(ArcSwapOption::from_pointee(work_tx)),
             accounting,

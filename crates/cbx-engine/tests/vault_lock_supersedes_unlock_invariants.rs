@@ -40,7 +40,7 @@ fn spawn_actor_with_vault(
     let (store, vault) = open_services(dir.path())?;
     let mut cfg = AppConfig::default();
     cfg.local.vault_unlock_policy = policy;
-    let engine = CoreEngine::new(store, vault, cfg)?;
+    let engine = CoreEngine::new_for_policy(cbx_domain::ProductPolicy::FULL, store, vault, cfg)?;
     let actor = CoreEngineActor::spawn_with_limits(engine, limits)?;
     Ok((dir, actor))
 }
@@ -302,7 +302,12 @@ fn in_flight_lock_at_every_stage_including_init_prevents_stale_session_and_repor
 
         // Cold reopen verifies the persisted vault exists and unlocks cleanly with the new passphrase.
         let (store2, vault2) = open_services(dir.path())?;
-        let engine2 = CoreEngine::new(store2, vault2, AppConfig::default())?;
+        let engine2 = CoreEngine::new_for_policy(
+            cbx_domain::ProductPolicy::FULL,
+            store2,
+            vault2,
+            AppConfig::default(),
+        )?;
         let actor2 = CoreEngineActor::spawn(engine2)?;
         assert!(!actor2.current_snapshot().vault_unlocked);
         let unlocked = actor2.unlock_vault_with_passphrase_checked(b"init-durable-pass", false)?;
@@ -527,7 +532,12 @@ fn independent_readers_observe_zero_post_lock_readable_window_and_attach_passphr
 
         // Cold reopen confirms original passphrase remained untouched.
         let (store2, vault2) = open_services(dir.path())?;
-        let engine2 = CoreEngine::new(store2, vault2, AppConfig::default())?;
+        let engine2 = CoreEngine::new_for_policy(
+            cbx_domain::ProductPolicy::FULL,
+            store2,
+            vault2,
+            AppConfig::default(),
+        )?;
         let actor2 = CoreEngineActor::spawn(engine2)?;
         assert!(
             actor2

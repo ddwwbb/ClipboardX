@@ -373,7 +373,8 @@ fn workspace_headless_renders_history_filters_search_and_settings(cx: &mut TestA
 fn workspace_headless_vault_lock_screen_enforces_lock_and_unlocks(cx: &mut TestAppContext) {
     let _serial_guard = acquire_headless_ui_test_lock();
     let dir = IsolatedTestDir::new("vault");
-    let runtime = build_test_runtime(&dir).expect("bootstrap isolated runtime");
+    let runtime = cbx_host::runtime::AppRuntime::new_for_full_vault_test(dir.path())
+        .expect("bootstrap isolated runtime");
     let pass = Zeroizing::new("StrongVaultPass!2026".to_owned());
 
     let init_res = runtime

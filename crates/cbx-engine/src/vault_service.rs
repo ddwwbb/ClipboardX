@@ -18,6 +18,7 @@ use zeroize::Zeroizing;
 /// passphrase lifecycle, and pinyin-indexed credential search.
 #[derive(Clone)]
 pub struct VaultService {
+    pub(crate) enabled: bool,
     store: VaultStore,
     secret_store: Arc<dyn SecretStore>,
 }
@@ -27,49 +28,69 @@ impl VaultService {
         Self {
             store,
             secret_store,
+            enabled: true,
+        }
+    }
+
+    fn require_enabled(&self) -> Result<(), ClipboardXError> {
+        if self.enabled {
+            Ok(())
+        } else {
+            Err(StorageError::VaultLocked.into())
         }
     }
 
     pub fn exists(&self) -> bool {
-        self.store.exists()
+        self.enabled && self.store.exists()
     }
 
     pub fn has_passphrase_envelope(&self) -> bool {
-        self.store.has_passphrase_envelope()
+        self.enabled && self.store.has_passphrase_envelope()
     }
 
     pub fn set_lock_config(&self, policy: VaultUnlockPolicy, timeout_minutes: u32) -> bool {
-        self.store.set_lock_config(policy, timeout_minutes)
+        self.enabled && self.store.set_lock_config(policy, timeout_minutes)
     }
 
     pub fn expire_if_timed_out(&self) -> bool {
-        self.store.expire_if_timed_out()
+        self.enabled && self.store.expire_if_timed_out()
     }
 
     pub fn is_unlocked(&self) -> bool {
-        self.store.is_unlocked()
+        self.enabled && self.store.is_unlocked()
     }
 
     pub fn remaining_unlock_seconds(&self) -> Option<u64> {
-        self.store.remaining_unlock_seconds()
+        if self.enabled {
+            self.store.remaining_unlock_seconds()
+        } else {
+            None
+        }
     }
 
     /// Locks the vault and notifies registered session sync hooks.
     pub fn lock(&self) {
-        self.store.lock();
+        if self.enabled {
+            self.store.lock();
+        }
     }
 
     pub fn shrink_memory(&self) {
-        self.store.shrink_memory();
+        if self.enabled {
+            self.store.shrink_memory();
+        }
     }
 
     pub fn checkpoint_wal_passive(&self) {
-        self.store.checkpoint_wal_passive();
+        if self.enabled {
+            self.store.checkpoint_wal_passive();
+        }
     }
 
     /// Attempts silent unlock of an already-initialized vault when policy is `TrustedDeviceNoPrompt`.
     /// Returns `Ok(true)` if unlocked silently, `Ok(false)` if uninitialized or a passphrase is required.
     pub fn try_unlock_trusted(&self, policy: VaultUnlockPolicy) -> Result<bool, ClipboardXError> {
+        self.require_enabled()?;
         if policy != VaultUnlockPolicy::TrustedDeviceNoPrompt {
             return Ok(false);
         }
@@ -78,6 +99,7 @@ impl VaultService {
 
     /// Verifies the existing credential for an explicit trusted-policy change.
     pub(crate) fn try_unlock_cached(&self) -> Result<bool, ClipboardXError> {
+        self.require_enabled()?;
         match self.store.unlock_trusted(&*self.secret_store) {
             Ok(()) => Ok(true),
             Err(StorageError::VaultLocked) => Ok(false),
@@ -92,6 +114,7 @@ impl VaultService {
         passphrase: &[u8],
         cache_trusted: bool,
     ) -> Result<(), ClipboardXError> {
+        self.require_enabled()?;
         if self.store.exists() && !self.store.has_passphrase_envelope() {
             self.store.attach_passphrase_via_trusted(
                 passphrase,
@@ -107,6 +130,7 @@ impl VaultService {
 
     /// Resets an unrecoverable or key-mismatched vault database and envelope so it can be recreated.
     pub fn reset_vault(&self) -> Result<(), ClipboardXError> {
+        self.require_enabled()?;
         self.store.reset_vault(&*self.secret_store)?;
         Ok(())
     }
@@ -119,6 +143,7 @@ impl VaultService {
         passphrase: &[u8],
         cache_trusted: bool,
     ) -> Result<(), ClipboardXError> {
+        self.require_enabled()?;
         self.store.unlock_with_passphrase(passphrase)?;
         if cache_trusted && let Err(err) = self.store.enable_trusted_cache(&*self.secret_store) {
             self.store.lock();
@@ -129,12 +154,14 @@ impl VaultService {
 
     /// Enables trusted passwordless unlock for an already unlocked vault session.
     pub fn enable_trusted_while_unlocked(&self) -> Result<(), ClipboardXError> {
+        self.require_enabled()?;
         self.store.enable_trusted_cache(&*self.secret_store)?;
         Ok(())
     }
 
     /// Clears trusted DEK from the OS keyring when switching back to passphrase prompt policies.
     pub fn clear_trusted_cache(&self) -> Result<(), ClipboardXError> {
+        self.require_enabled()?;
         self.secret_store.clear_vault_trusted_dek()?;
         Ok(())
     }
@@ -145,6 +172,7 @@ impl VaultService {
         enable: bool,
         commit: impl FnOnce() -> Result<Option<T>, ClipboardXError>,
     ) -> Result<Option<T>, ClipboardXError> {
+        self.require_enabled()?;
         let previous: Option<Zeroizing<Vec<u8>>> = self.secret_store.load_vault_trusted_dek()?;
         let changed = if enable {
             self.enable_trusted_while_unlocked()
@@ -175,11 +203,13 @@ impl VaultService {
     }
 
     pub fn change_passphrase(&self, current: &[u8], next: &[u8]) -> Result<(), ClipboardXError> {
+        self.require_enabled()?;
         self.store.change_passphrase(current, next)?;
         Ok(())
     }
 
     pub fn attach_passphrase_while_unlocked(&self, next: &[u8]) -> Result<(), ClipboardXError> {
+        self.require_enabled()?;
         self.store.attach_passphrase_while_unlocked(next)?;
         Ok(())
     }
@@ -187,6 +217,7 @@ impl VaultService {
     /// Lists password-free vault row metadata inside the unlocked vault without selecting
     /// the `password` column, passively enforcing session timeout without extending expiration.
     pub fn list_row_metas(&self, query: &str) -> Result<Vec<VaultRowMeta>, ClipboardXError> {
+        self.require_enabled()?;
         Ok(self.store.list_row_metas(query)?)
     }
 
@@ -196,6 +227,7 @@ impl VaultService {
         &self,
         id: VaultEntryId,
     ) -> Result<VaultSecretDetail, ClipboardXError> {
+        self.require_enabled()?;
         Ok(self.store.get_secret_detail(id)?)
     }
 
@@ -205,14 +237,17 @@ impl VaultService {
         &self,
         id: VaultEntryId,
     ) -> Result<VaultSecretDetail, ClipboardXError> {
+        self.require_enabled()?;
         Ok(self.store.get_secret_detail_passive(id)?)
     }
 
     pub fn export_all_entries(&self) -> Result<Vec<VaultEntry>, ClipboardXError> {
+        self.require_enabled()?;
         Ok(self.store.export_all_entries()?)
     }
 
     pub fn create_entry(&self, draft: &VaultEntryDraft) -> Result<VaultEntryId, ClipboardXError> {
+        self.require_enabled()?;
         let pinyin_idx = build_pinyin_index(&format!(
             "{} {} {}",
             draft.title, draft.login_url, draft.note
@@ -225,6 +260,7 @@ impl VaultService {
         id: VaultEntryId,
         draft: &VaultEntryDraft,
     ) -> Result<(), ClipboardXError> {
+        self.require_enabled()?;
         let pinyin_idx = build_pinyin_index(&format!(
             "{} {} {}",
             draft.title, draft.login_url, draft.note
@@ -233,10 +269,12 @@ impl VaultService {
     }
 
     pub fn toggle_auto_submit(&self, id: VaultEntryId) -> Result<bool, ClipboardXError> {
+        self.require_enabled()?;
         Ok(self.store.toggle_auto_submit(id, now_ms())?)
     }
 
     pub fn delete_entry(&self, id: VaultEntryId) -> Result<(), ClipboardXError> {
+        self.require_enabled()?;
         Ok(self.store.delete_entry(id)?)
     }
 }

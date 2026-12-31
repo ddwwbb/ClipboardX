@@ -40,7 +40,12 @@ fn counterexample_full_work_queue_never_blocks_control_preempts_cancel_and_drain
 -> TestResult {
     let dir = TempDirGuard::new("q04_backpressure_control")?;
     let (store, vault) = open_services(dir.path())?;
-    let engine = CoreEngine::new(store.clone(), vault, AppConfig::default())?;
+    let engine = CoreEngine::new_for_policy(
+        cbx_domain::ProductPolicy::FULL,
+        store.clone(),
+        vault,
+        AppConfig::default(),
+    )?;
     let limits = EngineQueueLimits {
         control_capacity: 16,
         work_capacity: 8,

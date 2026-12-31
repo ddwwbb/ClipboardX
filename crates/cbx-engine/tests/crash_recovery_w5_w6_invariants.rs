@@ -494,7 +494,12 @@ mod real_boundary_crash_tests {
 fn counterexample_read_lease_protects_live_reader_and_config_schema_stay_intact() -> TestResult {
     let dir = TempDirGuard::new("read_lease_config_schema")?;
     let (store, vault) = open_services(dir.path())?;
-    let mut engine = CoreEngine::new(store.clone(), vault, AppConfig::default())?;
+    let mut engine = CoreEngine::new_for_policy(
+        cbx_domain::ProductPolicy::FULL,
+        store.clone(),
+        vault,
+        AppConfig::default(),
+    )?;
     let ds = engine.snapshot_handle().load_full().dataset_epoch;
 
     // 1. In-process read lease protects a blob during concurrent post-delete GC.
@@ -607,7 +612,7 @@ proptest::proptest! {
         let vault_store = cbx_storage::VaultStore::new(dir.path().join("vault.db"));
         let secret_store = Arc::new(cbx_storage::OsSecretStore::local_file_only(dir.path()));
         let vault = cbx_engine::VaultService::new(vault_store, secret_store);
-        let mut engine = CoreEngine::new(store.clone(), vault, AppConfig::default())
+        let mut engine = CoreEngine::new_for_policy(cbx_domain::ProductPolicy::FULL,store.clone(), vault, AppConfig::default())
             .map_err(|e| proptest::test_runner::TestCaseError::fail(e.to_string()))?;
 
         let mut active_items: HashMap<u16, (ClipItemId, String)> = HashMap::new();

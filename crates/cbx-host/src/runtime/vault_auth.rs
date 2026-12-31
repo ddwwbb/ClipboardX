@@ -50,6 +50,9 @@ impl VaultAuthService for RuntimeVaultAuthService {
         &self,
         ticket: cbx_domain::VaultAuthTicket,
     ) -> Result<VaultAsyncAuthOutcome, VaultFailureKind> {
+        if !self.engine.vault_enabled() {
+            return Err(VaultFailureKind::Locked);
+        }
         if !self.capabilities.secret_store_state().is_supported() {
             return Ok(VaultAsyncAuthOutcome::NotUnlocked);
         }
@@ -89,6 +92,9 @@ impl VaultAuthService for RuntimeVaultAuthService {
         ticket: cbx_domain::VaultAuthTicket,
         passphrase: Zeroizing<Vec<u8>>,
     ) -> Result<VaultAsyncAuthOutcome, VaultFailureKind> {
+        if !self.engine.vault_enabled() {
+            return Err(VaultFailureKind::Locked);
+        }
         if passphrase.len() < 4 {
             return Err(VaultFailureKind::PassphraseTooShort);
         }
@@ -128,6 +134,7 @@ impl VaultAuthService for RuntimeVaultAuthService {
         ticket: cbx_domain::VaultAuthTicket,
         target: VaultUnlockPolicy,
     ) -> Result<VaultPolicyChangeOutcome, ClipboardXError> {
+        self.engine.require_vault()?;
         if target == VaultUnlockPolicy::TrustedDeviceNoPrompt
             && !self.capabilities.secret_store_state().is_supported()
         {
@@ -166,7 +173,7 @@ impl VaultSessionPort for AppRuntime {
     }
 
     fn supports_trusted_vault_keyring(&self) -> bool {
-        self.cached_capabilities.supports_trusted_vault_keyring()
+        self.engine.vault_enabled() && self.cached_capabilities.supports_trusted_vault_keyring()
     }
     fn lock_vault_session_with_reason(
         &self,
@@ -317,6 +324,71 @@ mod tests {
     }
 
     #[test]
+    fn lite_vault_denies_runtime_access_without_reading_trusted_keys() -> TestResult {
+        let _serial = acquire_headless_ui_test_lock();
+        let dir = IsolatedTestDir::new("lite-vault");
+        let keys = Arc::new(PolicyTestKeyring::default());
+        let paths = cbx_config::AppPaths::from_root(dir.path());
+        let mut cfg = AppConfig::default();
+        cfg.local.vault_unlock_policy = VaultUnlockPolicy::TrustedDeviceNoPrompt;
+        ConfigStore::new(paths.config_path.clone()).save(&cfg)?;
+        let path = paths.vault_db_path;
+        {
+            let service = cbx_engine::VaultService::new(
+                cbx_storage::VaultStore::new(path.clone()),
+                keys.clone(),
+            );
+            service.init_with_passphrase(b"isolated-test-passphrase", true)?;
+            service.lock();
+        }
+        let bytes = std::fs::read(&path)?;
+        keys.reads.store(0, Ordering::SeqCst);
+        let rt = AppRuntime::new_for_headless_ui_test_with_vault_secret(dir.path(), keys.clone())?;
+        assert_eq!(keys.reads.load(Ordering::SeqCst), 0);
+        let snapshot = rt.render_snapshot();
+        assert!(
+            !snapshot.vault_exists && !snapshot.vault_has_passphrase && !snapshot.vault_unlocked
+        );
+        assert!(snapshot.vault_rows.is_empty());
+        assert!(!rt.vault().supports_trusted_vault_keyring());
+        assert!(
+            rt.vault()
+                .auth_service()
+                .try_unlock_vault_trusted(ticket(&rt))
+                .is_err()
+        );
+        assert!(
+            rt.unlock_or_init_vault_with_passphrase(b"isolated-test-passphrase")
+                .is_err()
+        );
+        assert!(
+            rt.engine
+                .init_vault_with_passphrase(b"another-test-key", true)
+                .is_err()
+        );
+        assert!(rt.engine.clear_vault_trusted_cache().is_err());
+        assert!(rt.reset_vault_session().is_err());
+        assert!(rt.engine.reset_vault().is_err());
+        assert!(keys.has_credential());
+        assert_eq!(keys.reads.load(Ordering::SeqCst), 0);
+        rt.sync_credentials
+            .0
+            .save_sync_credentials("test-scope", "test-webdav", b"test-e2ee")?;
+        let (pw, pass) = rt
+            .sync_credentials
+            .0
+            .load_sync_credentials()?
+            .ok_or("no WebDAV credentials")?;
+        assert_eq!(pw.as_str(), "test-webdav");
+        assert_eq!(pass.as_slice(), b"test-e2ee");
+        rt.shutdown_gracefully();
+        rt.engine.shutdown();
+        drop(rt);
+        assert_eq!(std::fs::read(path)?, bytes);
+        Ok(())
+    }
+
+    #[test]
     fn explicit_policy_uses_real_credential_and_reopens_under_saved_policy() -> TestResult {
         let _serial = acquire_headless_ui_test_lock();
         for strict_policy in [
@@ -325,8 +397,7 @@ mod tests {
         ] {
             let dir = IsolatedTestDir::new("vault_policy_restart");
             let keys = Arc::new(PolicyTestKeyring::default());
-            let rt =
-                AppRuntime::new_for_headless_ui_test_with_vault_secret(dir.path(), keys.clone())?;
+            let rt = AppRuntime::new_for_full_vault_test_with_secret(dir.path(), keys.clone())?;
             let auth = rt.vault().auth_service();
             assert!(matches!(
                 auth.change_vault_policy(ticket(&rt), strict_policy)?,
@@ -377,7 +448,7 @@ mod tests {
             drop(rt);
 
             let reopened =
-                AppRuntime::new_for_headless_ui_test_with_vault_secret(dir.path(), keys.clone())?;
+                AppRuntime::new_for_full_vault_test_with_secret(dir.path(), keys.clone())?;
             assert_eq!(
                 reopened.snapshot_config().local.vault_unlock_policy,
                 VaultUnlockPolicy::TrustedDeviceNoPrompt
@@ -409,7 +480,7 @@ mod tests {
         let keys = Arc::new(PolicyTestKeyring::default());
         let passphrase = b"test-only-passphrase";
         let trusted = VaultUnlockPolicy::TrustedDeviceNoPrompt;
-        let rt = AppRuntime::new_for_headless_ui_test_with_vault_secret(dir.path(), keys.clone())?;
+        let rt = AppRuntime::new_for_full_vault_test_with_secret(dir.path(), keys.clone())?;
         rt.engine.init_vault_with_passphrase(passphrase, false)?;
         assert!(matches!(
             rt.vault()
@@ -426,6 +497,7 @@ mod tests {
             dir.path(),
             keys.clone(),
             cbx_domain::SecretStorePolicy::LocalProtectedFileWithKeyringMigration,
+            cbx_domain::ProductPolicy::FULL,
         )?;
         assert!(!reopened.vault().supports_trusted_vault_keyring());
         assert_eq!(
@@ -485,7 +557,7 @@ mod tests {
         let _serial = acquire_headless_ui_test_lock();
         let dir = IsolatedTestDir::new("vault_policy_io_failures");
         let keys = Arc::new(PolicyTestKeyring::default());
-        let rt = AppRuntime::new_for_headless_ui_test_with_vault_secret(dir.path(), keys.clone())?;
+        let rt = AppRuntime::new_for_full_vault_test_with_secret(dir.path(), keys.clone())?;
         let auth = rt.vault().auth_service();
         let path = dir.path().join("config.toml");
         let strict = VaultUnlockPolicy::PromptWithTimeout;
@@ -532,7 +604,7 @@ mod tests {
         let _serial = acquire_headless_ui_test_lock();
         let dir = IsolatedTestDir::new("vault_policy_revoked");
         let keys = Arc::new(PolicyTestKeyring::default());
-        let rt = AppRuntime::new_for_headless_ui_test_with_vault_secret(dir.path(), keys.clone())?;
+        let rt = AppRuntime::new_for_full_vault_test_with_secret(dir.path(), keys.clone())?;
         rt.engine
             .init_vault_with_passphrase(b"test-only-passphrase", true)?;
         rt.engine.lock_vault()?;

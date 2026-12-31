@@ -244,16 +244,8 @@ mod tests {
     fn counterexample_quick_paste_slot_resolution_honors_pin_order_and_never_exposes_vault()
     -> Result<(), ClipboardXError> {
         let dir = test_temp_dir("order_vault");
-        let paths = cbx_config::AppPaths::from_root(dir.clone());
-        let cfg = AppConfig::default();
-        let (engine, _creds) = crate::host::storage_worker::spawn_engine_actor(
-            &paths,
-            cfg,
-            &PlatformCapabilities::windows_desktop(),
-            true,
-            None,
-            || Ok(()),
-        )?;
+        let runtime = crate::runtime::AppRuntime::new_for_full_vault_test(dir.clone())?;
+        let engine = &runtime.engine;
 
         // Populate encrypted vault first; quick-paste must strictly ignore vault entries.
         engine.init_vault_with_passphrase(b"test-vault-pass", false)?;
@@ -284,7 +276,9 @@ mod tests {
         assert_eq!(engine.resolve_quick_paste_slot_clip_id(0)?, None);
         assert_eq!(engine.resolve_quick_paste_slot_clip_id(10)?, None);
 
+        runtime.shutdown_gracefully();
         engine.shutdown();
+        drop(runtime);
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }

@@ -648,7 +648,7 @@ impl CoreEngine {
         CbxArchive::export_to_path_with_config(
             path,
             &self.store,
-            Some(&self.vault),
+            self.vault.enabled.then_some(&self.vault),
             Some(&self.config),
             passphrase,
         )

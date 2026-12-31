@@ -33,6 +33,8 @@ const STORAGE_INIT_WATCHDOG_TIMEOUT: Duration = Duration::from_secs(8);
 #[derive(Clone, Debug)]
 pub struct SyncCredentialsStore(pub Arc<OsSecretStore>);
 
+pub(crate) type VaultBootstrap = (Arc<dyn cbx_domain::SecretStore>, cbx_domain::ProductPolicy);
+
 impl SyncCredentialsStore {
     /// Returns the number of live strong references sharing the underlying secret store handle.
     pub fn ref_count(&self) -> usize {
@@ -340,7 +342,7 @@ pub fn spawn_engine_actor_with_audit_and_vault_secret(
     caps: &PlatformCapabilities,
     wakeup: Option<EngineWakeup>,
     tuning: EngineAuditBootstrapTuning,
-    vault_secret_override: Option<Arc<dyn cbx_domain::SecretStore>>,
+    vault_secret_override: Option<VaultBootstrap>,
     before_opening_data: impl FnOnce() -> Result<(), ClipboardXError>,
 ) -> Result<
     (
@@ -367,7 +369,7 @@ fn spawn_engine_actor_with_audit_inner(
     caps: &PlatformCapabilities,
     wakeup: Option<EngineWakeup>,
     tuning: EngineAuditBootstrapTuning,
-    vault_secret_override: Option<Arc<dyn cbx_domain::SecretStore>>,
+    vault_secret_override: Option<VaultBootstrap>,
     before_opening_data: impl FnOnce() -> Result<(), ClipboardXError>,
 ) -> Result<
     (
@@ -395,13 +397,14 @@ fn spawn_engine_actor_with_audit_inner(
         },
     );
 
+    let product = vault_secret_override
+        .as_ref()
+        .map_or(cbx_domain::ProductPolicy::ACTIVE, |(_, p)| *p);
     let repositories = open_repositories(
         paths,
-        &config,
         caps.secret_store_policy,
         isolated_local_secret,
-        caps.secret_store_state().is_supported(),
-        vault_secret_override,
+        vault_secret_override.map(|(secret, _)| secret),
         before_opening_data,
     )?;
     let audit_store = repositories.history_store.clone();
@@ -412,7 +415,7 @@ fn spawn_engine_actor_with_audit_inner(
         sync_credentials,
         blobs_canon,
     } = repositories;
-    let engine = build_index(history_store, vault, config, wakeup)?;
+    let engine = build_index(product, history_store, vault, config, wakeup)?;
     let actor = CoreEngineActor::spawn_with_limits(engine, queue_limits)?;
     let audit_handle = StartupAuditWorkerHandle::spawn(
         audit_store,
@@ -433,10 +436,8 @@ struct OpenedRepositories {
 
 fn open_repositories(
     paths: &AppPaths,
-    config: &AppConfig,
     policy: SecretStorePolicy,
     isolated_local_secret: bool,
-    trusted_unlock: bool,
     vault_secret_override: Option<Arc<dyn cbx_domain::SecretStore>>,
     before_opening_data: impl FnOnce() -> Result<(), ClipboardXError>,
 ) -> Result<OpenedRepositories, ClipboardXError> {
@@ -477,13 +478,7 @@ fn open_repositories(
         vault_secret_override.unwrap_or(secret_store as Arc<dyn cbx_domain::SecretStore>);
     let vault = VaultService::new(vault_store, vault_secret);
 
-    if !isolated_local_secret
-        && trusted_unlock
-        && vault.exists()
-        && let Err(err) = vault.try_unlock_trusted(config.local.vault_unlock_policy)
-    {
-        tracing::warn!(error = %err, "trusted vault unlock skipped during bootstrap");
-    }
+    // The engine owns the only trusted-unlock attempt, after applying the product policy.
     Ok(OpenedRepositories {
         history_store,
         vault,
@@ -493,12 +488,14 @@ fn open_repositories(
 }
 
 fn build_index(
+    product: cbx_domain::ProductPolicy,
     history_store: HistoryStore,
     vault: VaultService,
     config: AppConfig,
     wakeup: Option<EngineWakeup>,
 ) -> Result<CoreEngine, ClipboardXError> {
-    CoreEngine::with_options(
+    CoreEngine::with_options_for_policy(
+        product,
         history_store,
         vault,
         config,
@@ -515,17 +512,16 @@ pub fn probe_repositories(
     let paths = directory.claim()?;
     super::shared::ensure_runtime_dirs(&paths)?;
     let config = AppConfig::default();
-    let repositories = open_repositories(
-        &paths,
-        &config,
-        SecretStorePolicy::OsKeyring,
-        true,
-        false,
-        None,
-        || Ok(()),
-    )?;
+    let repositories =
+        open_repositories(&paths, SecretStorePolicy::OsKeyring, true, None, || Ok(()))?;
     if indexed {
-        let engine = build_index(repositories.history_store, repositories.vault, config, None)?;
+        let engine = build_index(
+            cbx_domain::ProductPolicy::ACTIVE,
+            repositories.history_store,
+            repositories.vault,
+            config,
+            None,
+        )?;
         Ok((None, Some(engine), Some(repositories.sync_credentials)))
     } else {
         Ok((Some(repositories), None, None))

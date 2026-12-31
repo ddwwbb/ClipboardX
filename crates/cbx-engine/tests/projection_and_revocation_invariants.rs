@@ -27,7 +27,12 @@ fn open_test_engine(
     cfg: AppConfig,
 ) -> Result<CoreEngine, Box<dyn std::error::Error>> {
     let (history, vault) = open_services(dir.path())?;
-    Ok(CoreEngine::new(history, vault, cfg)?)
+    Ok(CoreEngine::new_for_policy(
+        cbx_domain::ProductPolicy::FULL,
+        history,
+        vault,
+        cfg,
+    )?)
 }
 
 fn text_event(text: &str, ts_ms: i64) -> CapturedClipboardEvent {

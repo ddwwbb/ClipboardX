@@ -146,6 +146,7 @@ mod tests {
                     ctrl_cap,
                     work_cap,
                     work_bytes,
+                    cbx_domain::ProductPolicy::FULL,
                 )
             }
             None => AppRuntime::new_for_headless_ui_test_with_platform(paths, Arc::new(custom)),

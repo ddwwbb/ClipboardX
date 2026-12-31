@@ -32,13 +32,12 @@ fn lite_policy_hides_password_vault_ui_navigation_and_shortcuts_while_preserving
         c.portable.smooth_collapse_animation = false;
     });
     ingest_text(&runtime, "plain-note", "Notes", 1_700_600_001_000);
-    // Pre-existing encrypted vault data on disk must remain readable by storage/engine layers
-    // even while the Lite UI hides every vault entry point.
+    // Disabled ports must not initialize a vault, even through direct host calls.
     assert!(
         runtime
             .history()
             .init_vault_with_passphrase(b"KeepExistingVault#2026", false)
-            .is_ok()
+            .is_err()
     );
     assert!(
         runtime
@@ -48,10 +47,11 @@ fn lite_policy_hides_password_vault_ui_navigation_and_shortcuts_while_preserving
                 "alice@example.test",
                 "Secret#2026",
                 "retained on disk",
-                false,
+                false
             ))
-            .is_ok()
+            .is_err()
     );
+    assert!(runtime.vault().reset_vault_session().is_err());
     let _ = runtime.history().sync_barrier();
 
     cx.update(gpui_kit::init);
@@ -146,8 +146,9 @@ fn lite_policy_hides_password_vault_ui_navigation_and_shortcuts_while_preserving
             .is_some()
     );
 
-    // 5. Underlying vault database remains intact on disk.
-    assert!(runtime.history().render_snapshot().vault_exists);
+    // 5. No vault state is disclosed through the Lite projection.
+    let snapshot = runtime.history().render_snapshot();
+    assert!(!snapshot.vault_exists && !snapshot.vault_unlocked && !snapshot.vault_has_passphrase);
 
     runtime.shell().shutdown_gracefully();
     runtime.history().shutdown();

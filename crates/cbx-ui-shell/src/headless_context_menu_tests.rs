@@ -75,7 +75,8 @@ fn counterexample_headless_dual_pane_right_click_keeps_context_menu_disabled(
 ) {
     let _serial_guard = acquire_headless_ui_test_lock();
     let dir = IsolatedTestDir::new("dual_pane_right_click_disabled");
-    let runtime = build_test_runtime(&dir).expect("bootstrap isolated runtime");
+    let runtime = cbx_host::runtime::AppRuntime::new_for_full_vault_test(dir.path())
+        .expect("bootstrap isolated runtime");
     runtime.config().update_config(|c| {
         c.window.is_compact_mode = false;
         c.portable.smooth_collapse_animation = false;
@@ -900,7 +901,8 @@ fn counterexample_headless_reclicking_active_filter_tab_scrolls_history_and_vaul
 ) {
     let _serial_guard = acquire_headless_ui_test_lock();
     let dir = IsolatedTestDir::new("reclick_active_tab_scroll_top");
-    let runtime = build_test_runtime(&dir).expect("bootstrap isolated runtime");
+    let runtime = cbx_host::runtime::AppRuntime::new_for_full_vault_test(dir.path())
+        .expect("bootstrap isolated runtime");
     runtime.config().update_config(|c| {
         c.window.is_compact_mode = false;
         c.portable.smooth_collapse_animation = false;

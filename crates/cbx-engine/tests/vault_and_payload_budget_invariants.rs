@@ -111,7 +111,12 @@ fn real_payload_byte_budget_enforces_exact_and_aggregate_boundaries_without_unde
     {
         let dir = TempDirGuard::new("budget_vault_draft")?;
         let (store, vault) = open_services(dir.path())?;
-        let mut engine = CoreEngine::new(store, vault, AppConfig::default())?;
+        let mut engine = CoreEngine::new_for_policy(
+            cbx_domain::ProductPolicy::FULL,
+            store,
+            vault,
+            AppConfig::default(),
+        )?;
         engine.init_vault_with_passphrase(b"vault-budget-master-pass", false)?;
         let exact_draft =
             make_vault_draft_with_note("ExactVault", "TOP_SECRET_SENTINEL_1", 16 * 1024);
@@ -175,7 +180,12 @@ fn real_payload_byte_budget_enforces_exact_and_aggregate_boundaries_without_unde
     {
         let dir = TempDirGuard::new("budget_undo_image")?;
         let (store, vault) = open_services(dir.path())?;
-        let mut engine = CoreEngine::new(store.clone(), vault, AppConfig::default())?;
+        let mut engine = CoreEngine::new_for_policy(
+            cbx_domain::ProductPolicy::FULL,
+            store.clone(),
+            vault,
+            AppConfig::default(),
+        )?;
         let png = make_png_bytes(160, 160)?;
         let clip_id = engine
             .ingest_event(CapturedClipboardEvent {
@@ -237,7 +247,12 @@ fn real_payload_byte_budget_enforces_exact_and_aggregate_boundaries_without_unde
 
         // Exact budget = exact_cost -> MUST admit and restore cleanly!
         let (store2, vault2) = open_services(dir.path())?;
-        let engine2 = CoreEngine::new(store2.clone(), vault2, AppConfig::default())?;
+        let engine2 = CoreEngine::new_for_policy(
+            cbx_domain::ProductPolicy::FULL,
+            store2.clone(),
+            vault2,
+            AppConfig::default(),
+        )?;
         let ds2 = engine2.snapshot_handle().load_full().dataset_epoch;
         let exact_cmd = RestoreDeletedBatchCommand::new(snaps).with_dataset_epoch(ds2);
         let actor_exact = CoreEngineActor::spawn_with_limits(
@@ -259,7 +274,12 @@ fn real_payload_byte_budget_enforces_exact_and_aggregate_boundaries_without_unde
     {
         let dir = TempDirGuard::new("budget_sync_aggregate")?;
         let (store, vault) = open_services(dir.path())?;
-        let engine = CoreEngine::new(store.clone(), vault, AppConfig::default())?;
+        let engine = CoreEngine::new_for_policy(
+            cbx_domain::ProductPolicy::FULL,
+            store.clone(),
+            vault,
+            AppConfig::default(),
+        )?;
         let ev1 = make_inline_sync_event(
             "018f0000-0000-7000-8000-000000001001",
             12 * 1024,
@@ -356,7 +376,12 @@ fn real_payload_byte_budget_enforces_exact_and_aggregate_boundaries_without_unde
 fn budget_returns_to_zero_across_reject_cancel_error_dropped_receipt_and_shutdown() -> TestResult {
     let dir = TempDirGuard::new("budget_all_exits")?;
     let (store, vault) = open_services(dir.path())?;
-    let mut engine = CoreEngine::new(store, vault, AppConfig::default())?;
+    let mut engine = CoreEngine::new_for_policy(
+        cbx_domain::ProductPolicy::FULL,
+        store,
+        vault,
+        AppConfig::default(),
+    )?;
     engine.init_vault_with_passphrase(b"vault-all-exits-pass", false)?;
 
     let limits = EngineQueueLimits {
@@ -473,7 +498,12 @@ fn budget_returns_to_zero_across_reject_cancel_error_dropped_receipt_and_shutdow
 fn direct_writes_reserve_owned_buffers_before_touching_storage() -> TestResult {
     let dir = TempDirGuard::new("direct_write_budget")?;
     let (store, vault) = open_services(dir.path())?;
-    let engine = CoreEngine::new(store, vault, AppConfig::default())?;
+    let engine = CoreEngine::new_for_policy(
+        cbx_domain::ProductPolicy::FULL,
+        store,
+        vault,
+        AppConfig::default(),
+    )?;
     let actor = CoreEngineActor::spawn_with_limits(
         engine,
         EngineQueueLimits {

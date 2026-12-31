@@ -257,7 +257,7 @@ mod tests {
         let _lock = acquire_headless_ui_test_lock();
         cx.update(gpui_kit::init);
         let dir = IsolatedTestDir::new("vault_control_retirement");
-        let runtime = AppRuntime::new_for_headless_ui_test(dir.path()).expect("isolated runtime");
+        let runtime = AppRuntime::new_for_full_vault_test(dir.path()).expect("isolated runtime");
         let (mut vcx, panel) = open_vault_panel(cx, &runtime);
         let old = vcx.update(|window, cx| {
             panel.update(cx, |p, cx| {
@@ -297,7 +297,7 @@ mod tests {
 
         // Part 1: Existing initialized & locked vault (refresh + explicit trusted + passphrase unlock).
         let dir = IsolatedTestDir::new("vault_async_unlock_stalled");
-        let Ok(runtime) = AppRuntime::new_for_headless_ui_test(dir.path()) else {
+        let Ok(runtime) = AppRuntime::new_for_full_vault_test(dir.path()) else {
             panic!("failed to boot headless runtime");
         };
         let init_ticket = runtime
@@ -374,7 +374,7 @@ mod tests {
 
         // Part 2: Brand-new uninitialized vault initialization under 2-second stalled writer.
         let dir_init = IsolatedTestDir::new("vault_async_init_stalled");
-        let Ok(rt_init) = AppRuntime::new_for_headless_ui_test(dir_init.path()) else {
+        let Ok(rt_init) = AppRuntime::new_for_full_vault_test(dir_init.path()) else {
             panic!("failed to boot fresh headless runtime");
         };
         assert!(!rt_init.render_snapshot().vault_exists);
@@ -415,7 +415,7 @@ mod tests {
         let ui_tid = std::thread::current().id();
 
         let dir = IsolatedTestDir::new("vault_async_coalesce_stale");
-        let Ok(runtime) = AppRuntime::new_for_headless_ui_test(dir.path()) else {
+        let Ok(runtime) = AppRuntime::new_for_full_vault_test(dir.path()) else {
             panic!("failed to boot headless runtime");
         };
         let init_ticket = runtime
@@ -572,7 +572,7 @@ mod tests {
         cx.update(gpui_kit::init);
 
         let dir = IsolatedTestDir::new("vault_async_error_recovery");
-        let Ok(runtime) = AppRuntime::new_for_headless_ui_test(dir.path()) else {
+        let Ok(runtime) = AppRuntime::new_for_full_vault_test(dir.path()) else {
             panic!("failed to boot headless runtime");
         };
         let init_ticket = runtime
@@ -759,7 +759,7 @@ mod tests {
 
         let dir = IsolatedTestDir::new("vault_manual_lock_no_auto_reunlock");
         let secrets = Arc::new(CountingTrustedSecretStore::new());
-        let Ok(runtime) = AppRuntime::new_for_headless_ui_test_with_vault_secret(
+        let Ok(runtime) = AppRuntime::new_for_full_vault_test_with_secret(
             dir.path(),
             Arc::clone(&secrets) as Arc<dyn cbx_domain::SecretStore>,
         ) else {
@@ -799,7 +799,7 @@ mod tests {
         drop(runtime);
 
         // Reboot against the same isolated data dir and same in-memory trusted credential store.
-        let Ok(runtime) = AppRuntime::new_for_headless_ui_test_with_vault_secret(
+        let Ok(runtime) = AppRuntime::new_for_full_vault_test_with_secret(
             dir.path(),
             Arc::clone(&secrets) as Arc<dyn cbx_domain::SecretStore>,
         ) else {
@@ -956,7 +956,7 @@ mod tests {
 
         let dir = IsolatedTestDir::new("vault_manual_lock_multi_window");
         let secrets = Arc::new(CountingTrustedSecretStore::new());
-        let Ok(runtime) = AppRuntime::new_for_headless_ui_test_with_vault_secret(
+        let Ok(runtime) = AppRuntime::new_for_full_vault_test_with_secret(
             dir.path(),
             Arc::clone(&secrets) as Arc<dyn cbx_domain::SecretStore>,
         ) else {
@@ -1092,7 +1092,7 @@ mod tests {
 
         // Seed dataset B with the same trusted secret store so DatasetSwitched auto-unlock works.
         {
-            let Ok(rt_b) = AppRuntime::new_for_headless_ui_test_with_vault_secret(
+            let Ok(rt_b) = AppRuntime::new_for_full_vault_test_with_secret(
                 dir_b.path(),
                 Arc::clone(&secrets) as Arc<dyn cbx_domain::SecretStore>,
             ) else {
@@ -1118,7 +1118,7 @@ mod tests {
 
         // Seed dataset A with its own vault using the same trusted secret store, then reboot.
         {
-            let Ok(rt_a) = AppRuntime::new_for_headless_ui_test_with_vault_secret(
+            let Ok(rt_a) = AppRuntime::new_for_full_vault_test_with_secret(
                 dir_a.path(),
                 Arc::clone(&secrets) as Arc<dyn cbx_domain::SecretStore>,
             ) else {
@@ -1142,7 +1142,7 @@ mod tests {
             );
         }
 
-        let Ok(runtime) = AppRuntime::new_for_headless_ui_test_with_vault_secret(
+        let Ok(runtime) = AppRuntime::new_for_full_vault_test_with_secret(
             dir_a.path(),
             Arc::clone(&secrets) as Arc<dyn cbx_domain::SecretStore>,
         ) else {
@@ -1291,7 +1291,7 @@ mod tests {
         // Fresh dataset without cached trusted credential cannot auto-unlock using an unrelated
         // empty secret store.
         let secrets_b = Arc::new(CountingTrustedSecretStore::new());
-        let Ok(rt_b) = AppRuntime::new_for_headless_ui_test_with_vault_secret(
+        let Ok(rt_b) = AppRuntime::new_for_full_vault_test_with_secret(
             dir_b.path(),
             Arc::clone(&secrets_b) as Arc<dyn cbx_domain::SecretStore>,
         ) else {
@@ -1330,7 +1330,7 @@ mod tests {
 
         let dir = IsolatedTestDir::new("vault_ticket_handoff_race");
         let secrets = Arc::new(CountingTrustedSecretStore::new());
-        let Ok(runtime) = AppRuntime::new_for_headless_ui_test_with_vault_secret(
+        let Ok(runtime) = AppRuntime::new_for_full_vault_test_with_secret(
             dir.path(),
             Arc::clone(&secrets) as Arc<dyn cbx_domain::SecretStore>,
         ) else {

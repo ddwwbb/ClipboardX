@@ -773,6 +773,7 @@ impl AppRuntime {
         epochs: (cbx_domain::DatasetEpoch, cbx_domain::VaultEpoch),
     ) -> Result<bool, ClipboardXError> {
         use cbx_domain::VaultCopyField;
+        self.engine.require_vault()?;
         let secret = self.engine.load_vault_secret_for_epoch(id, epochs)?;
         let totp;
         let text = match field {
@@ -901,6 +902,9 @@ impl AppRuntime {
         action: AutofillAction,
         epochs: (cbx_domain::DatasetEpoch, cbx_domain::VaultEpoch),
     ) {
+        if !self.engine.vault_enabled() {
+            return;
+        }
         self.execute_vault_autofill_for_epoch(id, action, epochs, self.current_foreground_target());
     }
 

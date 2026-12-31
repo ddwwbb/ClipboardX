@@ -283,6 +283,7 @@ impl CoreEngineActor {
         target: VaultUnlockPolicy,
         persist: impl FnOnce(VaultUnlockPolicy) -> Result<AppConfig, ClipboardXError> + Send + 'static,
     ) -> Result<VaultPolicyChangeOutcome, ClipboardXError> {
+        self.require_vault()?;
         let control_state = Arc::clone(&self.control_state);
         let gate = Arc::clone(self.snapshot.gate());
         self.exec_sized(std::mem::size_of::<VaultAuthTicket>(), move |engine| {
@@ -496,6 +497,7 @@ impl CoreEngineActor {
     }
 
     pub fn reset_vault(&self) -> Result<(), ClipboardXError> {
+        self.require_vault()?;
         let _gen = self.snapshot.gate().with_vault_transition_lock(|| {
             self.snapshot.gate().bump_vault_epoch();
             self.control_state

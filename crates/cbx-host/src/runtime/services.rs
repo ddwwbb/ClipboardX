@@ -37,6 +37,9 @@ pub fn execute_vault_passphrase_change(
     current: &[u8],
     next: &[u8],
 ) -> Result<(), VaultFailureKind> {
+    if !engine.vault_enabled() {
+        return Err(VaultFailureKind::Locked);
+    }
     if next.len() < 4 {
         return Err(VaultFailureKind::PassphraseTooShort);
     }
@@ -251,7 +254,8 @@ impl AppRuntime {
     }
 
     fn should_cache_trusted_vault_dek(&self) -> bool {
-        self.capabilities().secret_store_state().is_supported()
+        self.engine.vault_enabled()
+            && self.capabilities().secret_store_state().is_supported()
             && self.snapshot_config().local.vault_unlock_policy
                 == VaultUnlockPolicy::TrustedDeviceNoPrompt
     }
@@ -261,6 +265,9 @@ impl AppRuntime {
         &self,
         passphrase: &[u8],
     ) -> Result<(), VaultFailureKind> {
+        if !self.engine.vault_enabled() {
+            return Err(VaultFailureKind::Locked);
+        }
         if passphrase.len() < 4 {
             return Err(VaultFailureKind::PassphraseTooShort);
         }
@@ -306,6 +313,9 @@ impl AppRuntime {
 
     /// Attempts silent unlock via the OS keyring when the current policy permits it.
     pub fn try_unlock_vault_trusted_session(&self) -> Result<bool, VaultFailureKind> {
+        if !self.engine.vault_enabled() {
+            return Err(VaultFailureKind::Locked);
+        }
         if !self.capabilities().secret_store_state().is_supported() {
             return Ok(false);
         }
@@ -337,6 +347,7 @@ impl AppRuntime {
 
     /// Resets the encrypted vault database and notifies registered lock hooks automatically.
     pub fn reset_vault_session(&self) -> Result<(), ClipboardXError> {
+        self.engine.require_vault()?;
         let result = self.engine.reset_vault();
         self.dispatch.revoke_confidential_clipboard();
         self.notify_ui(UiEvent::HistoryUpdated);

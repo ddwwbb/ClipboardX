@@ -206,7 +206,7 @@ struct RuntimeBootstrapOptions {
     register_shutdown_hook: bool,
     queue_limits: cbx_engine::EngineQueueLimits,
     #[cfg(any(test, feature = "test-support"))]
-    vault_secret_store_override: Option<Arc<dyn cbx_domain::SecretStore>>,
+    vault_secret_store_override: Option<crate::host::storage_worker::VaultBootstrap>,
 }
 
 impl AppRuntime {
@@ -280,6 +280,31 @@ impl AppRuntime {
             root,
             secret_store,
             cbx_domain::SecretStorePolicy::OsKeyring,
+            cbx_domain::ProductPolicy::ACTIVE,
+        )
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn new_for_full_vault_test(root: std::path::PathBuf) -> Result<Rc<Self>, ClipboardXError> {
+        let secret = Arc::new(cbx_storage::OsSecretStore::local_file_only(root.clone()));
+        Self::new_for_headless_ui_test_with_vault_secret_policy(
+            root,
+            secret,
+            cbx_domain::SecretStorePolicy::LocalProtectedFileWithKeyringMigration,
+            cbx_domain::ProductPolicy::FULL,
+        )
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn new_for_full_vault_test_with_secret(
+        root: std::path::PathBuf,
+        secret: Arc<dyn cbx_domain::SecretStore>,
+    ) -> Result<Rc<Self>, ClipboardXError> {
+        Self::new_for_headless_ui_test_with_vault_secret_policy(
+            root,
+            secret,
+            cbx_domain::SecretStorePolicy::OsKeyring,
+            cbx_domain::ProductPolicy::FULL,
         )
     }
 
@@ -288,6 +313,7 @@ impl AppRuntime {
         root: std::path::PathBuf,
         secret_store: Arc<dyn cbx_domain::SecretStore>,
         policy: cbx_domain::SecretStorePolicy,
+        product: cbx_domain::ProductPolicy,
     ) -> Result<Rc<Self>, ClipboardXError> {
         let mut platform = crate::platform_bundle::resolve_headless_test_platform_bundle();
         let bundle = Arc::get_mut(&mut platform).ok_or_else(|| {
@@ -307,7 +333,7 @@ impl AppRuntime {
                 sync_os_autostart: false,
                 register_shutdown_hook: true,
                 queue_limits: defaults,
-                vault_secret_store_override: Some(secret_store),
+                vault_secret_store_override: Some((secret_store, product)),
             },
             || Ok(()),
         )
@@ -336,6 +362,7 @@ impl AppRuntime {
             defaults.control_capacity,
             defaults.work_capacity,
             defaults.work_max_bytes,
+            cbx_domain::ProductPolicy::ACTIVE,
         )
     }
 
@@ -348,7 +375,16 @@ impl AppRuntime {
         control_capacity: usize,
         work_capacity: usize,
         work_max_bytes: usize,
+        product: cbx_domain::ProductPolicy,
     ) -> Result<Rc<Self>, ClipboardXError> {
+        let vault_secret_store_override = product.password_vault_enabled.then(|| {
+            (
+                Arc::new(cbx_storage::OsSecretStore::local_file_only(
+                    paths.data_dir.clone(),
+                )) as Arc<dyn cbx_domain::SecretStore>,
+                product,
+            )
+        });
         Self::bootstrap_with_platform(
             paths,
             platform,
@@ -362,7 +398,7 @@ impl AppRuntime {
                     work_capacity,
                     work_max_bytes,
                 },
-                vault_secret_store_override: None,
+                vault_secret_store_override,
             },
             || Ok(()),
         )

@@ -246,8 +246,10 @@ impl HistoryQueryPort for EngineHistory {
         snap_dataset: cbx_domain::DatasetEpoch,
         snap_vault: cbx_domain::VaultEpoch,
     ) -> bool {
-        self.snapshot
-            .authorize_vault_access(id, snap_dataset, snap_vault)
+        self.engine.vault_enabled()
+            && self
+                .snapshot
+                .authorize_vault_access(id, snap_dataset, snap_vault)
     }
     fn execute_query(&self, request: cbx_domain::QueryRequest) -> cbx_domain::HistoryQueryOutcome {
         self.engine.execute_query(request).into_history_projection()
@@ -1167,7 +1169,7 @@ mod tests {
     fn ordinary_host_projections_exclude_vault_canaries_and_old_publications_revoke()
     -> Result<(), Box<dyn std::error::Error>> {
         let dir = crate::test_support::IsolatedTestDir::new("history_projection_permissions");
-        let runtime = AppRuntime::new_for_headless_ui_test(dir.path())?;
+        let runtime = AppRuntime::new_for_full_vault_test(dir.path())?;
         let history = runtime.history();
         let passphrase = b"synthetic projection passphrase";
         let canaries = [

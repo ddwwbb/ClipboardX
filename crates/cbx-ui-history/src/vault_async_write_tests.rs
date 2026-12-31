@@ -59,7 +59,7 @@ mod tests {
         let _lock = acquire_headless_ui_test_lock();
         cx.update(gpui_kit::init);
         let dir = IsolatedTestDir::new("vault_async_write_nonblocking");
-        let Ok(runtime) = AppRuntime::new_for_headless_ui_test(dir.path()) else {
+        let Ok(runtime) = AppRuntime::new_for_full_vault_test(dir.path()) else {
             panic!("failed to boot headless runtime");
         };
         assert!(

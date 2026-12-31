@@ -5,7 +5,8 @@ use super::*;
 impl VaultDataPort for EngineHistory {
     fn vault_rows_for(&self, history: &HistoryProjection) -> Arc<[cbx_domain::VaultRowMeta]> {
         let current = self.snapshot.load_full();
-        if !history.confirmed
+        if !self.engine.vault_enabled()
+            || !history.confirmed
             || !history.vault_unlocked
             || !current.vault_unlocked
             || history.revision != current.revision
@@ -23,6 +24,7 @@ impl VaultDataPort for EngineHistory {
         id: VaultEntryId,
         epochs: (cbx_domain::DatasetEpoch, cbx_domain::VaultEpoch),
     ) -> Result<VaultSecretDetail, ClipboardXError> {
+        self.engine.require_vault()?;
         self.engine.load_vault_secret_for_epoch(id, epochs)
     }
     fn load_vault_secret_passive(
@@ -30,6 +32,7 @@ impl VaultDataPort for EngineHistory {
         id: VaultEntryId,
         epochs: (cbx_domain::DatasetEpoch, cbx_domain::VaultEpoch),
     ) -> Result<VaultSecretDetail, ClipboardXError> {
+        self.engine.require_vault()?;
         self.engine.load_vault_secret_passive_for_epoch(id, epochs)
     }
     fn init_vault_with_passphrase(
@@ -37,10 +40,12 @@ impl VaultDataPort for EngineHistory {
         passphrase: &[u8],
         cache_trusted: bool,
     ) -> Result<(), ClipboardXError> {
+        self.engine.require_vault()?;
         self.engine
             .init_vault_with_passphrase(passphrase, cache_trusted)
     }
     fn enable_vault_trusted_while_unlocked(&self) -> Result<(), ClipboardXError> {
+        self.engine.require_vault()?;
         self.engine.enable_vault_trusted_while_unlocked()
     }
     fn execute_create_vault_entry(
@@ -62,6 +67,7 @@ impl VaultDataPort for EngineHistory {
         self.engine.execute_delete_vault_entry(cmd)
     }
     fn create_vault_entry(&self, draft: VaultEntryDraft) -> Result<VaultEntryId, ClipboardXError> {
+        self.engine.require_vault()?;
         self.engine.create_vault_entry(draft)
     }
     fn update_vault_entry(
@@ -69,9 +75,11 @@ impl VaultDataPort for EngineHistory {
         id: VaultEntryId,
         draft: VaultEntryDraft,
     ) -> Result<(), ClipboardXError> {
+        self.engine.require_vault()?;
         self.engine.update_vault_entry(id, draft)
     }
     fn delete_vault_entry(&self, id: VaultEntryId) -> Result<(), ClipboardXError> {
+        self.engine.require_vault()?;
         self.engine.delete_vault_entry(id)
     }
     fn toggle_vault_auto_submit(
@@ -79,9 +87,11 @@ impl VaultDataPort for EngineHistory {
         id: VaultEntryId,
         epochs: (cbx_domain::DatasetEpoch, cbx_domain::VaultEpoch),
     ) -> Result<bool, ClipboardXError> {
+        self.engine.require_vault()?;
         self.engine.toggle_vault_auto_submit(id, epochs)
     }
     fn clear_vault_trusted_cache(&self) -> Result<(), ClipboardXError> {
+        self.engine.require_vault()?;
         self.engine.clear_vault_trusted_cache()
     }
 }

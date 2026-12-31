@@ -1337,7 +1337,8 @@ fn counterexample_headless_direct_type_to_search_and_vault_copy_shortcut(cx: &mu
 
     let _serial_guard = acquire_headless_ui_test_lock();
     let dir = IsolatedTestDir::new("direct_type_to_search_and_vault_copy");
-    let runtime = build_test_runtime(&dir).expect("bootstrap isolated runtime");
+    let runtime = cbx_host::runtime::AppRuntime::new_for_full_vault_test(dir.path())
+        .expect("bootstrap isolated runtime");
     runtime.config().update_config(|c| {
         c.window.is_compact_mode = false;
         c.portable.smooth_collapse_animation = false;

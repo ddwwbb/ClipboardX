@@ -87,7 +87,12 @@ fn spawn_actor_with_unlocked_vault(
     work_capacity: usize,
 ) -> Result<(CoreEngineActor, cbx_domain::VaultEntryId), Box<dyn std::error::Error>> {
     let (history, vault) = open_services(dir.path())?;
-    let engine = CoreEngine::new(history, vault, AppConfig::default())?;
+    let engine = CoreEngine::new_for_policy(
+        cbx_domain::ProductPolicy::FULL,
+        history,
+        vault,
+        AppConfig::default(),
+    )?;
     let limits = EngineQueueLimits {
         control_capacity,
         work_capacity,

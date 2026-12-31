@@ -50,7 +50,12 @@ fn open_test_engine(
         vault_store,
         Arc::new(OsSecretStore::local_file_only(root.to_path_buf())),
     );
-    Ok(CoreEngine::new(service, vault, AppConfig::default())?)
+    Ok(CoreEngine::new_for_policy(
+        cbx_domain::ProductPolicy::FULL,
+        service,
+        vault,
+        AppConfig::default(),
+    )?)
 }
 
 #[test]
