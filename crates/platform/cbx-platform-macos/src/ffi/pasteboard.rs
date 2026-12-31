@@ -311,6 +311,7 @@ where
 }
 
 pub(crate) struct MacosRawPasteboard {
+    pub(crate) change_count: Option<u64>,
     pub(crate) formats: Vec<String>,
     pub(crate) os_confidential: bool,
     pub(crate) deferred_word_link_object: bool,
@@ -325,7 +326,7 @@ pub(crate) struct MacosRawPasteboard {
 
 pub(crate) enum MacosPasteboardReadResult {
     Ready(MacosRawPasteboard),
-    ConfidentialBlocked,
+    ConfidentialBlocked(Option<u64>),
     TornChangeCount,
     Unavailable,
 }
@@ -350,6 +351,7 @@ impl CapturedTextField {
 }
 
 struct RawMainThreadSnapshot {
+    change_count: Option<u64>,
     formats: Vec<String>,
     os_confidential: bool,
     deferred_word_link_object: bool,
@@ -363,7 +365,7 @@ struct RawMainThreadSnapshot {
 }
 
 enum RawMainThreadReadError {
-    ConfidentialBlocked,
+    ConfidentialBlocked(Option<u64>),
     TornChangeCount,
     Unavailable,
 }
@@ -547,7 +549,9 @@ unsafe fn snapshot_pasteboard_main_thread(
         let formats = read_types_from_pasteboard_ptr(pb);
         let plan = plan_macos_pasteboard_read(&formats, check_confidential, collect_native_raw);
         if plan.block_confidential {
-            return Err(RawMainThreadReadError::ConfidentialBlocked);
+            return Err(RawMainThreadReadError::ConfidentialBlocked(
+                change_before.filter(|&v| v != 0),
+            ));
         }
 
         let files = read_pasteboard_files(pb, &formats, plan.read_files);
@@ -673,8 +677,13 @@ unsafe fn snapshot_pasteboard_main_thread(
         if is_pasteboard_change_count_torn(change_before, change_after) {
             return Err(RawMainThreadReadError::TornChangeCount);
         }
+        let change_count = match (change_before, change_after) {
+            (Some(before), Some(after)) if before == after => Some(after),
+            _ => None,
+        };
 
         Ok(RawMainThreadSnapshot {
+            change_count,
             formats,
             os_confidential: plan.os_confidential,
             deferred_word_link_object: plan.deferred_word_link_object,
@@ -713,8 +722,8 @@ pub(crate) fn read_pasteboard_raw(
 
     match outcome {
         Err(RawMainThreadReadError::Unavailable) => MacosPasteboardReadResult::Unavailable,
-        Err(RawMainThreadReadError::ConfidentialBlocked) => {
-            MacosPasteboardReadResult::ConfidentialBlocked
+        Err(RawMainThreadReadError::ConfidentialBlocked(seq)) => {
+            MacosPasteboardReadResult::ConfidentialBlocked(seq)
         }
         Err(RawMainThreadReadError::TornChangeCount) => MacosPasteboardReadResult::TornChangeCount,
         Ok(snap) => {
@@ -731,6 +740,7 @@ pub(crate) fn read_pasteboard_raw(
                 .filter(|s| !s.is_empty());
 
             MacosPasteboardReadResult::Ready(MacosRawPasteboard {
+                change_count: snap.change_count,
                 formats: snap.formats,
                 os_confidential: snap.os_confidential,
                 deferred_word_link_object: snap.deferred_word_link_object,

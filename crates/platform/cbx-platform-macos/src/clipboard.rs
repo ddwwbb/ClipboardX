@@ -27,7 +27,9 @@ use cbx_platform_shared::{
 #[cfg(target_os = "macos")]
 use crate::ffi::appkit;
 #[cfg(any(target_os = "macos", test))]
-use cbx_platform_shared::{ClipboardCaptureOutcome, ClipboardSequenceTracker};
+use cbx_platform_shared::{
+    ClipboardCaptureOutcome, ClipboardReadRevision, ClipboardSequenceTracker,
+};
 
 /// Native macOS pasteboard UTI carrying raw PNG image data.
 pub const MACOS_NATIVE_PNG_UTI: &str = "public.png";
@@ -54,20 +56,49 @@ fn capture_pasteboard_change(
     observed: Option<u64>,
     capture: impl FnOnce() -> (ClipboardCaptureOutcome, Option<u64>),
     latest: impl FnOnce() -> Option<u64>,
-) {
+) -> Option<u64> {
     if !tracker.should_process(observed) {
-        return;
+        return None;
     }
     let (outcome, consumed) = capture();
     // Settle only on the count actually consumed inside the capture. On a retryable failure, a
     // newer count observed afterwards remains unsettled for the next cycle instead of being
     // settled prematurely (which would cause the watchdog to skip that write).
-    let latest = if outcome == ClipboardCaptureOutcome::RetryableFailure {
+    let latest_after = if outcome == ClipboardCaptureOutcome::RetryableFailure {
         latest().or(consumed)
     } else {
         consumed
     };
-    tracker.record_outcome(consumed, latest, outcome);
+    tracker.record_outcome(consumed, latest_after, outcome);
+    // Once a non-retryable outcome settled on the verified consumed sequence, drop the outer
+    // candidate so a stale pre-read count (e.g. 101 after consuming 102) never re-triggers.
+    if outcome != ClipboardCaptureOutcome::RetryableFailure && consumed.is_some() {
+        return None;
+    }
+    if tracker.should_process(latest_after) {
+        latest_after
+    } else if tracker.should_process(observed) {
+        observed
+    } else {
+        None
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn settle_macos_read_revision(
+    revision: &mut ClipboardReadRevision,
+    verified_change_count: Option<u64>,
+) -> Result<(), &'static str> {
+    let Some(seq) = verified_change_count.filter(|&v| v != 0) else {
+        return Err("NSPasteboard changeCount unavailable during read");
+    };
+    if let Some(expected) = revision.current()
+        && expected != seq
+    {
+        return Err("NSPasteboard changeCount changed during read");
+    }
+    revision.observe_locked(Some(seq));
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -119,12 +150,13 @@ impl MacosClipboardBackend {
 
 #[cfg(target_os = "macos")]
 fn probe_macos_pasteboard(
-    expected_revision: Option<u64>,
+    revision: Option<&mut ClipboardReadRevision>,
     check_confidential: bool,
     collect_native_raw: bool,
     source_app_name: Option<&str>,
     source_app_id: Option<&str>,
 ) -> NativeClipboardProbe {
+    let expected_revision = revision.as_ref().and_then(|rev| rev.current());
     let raw_pb = match appkit::read_pasteboard_raw(
         expected_revision,
         check_confidential,
@@ -133,7 +165,10 @@ fn probe_macos_pasteboard(
         collect_native_raw,
     ) {
         appkit::MacosPasteboardReadResult::Ready(raw) => raw,
-        appkit::MacosPasteboardReadResult::ConfidentialBlocked => {
+        appkit::MacosPasteboardReadResult::ConfidentialBlocked(seq) => {
+            if let Some(rev) = revision {
+                rev.observe_locked(seq);
+            }
             return NativeClipboardProbe::ConfidentialBlocked;
         }
         appkit::MacosPasteboardReadResult::TornChangeCount => {
@@ -145,6 +180,11 @@ fn probe_macos_pasteboard(
             return NativeClipboardProbe::Busy("NSPasteboard unavailable".to_owned());
         }
     };
+    if let Some(rev) = revision
+        && let Err(reason) = settle_macos_read_revision(rev, raw_pb.change_count)
+    {
+        return NativeClipboardProbe::Busy(reason.to_owned());
+    }
     let os_confidential = raw_pb.os_confidential;
     let deferred_word = raw_pb.deferred_word_link_object;
     let raw_tiff = raw_pb.raw_tiff;
@@ -554,7 +594,7 @@ impl ClipboardBackend for MacosClipboardBackend {
                             if worker_wakeup.is_stopped() {
                                 break;
                             }
-                            capture_pasteboard_change(
+                            pending_retry_seq = capture_pasteboard_change(
                                 &mut tracker,
                                 observed,
                                 || {
@@ -562,7 +602,7 @@ impl ClipboardBackend for MacosClipboardBackend {
                                         MACOS_COALESCE_MS,
                                         |check_conf, app_name, app_id, revision| {
                                             probe_macos_pasteboard(
-                                                revision.current(),
+                                                Some(revision),
                                                 check_conf,
                                                 true,
                                                 app_name,
@@ -573,11 +613,6 @@ impl ClipboardBackend for MacosClipboardBackend {
                                 },
                                 appkit::general_pasteboard_change_count,
                             );
-                            pending_retry_seq = if tracker.should_process(observed) {
-                                observed
-                            } else {
-                                None
-                            };
                         } else {
                             pending_retry_seq = None;
                         }
@@ -730,6 +765,184 @@ mod tests {
         capture_pasteboard_change(&mut tracker, Some(14), || (Captured, Some(14)), || Some(15));
         assert!(!tracker.should_process(Some(14)));
         assert!(tracker.should_process(Some(15)));
+    }
+
+    #[test]
+    fn macos_capture_with_timed_out_entry_seq_settles_verified_count_and_avoids_duplicate_dispatch()
+    {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use cbx_domain::ActiveWindowInfo;
+        use cbx_platform_shared::{
+            ClipboardReadOutcome, NativeChangeProcessor, NativeClipboardProbe,
+        };
+
+        struct TimeoutSeqBackend;
+        impl ClipboardBackend for TimeoutSeqBackend {
+            fn sequence_number(&self) -> Option<u64> {
+                None
+            }
+            fn has_confidential_marker(&self) -> bool {
+                false
+            }
+            fn has_deferred_word_link_object(&self) -> bool {
+                false
+            }
+            fn native_png_format_name(&self) -> &'static str {
+                "public.png"
+            }
+            fn read_snapshot(&self) -> Result<Option<ClipboardPayload>, PlatformError> {
+                Ok(None)
+            }
+            fn read_batch_snapshot(&self) -> Result<Option<ClipboardWriteBatch>, PlatformError> {
+                Ok(None)
+            }
+            fn write_payload(
+                &self,
+                _payload: &ClipboardPayload,
+                _suppressor: &SelfWriteSuppressor,
+            ) -> Result<(), PlatformError> {
+                Ok(())
+            }
+            fn clear(&self, _suppressor: &SelfWriteSuppressor) -> Result<(), PlatformError> {
+                Ok(())
+            }
+            fn start_watcher(
+                &self,
+                _gate: CaptureGate,
+                _suppressor: SelfWriteSuppressor,
+                _foreground_probe: ForegroundWindowProbe,
+                _on_event: ClipboardEventHandler,
+            ) -> Result<Box<dyn ClipboardWatchSubscription>, PlatformError> {
+                Err(PlatformError::unsupported("not used".to_owned()))
+            }
+        }
+
+        let delivered = Arc::new(AtomicUsize::new(0));
+        let sink = Arc::clone(&delivered);
+        let processor = NativeChangeProcessor::new(
+            Arc::new(TimeoutSeqBackend),
+            CaptureGate::from_config(&cbx_domain::AppConfig::default()),
+            SelfWriteSuppressor::new(),
+            Arc::new(ActiveWindowInfo::default),
+            Box::new(move |_| {
+                sink.fetch_add(1, Ordering::Relaxed);
+            }),
+        );
+        let mut tracker = ClipboardSequenceTracker::new(Some(100), MACOS_CAPTURE_ATTEMPTS);
+
+        // External watcher saw 101, internal sequence_number() timed out (None), while atomic read
+        // verified changeCount == 101. Calling the revision helper settles 101 with zero dupes.
+        let retry_101 = capture_pasteboard_change(
+            &mut tracker,
+            Some(101),
+            || {
+                processor.process_change_tracked(0, |_, _, _, revision| {
+                    if let Err(reason) = settle_macos_read_revision(revision, Some(101)) {
+                        return NativeClipboardProbe::Busy(reason.to_owned());
+                    }
+                    let payload = ClipboardPayload::Text {
+                        plain: "copied-101".to_owned(),
+                    };
+                    let hash = cbx_platform_shared::payload_hash(&payload);
+                    NativeClipboardProbe::Ready {
+                        formats: vec!["public.utf8-plain-text".to_owned()],
+                        native_formats: Vec::new(),
+                        os_confidential: false,
+                        outcome: ClipboardReadOutcome::Captured(payload, hash),
+                    }
+                })
+            },
+            || None,
+        );
+        assert_eq!(delivered.load(Ordering::Relaxed), 1);
+        assert_eq!(tracker.settled_seq(), Some(101));
+        assert_eq!(retry_101, None);
+        assert!(!tracker.should_process(Some(101)));
+        assert!(tracker.should_process(Some(102)));
+
+        // If the atomic read cannot verify changeCount (None), it must retry before dispatching
+        // and must NEVER settle on the outer candidate (102).
+        let mut missing_tracker = ClipboardSequenceTracker::new(Some(101), MACOS_CAPTURE_ATTEMPTS);
+        let missing_delivered = Arc::new(AtomicUsize::new(0));
+        let missing_sink = Arc::clone(&missing_delivered);
+        let missing_processor = NativeChangeProcessor::new(
+            Arc::new(TimeoutSeqBackend),
+            CaptureGate::from_config(&cbx_domain::AppConfig::default()),
+            SelfWriteSuppressor::new(),
+            Arc::new(ActiveWindowInfo::default),
+            Box::new(move |_| {
+                missing_sink.fetch_add(1, Ordering::Relaxed);
+            }),
+        );
+        let retry_missing = capture_pasteboard_change(
+            &mut missing_tracker,
+            Some(102),
+            || {
+                missing_processor.process_change_tracked(0, |_, _, _, revision| {
+                    if let Err(reason) = settle_macos_read_revision(revision, None) {
+                        return NativeClipboardProbe::Busy(reason.to_owned());
+                    }
+                    let payload = ClipboardPayload::Text {
+                        plain: "unknown-seq".to_owned(),
+                    };
+                    let hash = cbx_platform_shared::payload_hash(&payload);
+                    NativeClipboardProbe::Ready {
+                        formats: vec!["public.utf8-plain-text".to_owned()],
+                        native_formats: Vec::new(),
+                        os_confidential: false,
+                        outcome: ClipboardReadOutcome::Captured(payload, hash),
+                    }
+                })
+            },
+            || None,
+        );
+        assert_eq!(missing_delivered.load(Ordering::Relaxed), 0);
+        assert_eq!(missing_tracker.settled_seq(), Some(101));
+        assert!(missing_tracker.should_process(Some(102)));
+        assert_eq!(retry_missing, Some(102));
+
+        // If outer observed was 101, internal seq timed out, and atomic read verified 102,
+        // settle on 102 and clear pending_retry_seq so stale 101 never re-triggers 102.
+        let mut adv_tracker = ClipboardSequenceTracker::new(Some(100), MACOS_CAPTURE_ATTEMPTS);
+        let adv_delivered = Arc::new(AtomicUsize::new(0));
+        let adv_sink = Arc::clone(&adv_delivered);
+        let adv_processor = NativeChangeProcessor::new(
+            Arc::new(TimeoutSeqBackend),
+            CaptureGate::from_config(&cbx_domain::AppConfig::default()),
+            SelfWriteSuppressor::new(),
+            Arc::new(ActiveWindowInfo::default),
+            Box::new(move |_| {
+                adv_sink.fetch_add(1, Ordering::Relaxed);
+            }),
+        );
+        let retry_adv = capture_pasteboard_change(
+            &mut adv_tracker,
+            Some(101),
+            || {
+                adv_processor.process_change_tracked(0, |_, _, _, revision| {
+                    if let Err(reason) = settle_macos_read_revision(revision, Some(102)) {
+                        return NativeClipboardProbe::Busy(reason.to_owned());
+                    }
+                    let payload = ClipboardPayload::Text {
+                        plain: "copied-102".to_owned(),
+                    };
+                    let hash = cbx_platform_shared::payload_hash(&payload);
+                    NativeClipboardProbe::Ready {
+                        formats: vec!["public.utf8-plain-text".to_owned()],
+                        native_formats: Vec::new(),
+                        os_confidential: false,
+                        outcome: ClipboardReadOutcome::Captured(payload, hash),
+                    }
+                })
+            },
+            || Some(102),
+        );
+        assert_eq!(adv_delivered.load(Ordering::Relaxed), 1);
+        assert_eq!(adv_tracker.settled_seq(), Some(102));
+        assert_eq!(retry_adv, None);
+        assert!(!adv_tracker.should_process(Some(102)));
+        assert!(adv_tracker.should_process(Some(103)));
     }
 
     #[test]
