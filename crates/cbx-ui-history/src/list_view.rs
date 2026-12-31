@@ -38,7 +38,7 @@ type RowIndexCb = Rc<dyn Fn(usize, &mut App)>;
 type RowHoverCb = Rc<dyn Fn(usize, bool, &mut App)>;
 type RowContextMenuCb = Rc<dyn Fn(usize, Point<Pixels>, &mut App)>;
 type ClipPressCb = Rc<dyn Fn(ClipItemId, usize, bool, bool, &mut App)>;
-type ClipActivateCb = Rc<dyn Fn(ClipItemId, bool, &mut App)>;
+type ClipActivateCb = Rc<dyn Fn(ClipItemId, bool, usize, &mut App)>;
 type ClipPinToggleCb = Rc<dyn Fn(ClipItemId, bool, &mut App)>;
 type ClipFavToggleCb = Rc<dyn Fn(ClipItemId, &mut App)>;
 type RowIconDragStartCb = Rc<dyn Fn(usize, ClipItemId, bool, Point<Pixels>, &mut App)>;
@@ -191,19 +191,32 @@ fn build_clip_row_actions(
     );
 
     let weak_act = list_weak.clone();
-    let on_activate: ClipActivateCb = Rc::new(move |clip_id, shift_held, cx: &mut App| {
-        let _ = weak_act.update(cx, |panel, cx| {
-            let pressed = panel.pressed_clip_intent.take();
-            let Some(intent) = pressed else {
-                return;
-            };
-            if !should_activate_pressed_clip(Some(intent.version.id), clip_id) {
-                return;
-            }
-            panel.multi_selection.clear();
-            let _ = panel.activate_captured_clip_intent(intent, shift_held, None, false, cx);
+    let on_activate: ClipActivateCb =
+        Rc::new(move |clip_id, shift_held, click_count, cx: &mut App| {
+            let _ = weak_act.update(cx, |panel, cx| {
+                let pressed = panel.pressed_clip_intent.take();
+                let Some(intent) = pressed else {
+                    return;
+                };
+                if !should_activate_pressed_clip(Some(intent.version.id), clip_id) {
+                    return;
+                }
+                panel.multi_selection.clear();
+                if panel.dual_click_previews() && click_count < 2 {
+                    panel.flush_pending_search(cx);
+                    if let Some(ix) = panel
+                        .rows
+                        .iter()
+                        .position(|row| matches!(row, RowEntry::Clip(s) if s.id == clip_id))
+                    {
+                        panel.select_row(ix, true, crate::SelectionSource::Pointer, cx);
+                    }
+                } else {
+                    let _ =
+                        panel.activate_captured_clip_intent(intent, shift_held, None, false, cx);
+                }
+            });
         });
-    });
 
     let weak_drag = list_weak.clone();
     let on_icon_drag_start: RowIconDragStartCb =
@@ -411,8 +424,14 @@ impl HistoryPanel {
                 self.external_context_anchor_row = None;
                 (self.on_request)(PanelRequest::CloseExternalContextMenu);
             } else if self.is_slim {
-                let (_, next_pointer) =
-                    next_hover_state(self.active_index, self.pointer_hovered_index, idx, entered);
+                let hover_selects = !self.dual_click_previews();
+                let (_, next_pointer) = next_hover_state(
+                    self.active_index,
+                    self.pointer_hovered_index,
+                    idx,
+                    entered,
+                    hover_selects,
+                );
                 if self.pointer_hovered_index == next_pointer {
                     return;
                 }
@@ -424,8 +443,14 @@ impl HistoryPanel {
                 return;
             }
         }
-        let (next_active, next_pointer) =
-            next_hover_state(self.active_index, self.pointer_hovered_index, idx, entered);
+        let hover_selects = !self.dual_click_previews();
+        let (next_active, next_pointer) = next_hover_state(
+            self.active_index,
+            self.pointer_hovered_index,
+            idx,
+            entered,
+            hover_selects,
+        );
         let active_changed = self.active_index != next_active;
         let pointer_changed = self.pointer_hovered_index != next_pointer;
         if !active_changed && !pointer_changed {

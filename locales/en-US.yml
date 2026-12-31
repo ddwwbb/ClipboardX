@@ -54,6 +54,7 @@ topbar:
 footer:
   slim_hint: "Quick Paste · Right-Click Menu"
   dual_hint: "Quick Paste · Space Preview · Copy"
+  dual_preview_hint: "Click to Preview · Double-Click to Paste"
   slim_compact_hint: "⌘1~9 Instant Paste · ↵ Paste Selected"
   vault_hint: "Click to autofill · Right-click for password"
   vault_unlocked_timeout: "vault.db unlocked · auto-locks in %{mins}m"
@@ -372,6 +373,8 @@ settings:
     paste_auto_sub: "Click or press Enter to paste directly into the previous window; turn off for copy-only"
     dual_image_paste: "Dual-Channel Image Paste (Image + File)"
     dual_image_paste_sub: "Writes both PNG/DIB pixels and a managed .png file path so Ctrl+V works in chat apps and file managers alike"
+    dual_click_previews: "Dual-Pane Click to Preview, Double-Click to Paste"
+    dual_click_previews_sub: "Single-click selects and updates the right preview pane without pasting; hovering other rows keeps the current preview pinned"
     external_editor: "External Text Editor Command (Optional)"
     external_editor_sub: "Open long code or JSON in your preferred editor and sync changes back automatically (leave empty for OS default)"
     external_editor_placeholder: "Empty = OS default, or e.g. code --wait / zed --wait ..."

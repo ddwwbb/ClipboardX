@@ -792,6 +792,8 @@ pub struct PortablePreferences {
     pub auto_ocr_native: bool,
     #[serde(default = "default_true")]
     pub ocr_enabled: bool,
+    #[serde(default = "default_true")]
+    pub dual_click_previews: bool,
     pub ocr_language_strategy: OcrLanguageStrategy,
     pub retention: RetentionPolicy,
     pub app_paste_rules: Vec<AppPasteRule>,
@@ -869,6 +871,7 @@ impl PortablePreferences {
             app_blacklist: Vec::new(),
             auto_ocr_native: true,
             ocr_enabled: true,
+            dual_click_previews: true,
             ocr_language_strategy: OcrLanguageStrategy::MixedZhEn,
             retention: RetentionPolicy::default(),
             app_paste_rules: Vec::new(),

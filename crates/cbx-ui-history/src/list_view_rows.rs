@@ -108,7 +108,7 @@ pub(super) fn wrap_clip_row_shell(
         })
         .on_mouse_up(MouseButton::Left, move |ev, _, cx| {
             if !ev.modifiers.secondary(cx) && !is_blind_dragging() && !was_blind_drag_consumed() {
-                on_activate(id, ev.modifiers.shift, cx);
+                on_activate(id, ev.modifiers.shift, ev.click_count, cx);
             }
         })
         .on_mouse_down(MouseButton::Right, move |ev, _, cx| {

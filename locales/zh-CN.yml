@@ -54,6 +54,7 @@ topbar:
 footer:
   slim_hint: "极速直贴 · 右键统一操作"
   dual_hint: "极速直贴 · Space 预览 · 仅复制"
+  dual_preview_hint: "单击预览 · 双击粘贴 · 右键更多"
   slim_compact_hint: "⌘1~9 瞬时直贴 · ↵ 粘贴选中"
   vault_hint: "单击一键连填 · 右键复制密码"
   vault_unlocked_timeout: "vault.db 已解锁 · %{mins} 分钟后自动锁"
@@ -372,6 +373,8 @@ settings:
     paste_auto_sub: "左键单击或回车立即粘贴至原焦点窗口，关闭后仅写入剪贴板"
     dual_image_paste: "图片双通粘贴（聊天框贴图 + 文件夹贴文件）"
     dual_image_paste_sub: "粘贴截图时单锁同写图像与受管 .png 文件路径，支持在资源管理器直接 Ctrl+V 贴成文件"
+    dual_click_previews: "双栏模式单击预览、双击粘贴"
+    dual_click_previews_sub: "开启后单击条目仅选中并在右侧预览，双击或按 Enter 才执行粘贴；悬停其他行不抢走当前预览"
     external_editor: "外部文本编辑器命令（可选）"
     external_editor_sub: "支持一键调用外部编辑器无损修改代码与长文本，保存关闭后自动回写（留空使用系统默认编辑器）"
     external_editor_placeholder: "留空使用系统默认，或填入如 code --wait / notepad.exe ..."

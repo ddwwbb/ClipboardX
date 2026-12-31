@@ -201,17 +201,21 @@ pub(crate) enum SelectionSource {
 }
 
 /// Computes the next `(active_index, pointer_hovered_index)` on row hover enter/leave:
-/// - Hovering into a row updates both `active_index` and `pointer_hovered_index`.
+/// - When `hover_selects` is `true`, hovering into a row updates both `active_index` and
+///   `pointer_hovered_index`.
+/// - When `hover_selects` is `false` (dual-pane click-to-preview mode), hovering highlights
+///   `pointer_hovered_index` without stealing `active_index` or the active preview.
 /// - Leaving a row clears only `pointer_hovered_index` (when it matches `idx`) while keeping
-///   `active_index` pinned on the last hovered row so the single selection highlight stays put.
+///   `active_index` pinned on the last selected row.
 pub(crate) fn next_hover_state(
     active_index: Option<usize>,
     pointer_hovered_index: Option<usize>,
     idx: usize,
     entered: bool,
+    hover_selects: bool,
 ) -> (Option<usize>, Option<usize>) {
     if entered {
-        (Some(idx), Some(idx))
+        (if hover_selects { Some(idx) } else { active_index }, Some(idx))
     } else if pointer_hovered_index == Some(idx) {
         (active_index, None)
     } else {
@@ -716,6 +720,17 @@ impl HistoryPanel {
 
     pub fn is_slim(&self) -> bool {
         self.is_slim
+    }
+
+    pub(crate) fn dual_click_previews(&self) -> bool {
+        !self.is_slim
+            && self.active_tab != FilterTab::Accounts
+            && self
+                .ports
+                .config()
+                .snapshot_config()
+                .portable
+                .dual_click_previews
     }
 
     /// Updates continuous slim <-> dual drawer transition visuals during the shell morph animation.

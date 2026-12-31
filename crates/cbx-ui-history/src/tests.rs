@@ -3,16 +3,23 @@ use super::*;
 #[test]
 fn hover_state_stays_pinned_on_last_hovered_row_when_pointer_leaves() {
     let (active, ptr) = (None, None);
-    let (active, ptr) = next_hover_state(active, ptr, 2, true);
+    let (active, ptr) = next_hover_state(active, ptr, 2, true, true);
     assert_eq!((active, ptr), (Some(2), Some(2)));
-    let (active, ptr) = next_hover_state(active, ptr, 2, false);
+    let (active, ptr) = next_hover_state(active, ptr, 2, false, true);
     assert_eq!((active, ptr), (Some(2), None));
-    let (active, ptr) = next_hover_state(active, ptr, 4, true);
+    let (active, ptr) = next_hover_state(active, ptr, 4, true, true);
     assert_eq!((active, ptr), (Some(4), Some(4)));
-    let (active, ptr) = next_hover_state(active, ptr, 2, false);
+    let (active, ptr) = next_hover_state(active, ptr, 2, false, true);
     assert_eq!((active, ptr), (Some(4), Some(4)));
-    let (active, ptr) = next_hover_state(active, ptr, 4, false);
+    let (active, ptr) = next_hover_state(active, ptr, 4, false, true);
     assert_eq!((active, ptr), (Some(4), None));
+
+    // When hover_selects is false (dual-pane click-to-preview), hovering highlights pointer row
+    // without stealing the selected active row.
+    let (active, ptr) = next_hover_state(Some(1), None, 3, true, false);
+    assert_eq!((active, ptr), (Some(1), Some(3)));
+    let (active, ptr) = next_hover_state(active, ptr, 3, false, false);
+    assert_eq!((active, ptr), (Some(1), None));
 }
 
 #[test]

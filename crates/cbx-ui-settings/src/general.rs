@@ -29,7 +29,7 @@ impl SettingsView {
         let bold = ui_weight_bold();
 
         let paste_mode_card = self.render_paste_mode_card(cfg, bold, palette, cx);
-        let (row_a, dual_image_card, hide_fav_card) =
+        let (row_a, dual_click_previews_card, dual_image_card, hide_fav_card) =
             self.render_paste_behavior_switches(cfg, s, palette, cx);
         let sound_cues_row = self.render_sound_cue_switches_row(cfg, s, palette, cx);
         let external_editor_card = self.render_external_editor_card(s, palette);
@@ -57,6 +57,7 @@ impl SettingsView {
             ))
             .child(paste_mode_card)
             .child(row_a)
+            .child(dual_click_previews_card)
             .child(dual_image_card)
             .child(hide_fav_card)
             .child(sound_cues_row)
@@ -174,7 +175,7 @@ impl SettingsView {
         s: f32,
         palette: &ThemePalette,
         cx: &mut Context<'_, Self>,
-    ) -> (AnyElement, AnyElement, AnyElement) {
+    ) -> (AnyElement, AnyElement, AnyElement, AnyElement) {
         let row_a = two_col_row(
             self.config_switch_card(
                 "toggle-paste-plain-default",
@@ -204,6 +205,18 @@ impl SettingsView {
             s,
         );
 
+        let dual_click_previews_card = self.config_switch_card(
+            "toggle-dual-click-previews",
+            &cbx_config::t!("settings.general.dual_click_previews"),
+            &cbx_config::t!("settings.general.dual_click_previews_sub"),
+            cfg.portable.dual_click_previews,
+            false,
+            s,
+            palette,
+            cx,
+            |c| c.portable.dual_click_previews = !c.portable.dual_click_previews,
+        );
+
         let dual_image_card = self.config_switch_card(
             "toggle-dual-image-paste",
             &cbx_config::t!("settings.general.dual_image_paste"),
@@ -227,7 +240,7 @@ impl SettingsView {
             cx,
             |c| c.portable.hide_favorites_in_all = !c.portable.hide_favorites_in_all,
         );
-        (row_a, dual_image_card, hide_fav_card)
+        (row_a, dual_click_previews_card, dual_image_card, hide_fav_card)
     }
 
     /// Renders the copy/paste sound cue switch row.

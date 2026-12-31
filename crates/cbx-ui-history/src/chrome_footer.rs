@@ -74,6 +74,8 @@ impl HistoryPanel {
             format!("{count_text} · {hint}")
         } else if slim_visual {
             cbx_config::t!("footer.slim_hint").to_string()
+        } else if self.dual_click_previews() {
+            cbx_config::t!("footer.dual_preview_hint").to_string()
         } else {
             cbx_config::t!("footer.dual_hint").to_string()
         };
