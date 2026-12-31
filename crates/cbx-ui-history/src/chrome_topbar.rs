@@ -322,7 +322,9 @@ impl HistoryPanel {
             palette,
             resolve_topbar_tooltip_spec(TopbarIconButton::Settings, tooltip_ctx),
             cx.listener(|this, _, _, _| {
-                if this.ports.updates().update_status().has_actionable_update() {
+                if this.product_policy.in_app_updater_enabled
+                    && this.ports.updates().update_status().has_actionable_update()
+                {
                     (this.on_request)(PanelRequest::OpenSettingsAbout);
                 } else {
                     (this.on_request)(PanelRequest::OpenSettings);

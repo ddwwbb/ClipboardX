@@ -373,6 +373,8 @@ settings:
     ocr_plugins_sub: "系统原生离线识字、首选识别语言与验签离线插件引擎"
     about_updates: "关于与更新"
     about_updates_sub: "开源架构栈、Ed25519 验签自更新与完整版本更新日志"
+    about: "关于"
+    about_sub: "版本信息、架构栈、诊断日志与开源致谢"
     auto_saved_hint: "v%{version} · 修改自动保存"
   general:
     paste_mode: "单击条目或按 Enter 的默认行为"

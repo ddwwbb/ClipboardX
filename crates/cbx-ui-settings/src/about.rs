@@ -46,13 +46,23 @@ impl SettingsView {
     ) -> AnyElement {
         let s = cfg.ui_scale_factor();
         let bold = ui_weight_bold();
+        let updater_enabled = self.product_policy.in_app_updater_enabled;
         let update_state = self.ports.updates().update_status();
         let env_warning = resolve_environment_capability_hint(
             &self.cached_capabilities,
             self.cached_update_strategy,
+            updater_enabled,
         );
 
-        let (gap, top_cards) = if let Some(info) = update_state.release_info().cloned() {
+        let (gap, top_cards) = if !updater_enabled {
+            (
+                9.0,
+                vec![
+                    self.render_about_brand_card(cfg, s, palette, cx),
+                    render_about_stack_grid(s, bold, palette),
+                ],
+            )
+        } else if let Some(info) = update_state.release_info().cloned() {
             (
                 8.0,
                 self.render_about_update_available_cards(
@@ -78,18 +88,20 @@ impl SettingsView {
             .flex_col()
             .gap(px(spx(s, gap)))
             .children(top_cards)
-            .child(self.config_switch_card(
-                "toggle-bg-update",
-                &cbx_config::t!("settings.about.bg_update"),
-                &cbx_config::t!("settings.about.bg_update_sub"),
-                cfg.local.background_auto_update,
-                false,
-                s,
-                palette,
-                cx,
-                |c| c.local.background_auto_update = !c.local.background_auto_update,
-            ))
-            .child(self.render_update_channel_card(cfg, s, bold, palette, cx))
+            .when(updater_enabled, |el| {
+                el.child(self.config_switch_card(
+                    "toggle-bg-update",
+                    &cbx_config::t!("settings.about.bg_update"),
+                    &cbx_config::t!("settings.about.bg_update_sub"),
+                    cfg.local.background_auto_update,
+                    false,
+                    s,
+                    palette,
+                    cx,
+                    |c| c.local.background_auto_update = !c.local.background_auto_update,
+                ))
+                .child(self.render_update_channel_card(cfg, s, bold, palette, cx))
+            })
             .when_some(
                 self.render_companion_bridge_card(s, bold, palette, cx),
                 |el, card| el.child(card),
@@ -756,6 +768,7 @@ impl EnvironmentHint {
 fn resolve_environment_capability_hint(
     caps: &PlatformCapabilities,
     update_strategy: SelfUpdateStrategy,
+    updater_enabled: bool,
 ) -> Option<EnvironmentHint> {
     let watch_state = caps.clipboard_watch_state();
     let paste_state = caps.auto_paste_state();
@@ -785,9 +798,12 @@ fn resolve_environment_capability_hint(
                     watch_state,
                 ))
             } else {
-                (!update_strategy.supports_in_app_update()).then(|| EnvironmentHint {
-                    message: cbx_config::t!("settings.about.readonly_install_hint").into_owned(),
-                    opens_accessibility_settings: false,
+                (updater_enabled && !update_strategy.supports_in_app_update()).then(|| {
+                    EnvironmentHint {
+                        message: cbx_config::t!("settings.about.readonly_install_hint")
+                            .into_owned(),
+                        opens_accessibility_settings: false,
+                    }
                 })
             }
         }

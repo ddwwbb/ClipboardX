@@ -14,7 +14,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
-use cbx_domain::{AppConfig, SingleInstanceWakeup};
+use cbx_domain::{AppConfig, ProductPolicy, SingleInstanceWakeup};
 use cbx_engine::CoreEngineActor;
 use cbx_platform::{FileWakeupInbox, PlatformBundle};
 
@@ -288,7 +288,9 @@ fn run_maintenance_loop(deps: MaintenanceDeps, wake_rx: Receiver<MaintenanceSign
         retention_tracker: RetentionPruneTracker::new(start),
         otp_sweep_armed: config.load().portable.auto_expire_otp_seconds > 0
             && engine.has_active_otp_items().unwrap_or(true),
-        next_update_check_at: Some(start + UPDATE_CHECK_STARTUP_DELAY),
+        next_update_check_at: ProductPolicy::ACTIVE
+            .in_app_updater_enabled
+            .then_some(start + UPDATE_CHECK_STARTUP_DELAY),
         update_first_attempt: true,
         update_check_in_flight: false,
     };
@@ -410,7 +412,8 @@ fn run_maintenance_loop(deps: MaintenanceDeps, wake_rx: Receiver<MaintenanceSign
             }
         }
 
-        if !state.update_check_in_flight
+        if ProductPolicy::ACTIVE.in_app_updater_enabled
+            && !state.update_check_in_flight
             && let Some(due_at) = state.next_update_check_at
             && now >= due_at
         {
@@ -456,7 +459,10 @@ fn apply_signal(
             state.retention_tracker.force_startup_or_config_sweep();
             state.otp_sweep_armed = config.load().portable.auto_expire_otp_seconds > 0
                 && engine.has_active_otp_items().unwrap_or(true);
-            if config.load().local.background_auto_update && !state.update_check_in_flight {
+            if ProductPolicy::ACTIVE.in_app_updater_enabled
+                && config.load().local.background_auto_update
+                && !state.update_check_in_flight
+            {
                 // A config change that turns background updates on must not wait out the
                 // previous multi-hour delay; make the next check eligible immediately.
                 state.next_update_check_at = Some(Instant::now());
@@ -465,9 +471,9 @@ fn apply_signal(
         MaintenanceSignal::ScrubberArmed => {}
         MaintenanceSignal::PeriodicUpdateFinished { failed } => {
             state.update_check_in_flight = false;
-            state.next_update_check_at = Some(
-                Instant::now() + next_periodic_update_delay(state.update_first_attempt, failed),
-            );
+            state.next_update_check_at = ProductPolicy::ACTIVE.in_app_updater_enabled.then(|| {
+                Instant::now() + next_periodic_update_delay(state.update_first_attempt, failed)
+            });
             state.update_first_attempt = false;
         }
     }

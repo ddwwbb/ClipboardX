@@ -108,7 +108,8 @@ impl Render for HistoryPanel {
                 .map(|(_, img)| img.clone())
         });
 
-        let has_update_badge = self.ports.updates().update_status().has_actionable_update();
+        let has_update_badge = self.product_policy.in_app_updater_enabled
+            && self.ports.updates().update_status().has_actionable_update();
 
         let mut right_pane = if layout.show_right || layout.show_slim_locked_vault {
             Some(self.build_right_pane(

@@ -214,3 +214,80 @@ fn lite_policy_disables_screen_color_picker_entry_while_keeping_color_text_recog
     runtime.shell().shutdown_gracefully();
     runtime.history().shutdown();
 }
+
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "GPUI debug selectors stripped in release"
+)]
+#[gpui_kit::test]
+fn lite_policy_disables_in_app_updater_ui_and_runtime_operations(cx: &mut TestAppContext) {
+    use cbx_domain::UpdateReleaseInfo;
+    use cbx_host::runtime::UpdateState;
+
+    let _serial_guard = acquire_headless_ui_test_lock();
+    let dir = IsolatedTestDir::new("lite_policy_updater_disabled");
+    let sample_release = UpdateReleaseInfo {
+        version: "9.9.9".to_owned(),
+        published_at: "2026-12-31T00:00:00Z".to_owned(),
+        release_url: "https://github.com/GXSZone/ClipboardX/releases/tag/v9.9.9".to_owned(),
+        notes: "### Test release\n- Synthetic release note".to_owned(),
+        download_url: "https://example.invalid/ClipboardX-9.9.9.zip".to_owned(),
+        sha256_hex: "a".repeat(64),
+        signature_hex: "b".repeat(128),
+    };
+    // Even if a fresh pending_update.json exists on disk, Lite startup stays Idle.
+    cbx_host::runtime::save_or_clear_pending_update(&dir.path(), Some(&sample_release));
+    let runtime = build_test_runtime(&dir).expect("bootstrap isolated runtime");
+    assert!(
+        matches!(runtime.update_status(), UpdateState::Idle),
+        "Lite startup must not load pending_update.json into UpdateState::Available"
+    );
+
+    // Manual check, download, and apply are all strict no-ops under Lite.
+    runtime.check_updates_manual();
+    assert!(matches!(runtime.update_status(), UpdateState::Idle));
+    runtime.download_update_async(sample_release.clone());
+    assert!(matches!(runtime.update_status(), UpdateState::Idle));
+    assert_eq!(
+        runtime.apply_staged_update_and_handoff().ok(),
+        Some(false),
+        "apply_staged_update_and_handoff must fail closed to false under Lite"
+    );
+
+    // Even if an Available state is injected in memory, Lite UI suppresses update cards and switches.
+    runtime.test_set_update_status(UpdateState::Available(sample_release));
+    cx.update(gpui_kit::init);
+    let ws_slot: Rc<RefCell<Option<gpui_kit::Entity<AppWorkspaceView>>>> =
+        Rc::new(RefCell::new(None));
+    let ws_capture = Rc::clone(&ws_slot);
+    let rt = Rc::clone(&runtime);
+    let handle = cx.open_window(size(px(860.0), px(620.0)), move |window, cx| {
+        let view = cx.new(|cx| AppWorkspaceView::new_standalone(rt, window, cx));
+        *ws_capture.borrow_mut() = Some(view.clone());
+        gpui_kit::base::Root::new(view, window, cx).bg(gpui_kit::transparent_black())
+    });
+    let workspace = ws_slot.borrow_mut().take().expect("mount workspace");
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+    redraw_headless(&mut vcx);
+
+    vcx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| {
+            ws.open_settings(Some(SettingsTab::AboutUpdates), window, cx);
+        });
+        let _ = window.draw(cx);
+    });
+    vcx.run_until_parked();
+    redraw_headless(&mut vcx);
+
+    assert!(
+        vcx.debug_bounds("about-release-notes-summary-well")
+            .is_none()
+    );
+    assert!(vcx.debug_bounds("toggle-bg-update").is_none());
+    assert!(vcx.debug_bounds("about-channel-seg-0").is_none());
+    assert!(vcx.debug_bounds("about-copy-diagnostics-btn").is_some());
+    assert!(vcx.debug_bounds("about-open-logs-btn").is_some());
+
+    runtime.shell().shutdown_gracefully();
+    runtime.history().shutdown();
+}

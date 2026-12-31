@@ -71,10 +71,17 @@ fn headless_release_notes_summary_and_full_island_render_structured_markdown(
     vcx.update(|window, cx| {
         workspace.update(cx, |ws, cx| {
             ws.open_settings(Some(SettingsTab::AboutUpdates), window, cx);
+            if let Some(settings) = ws.test_settings() {
+                settings.update(cx, |s, cx| {
+                    s.test_set_product_policy(cbx_domain::ProductPolicy::FULL);
+                    cx.notify();
+                });
+            }
         });
         let _ = window.draw(cx);
     });
     vcx.run_until_parked();
+    redraw_headless(&mut vcx);
 
     assert!(
         vcx.debug_bounds("about-release-notes-summary-well")

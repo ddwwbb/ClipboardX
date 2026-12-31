@@ -420,6 +420,9 @@ impl HistoryPanel {
         palette: &ThemePalette,
         cx: &mut Context<'_, Self>,
     ) -> Option<AnyElement> {
+        if !self.product_policy.in_app_updater_enabled {
+            return None;
+        }
         let update_state = self.ports.updates().update_status();
         if self.ports.updates().is_update_banner_dismissed() {
             return None;

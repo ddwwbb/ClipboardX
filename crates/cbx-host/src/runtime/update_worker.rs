@@ -154,6 +154,10 @@ pub(super) fn trigger_periodic_update_check_once<F>(
 where
     F: FnOnce(bool) + Send + 'static,
 {
+    if !cbx_domain::ProductPolicy::ACTIVE.in_app_updater_enabled {
+        on_done(false);
+        return false;
+    }
     let cfg = config.load();
     let (enabled, channel, ignored_version) = (
         cfg.local.background_auto_update,
@@ -727,5 +731,37 @@ mod tests {
             "update download spawn failure must exit Downloading state, got: {after:?}"
         );
         assert!(matches!(ui_rx.try_recv(), Ok(UiEvent::UpdateStateChanged)));
+    }
+
+    #[test]
+    fn lite_policy_blocks_periodic_background_update_check_without_spawning() {
+        let dir = crate::test_support::IsolatedTestDir::new("lite_periodic_update_noop");
+        let rt = crate::runtime::AppRuntime::new_for_headless_ui_test(dir.path())
+            .expect("bootstrap runtime");
+        let status = Arc::new(UpdateWork::new(UpdateState::Idle));
+        let (ui_tx, ui_rx) = std::sync::mpsc::channel();
+        let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let finished_cb = Arc::clone(&finished);
+
+        let spawned = trigger_periodic_update_check_once(
+            Arc::clone(&rt.platform),
+            Arc::clone(&rt.config),
+            Arc::clone(&status),
+            ui_tx,
+            Arc::clone(&rt.ui.ui_wakeup),
+            move |failed| {
+                assert!(!failed);
+                finished_cb.store(true, std::sync::atomic::Ordering::SeqCst);
+            },
+        );
+        assert!(!spawned, "Lite must never spawn periodic update checks");
+        assert!(finished.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(matches!(
+            status.lock().ok().map(|s| s.clone()),
+            Some(UpdateState::Idle)
+        ));
+        assert!(ui_rx.try_recv().is_err());
+        rt.shutdown_gracefully();
+        rt.engine.shutdown();
     }
 }

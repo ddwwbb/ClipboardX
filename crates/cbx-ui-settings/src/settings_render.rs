@@ -19,14 +19,20 @@ impl Render for SettingsView {
 
         let active_tab = self.active_tab.normalize_for_policy(self.product_policy);
         let right_island: AnyElement = if active_tab == SettingsTab::AboutUpdates
+            && self.product_policy.in_app_updater_enabled
             && self.release_notes_expanded
         {
             self.render_full_island_release_notes(&cfg, &palette, cx)
         } else if active_tab == SettingsTab::AboutUpdates && self.credits_expanded {
             self.render_full_island_credits(&cfg, &palette, cx)
         } else {
-            let title = cbx_config::t!(active_tab.i18n_key()).into_owned();
-            let subtitle = cbx_config::t!(active_tab.subtitle_i18n_key()).into_owned();
+            let title =
+                cbx_config::i18n::translate(active_tab.i18n_key_for_policy(self.product_policy))
+                    .into_owned();
+            let subtitle = cbx_config::i18n::translate(
+                active_tab.subtitle_i18n_key_for_policy(self.product_policy),
+            )
+            .into_owned();
             let content = match active_tab {
                 SettingsTab::GeneralPaste => self.render_general(&cfg, &palette, cx),
                 SettingsTab::WindowSticker => self.render_window_sticker(&cfg, &palette, cx),

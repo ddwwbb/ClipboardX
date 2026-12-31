@@ -500,12 +500,16 @@ impl AppRuntime {
         let ocr_download_status = Arc::new(Mutex::new(OcrDownloadStatus::Idle));
         // A `--check-update-once` run may have recorded a release; surface it until checked again.
         let cfg_now = shared_config.load();
-        let initial_update_status = load_fresh_pending_update(
-            &paths.data_dir,
-            env!("CARGO_PKG_VERSION"),
-            cfg_now.local.ignored_update_version.as_deref(),
-        )
-        .map_or(UpdateState::Idle, UpdateState::Available);
+        let initial_update_status = if cbx_domain::ProductPolicy::ACTIVE.in_app_updater_enabled {
+            load_fresh_pending_update(
+                &paths.data_dir,
+                env!("CARGO_PKG_VERSION"),
+                cfg_now.local.ignored_update_version.as_deref(),
+            )
+            .map_or(UpdateState::Idle, UpdateState::Available)
+        } else {
+            UpdateState::Idle
+        };
         let update_status = Arc::new(UpdateWork::new(initial_update_status));
         let sync_in_flight_depth = Arc::new(AtomicUsize::new(0));
         let last_webdav_sync_status = Arc::new(Mutex::new(cbx_sync::load_webdav_sync_status(

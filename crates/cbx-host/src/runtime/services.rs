@@ -824,6 +824,9 @@ impl AppRuntime {
     }
 
     pub fn check_updates_manual(&self) {
+        if !cbx_domain::ProductPolicy::ACTIVE.in_app_updater_enabled {
+            return;
+        }
         let Ok(mut state) = self.update_status.lock() else {
             return;
         };
@@ -864,6 +867,9 @@ impl AppRuntime {
     }
 
     pub fn download_update_async(&self, info: UpdateReleaseInfo) {
+        if !cbx_domain::ProductPolicy::ACTIVE.in_app_updater_enabled {
+            return;
+        }
         if self.update_status.lock().is_err() {
             return;
         }
@@ -908,6 +914,9 @@ impl AppRuntime {
     }
 
     pub fn apply_staged_update(&self) -> Result<UpdateApplyOutcome, ClipboardXError> {
+        if !cbx_domain::ProductPolicy::ACTIVE.in_app_updater_enabled {
+            return Ok(UpdateApplyOutcome::NoStagedUpdateReady);
+        }
         let Some(_lease) = self.update_status.begin() else {
             return Ok(UpdateApplyOutcome::NoStagedUpdateReady);
         };

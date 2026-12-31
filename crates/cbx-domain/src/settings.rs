@@ -427,6 +427,24 @@ impl SettingsTab {
             Self::GeneralPaste
         }
     }
+
+    /// Returns the localized nav/page title key adjusted for `policy`.
+    pub const fn i18n_key_for_policy(self, policy: ProductPolicy) -> &'static str {
+        if matches!(self, Self::AboutUpdates) && !policy.in_app_updater_enabled {
+            "settings.nav.about"
+        } else {
+            self.i18n_key()
+        }
+    }
+
+    /// Returns the localized page subtitle key adjusted for `policy`.
+    pub const fn subtitle_i18n_key_for_policy(self, policy: ProductPolicy) -> &'static str {
+        if matches!(self, Self::AboutUpdates) && !policy.in_app_updater_enabled {
+            "settings.nav.about_sub"
+        } else {
+            self.subtitle_i18n_key()
+        }
+    }
 }
 
 /// Retention and size bounds for clipboard history pruning.

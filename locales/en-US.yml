@@ -373,6 +373,8 @@ settings:
     ocr_plugins_sub: "Native offline text recognition, language strategy, and verified plugin engines"
     about_updates: "About & Updates"
     about_updates_sub: "Open-source runtime stack, Ed25519 verified self-updater, and release notes"
+    about: "About"
+    about_sub: "Version info, runtime stack, diagnostics, and open-source credits"
     auto_saved_hint: "v%{version} · Auto-saved"
   general:
     paste_mode: "Default Action on Click / Enter"

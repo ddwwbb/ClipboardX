@@ -475,7 +475,9 @@ impl SettingsView {
     /// Switches directly into the full-island Markdown release notes reader on the About page.
     pub fn open_release_notes_expanded(&mut self, cx: &mut Context<'_, Self>) {
         self.select_tab(SettingsTab::AboutUpdates, cx);
-        self.release_notes_expanded = true;
+        if self.product_policy.in_app_updater_enabled {
+            self.release_notes_expanded = true;
+        }
         cx.notify();
     }
 
@@ -822,7 +824,8 @@ impl SettingsView {
     ) -> AnyElement {
         let s = cfg.ui_scale_factor();
         let nav_width = cfg.scaled_settings_nav_width();
-        let has_update_dot = self.ports.updates().update_status().has_actionable_update();
+        let has_update_dot = self.product_policy.in_app_updater_enabled
+            && self.ports.updates().update_status().has_actionable_update();
 
         div()
             .id("settings-sidebar")
@@ -1024,7 +1027,12 @@ impl SettingsView {
                                                     .text_color(text_color)
                                                     .truncate()
                                                     .child(
-                                                        cbx_config::t!(tab.i18n_key()).into_owned(),
+                                                        cbx_config::i18n::translate(
+                                                            tab.i18n_key_for_policy(
+                                                                self.product_policy,
+                                                            ),
+                                                        )
+                                                        .into_owned(),
                                                     ),
                                             ),
                                     )
