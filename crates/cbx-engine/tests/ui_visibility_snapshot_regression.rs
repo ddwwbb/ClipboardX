@@ -523,12 +523,8 @@ fn hidden_shrink_preserves_full_vault_timeout_state_while_freeing_history_rows()
     let mut cfg = AppConfig::default();
     cfg.local.vault_unlock_policy = VaultUnlockPolicy::PromptWithTimeout;
     cfg.local.vault_timeout_minutes = 15;
-    let mut engine = CoreEngine::new_for_policy(
-        cbx_domain::ProductPolicy::FULL,
-        store,
-        vault_service,
-        cfg,
-    )?;
+    let mut engine =
+        CoreEngine::new_for_policy(cbx_domain::ProductPolicy::FULL, store, vault_service, cfg)?;
 
     engine.create_text_item("history payload before shrink", "", None)?;
     engine.create_vault_entry(&VaultEntryDraft {

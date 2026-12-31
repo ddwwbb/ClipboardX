@@ -255,13 +255,13 @@ impl HookDecisionEngine {
                 && (!mods.meta || residual_mods.meta);
             let routed = event.filter(|key| {
                 matches!(key, PassivePanelKeyEvent::Action(action)
-                    if allow_font_scale
-                        || !matches!(
-                            action,
-                            ShortcutAction::FontScaleIncrease
-                                | ShortcutAction::FontScaleDecrease
-                                | ShortcutAction::FontScaleReset
-                        ))
+                if allow_font_scale
+                    || !matches!(
+                        action,
+                        ShortcutAction::FontScaleIncrease
+                            | ShortcutAction::FontScaleDecrease
+                            | ShortcutAction::FontScaleReset
+                    ))
             });
             if horizontal || routed.is_some() {
                 let mask_residual_menu =
