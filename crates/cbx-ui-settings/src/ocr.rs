@@ -69,6 +69,18 @@ impl SettingsView {
         let s = cfg.ui_scale_factor();
         let bold = ui_weight_bold();
 
+        let master_switch = self.config_switch_card(
+            "toggle-ocr-enabled",
+            &cbx_config::t!("settings.ocr.enabled_title"),
+            &cbx_config::t!("settings.ocr.enabled_description"),
+            cfg.portable.ocr_enabled,
+            false,
+            s,
+            palette,
+            cx,
+            |c| c.portable.ocr_enabled = !c.portable.ocr_enabled,
+        );
+
         let native_section = self.render_native_ocr_cards(cfg, s, bold, palette, cx);
         let plugins = self.cached_ocr_plugins.clone();
         let dl_status = self.ports.ocr().ocr_download_status();
@@ -95,6 +107,7 @@ impl SettingsView {
             .flex()
             .flex_col()
             .gap(px(spx(s, 7.5)))
+            .child(master_switch)
             .child(sec_head(
                 &cbx_config::t!("settings.ocr.native_section_head"),
                 None,
@@ -198,7 +211,7 @@ impl SettingsView {
             &cbx_config::t!("settings.ocr.auto_native_sub"),
             &cbx_config::t!("settings.ocr.auto_ocr_short_sub"),
             cfg.portable.auto_ocr_native,
-            false,
+            !cfg.portable.ocr_enabled,
             s,
             palette,
             cx,

@@ -398,7 +398,9 @@ impl OcrPort for FakePortsImpl {
     fn has_in_flight_ocr(&self) -> bool {
         false
     }
-    fn trigger_ocr_now(&self, _id: ClipItemId) {}
+    fn trigger_ocr_now(&self, _id: ClipItemId) -> bool {
+        false
+    }
 }
 
 impl UpdatePort for FakePortsImpl {

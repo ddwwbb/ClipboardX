@@ -113,8 +113,8 @@ pub trait PinStickerPort: 'static {
         &self,
         payload: &ClipboardPayload,
     ) -> Result<(), ClipboardXError>;
-    /// Triggers on-demand OCR extraction for a pinned image clip item.
-    fn trigger_ocr_now(&self, id: ClipItemId);
+    /// Triggers on-demand OCR extraction for a pinned image clip item; returns `true` if accepted.
+    fn trigger_ocr_now(&self, id: ClipItemId) -> bool;
 }
 
 /// Capabilities required by the pooled hover preview popup: theme/zoom settings, pointer/focus

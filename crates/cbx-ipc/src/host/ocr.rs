@@ -63,6 +63,6 @@ pub trait OcrPort {
     fn is_ocr_running(&self, id: ClipItemId) -> bool;
     /// Whether any recognition is running.
     fn has_in_flight_ocr(&self) -> bool;
-    /// Starts recognition for the image item `id`; the result arrives as a history update.
-    fn trigger_ocr_now(&self, id: ClipItemId);
+    /// Starts recognition for the image item `id`; returns `true` if the job was accepted.
+    fn trigger_ocr_now(&self, id: ClipItemId) -> bool;
 }

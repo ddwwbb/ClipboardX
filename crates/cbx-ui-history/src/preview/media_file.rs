@@ -188,6 +188,7 @@ struct ImageOcrView<'a> {
     has_ocr: bool,
     ocr_copied: bool,
     ocr_running: bool,
+    ocr_enabled: bool,
     ocr_engine_available: bool,
     native_ocr_tag: &'a str,
     ui_scale: f32,
@@ -243,6 +244,7 @@ pub(super) fn render_image_main(
         has_ocr,
         ocr_copied,
         ocr_running: props.ocr_running,
+        ocr_enabled: props.ocr_enabled,
         ocr_engine_available: props.ocr_engine_available,
         native_ocr_tag: props.native_ocr_tag,
         ui_scale,
@@ -471,6 +473,7 @@ fn render_image_ocr_subcard(view: &ImageOcrView<'_>) -> AnyElement {
     let zh = is_zh_locale();
     let has_ocr = view.has_ocr;
     let ocr_running = view.ocr_running;
+    let ocr_enabled = view.ocr_enabled;
     let ocr_engine_available = view.ocr_engine_available;
     let ocr_copied = view.ocr_copied;
     let item_id = view.item_id;
@@ -532,6 +535,19 @@ fn render_image_ocr_subcard(view: &ImageOcrView<'_>) -> AnyElement {
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.accent_purple)
                         .child(cbx_config::t!("preview.ocr_running").to_string())
+                        .into_any_element()
+                } else if !ocr_enabled {
+                    div()
+                        .id("img-ocr-disabled-chip")
+                        .px(px(spx(ui_scale, 7.0)))
+                        .py(px(spx(ui_scale, 2.0)))
+                        .rounded(px(spx(ui_scale, 5.0)))
+                        .bg(palette.accent_amber_soft)
+                        .text_size(px(spx(ui_scale, 9.5)))
+                        .line_height(px(spx(ui_scale, 13.0)))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.accent_amber_ink)
+                        .child(cbx_config::t!("preview.ocr_disabled_badge").to_string())
                         .into_any_element()
                 } else if !ocr_engine_available {
                     div()
@@ -623,7 +639,7 @@ fn render_image_ocr_subcard(view: &ImageOcrView<'_>) -> AnyElement {
                     palette.text_secondary
                 } else if ocr_running {
                     palette.accent_purple
-                } else if !ocr_engine_available {
+                } else if !ocr_enabled || !ocr_engine_available {
                     palette.accent_amber_ink
                 } else {
                     palette.text_muted
@@ -632,6 +648,8 @@ fn render_image_ocr_subcard(view: &ImageOcrView<'_>) -> AnyElement {
                     ocr_text.to_owned()
                 } else if ocr_running {
                     cbx_config::t!("preview.ocr_running").to_string()
+                } else if !ocr_enabled {
+                    cbx_config::t!("preview.ocr_disabled").to_string()
                 } else if !ocr_engine_available {
                     cbx_config::t!("preview.ocr_unavailable").to_string()
                 } else {

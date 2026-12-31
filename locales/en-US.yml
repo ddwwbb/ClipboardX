@@ -86,6 +86,8 @@ preview:
   ocr_running: "Recognizing…"
   ocr_copy: "Copy OCR"
   ocr_empty: "No text detected"
+  ocr_disabled_badge: "OCR Off"
+  ocr_disabled: "Turn OCR back on in Settings → OCR & Plugins"
   ocr_unavailable_badge: "No Engine"
   ocr_unavailable: "No OCR engine is available on this platform; import an offline plugin in Settings → OCR"
   save_png: "Save PNG"
@@ -703,6 +705,8 @@ settings:
     archive_section_head: ".cbx Encrypted Archive & Ditto Migration"
     opened_data_dir_toast: "Opened data directory in system file manager"
   ocr:
+    enabled_title: "Enable OCR"
+    enabled_description: "Controls automatic and manual recognition. Existing text stays searchable and copyable"
     native_ready_badge: "%{name} · Ready"
     native_unavailable_badge: "Unavailable · Plugin Required"
     auto_native_sub: "Asynchronously extracts searchable image text into FTS5 index"

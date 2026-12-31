@@ -35,6 +35,7 @@ struct ImageStickerHeaderInfo {
     toast: Option<String>,
     ocr_text_top: String,
     has_ocr: bool,
+    show_ocr_action: bool,
     item_id: ClipItemId,
 }
 
@@ -46,6 +47,7 @@ struct ImageStickerToolbarModel {
     toast: Option<String>,
     ocr_text: String,
     has_ocr: bool,
+    show_ocr_action: bool,
     item_id: ClipItemId,
     can_zoom_out: bool,
     can_zoom_in: bool,
@@ -175,6 +177,7 @@ impl PinStickerView {
         let ocr_text = self.payload.item.summary.ocr_text.trim().to_owned();
         let ocr_text_top = ocr_text.clone();
         let has_ocr = !ocr_text.is_empty();
+        let show_ocr_action = has_ocr || self.port.snapshot_config().portable.ocr_enabled;
         let item_id = self.payload.item.summary.id;
         let toast = self.copied_feedback.as_ref().map(|(m, _)| m.clone());
         let compact_bar = w < 268.0;
@@ -187,6 +190,7 @@ impl PinStickerView {
             toast: toast.clone(),
             ocr_text_top,
             has_ocr,
+            show_ocr_action,
             item_id,
         };
         let header = self.render_image_sticker_header(&header_info, palette, cx);
@@ -230,6 +234,7 @@ impl PinStickerView {
                 toast,
                 ocr_text,
                 has_ocr,
+                show_ocr_action,
                 item_id,
                 can_zoom_out,
                 can_zoom_in,
@@ -274,6 +279,7 @@ impl PinStickerView {
         };
         let ocr_text_top = info.ocr_text_top.clone();
         let has_ocr = info.has_ocr;
+        let show_ocr_action = info.show_ocr_action;
         let item_id = info.item_id;
 
         div()
@@ -310,28 +316,33 @@ impl PinStickerView {
                     .items_center()
                     .gap(px(3.0))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .id("pin-img-top-ocr")
-                            .cursor_pointer()
-                            .px(px(6.0))
-                            .py(px(2.0))
-                            .rounded(px(5.0))
-                            .hover(|s| s.bg(palette.bg_surface))
-                            .text_size(px(8.5))
-                            .line_height(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(palette.text_tertiary)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if has_ocr {
-                                    this.copy_plain_snippet(ocr_text_top.clone(), cx);
-                                } else {
-                                    this.port.trigger_ocr_now(item_id);
-                                    this.set_copied_toast(t!("pin.ocr_triggered").into_owned(), cx);
-                                }
-                            }))
-                            .child("OCR"),
-                    )
+                    .when(show_ocr_action, |actions| {
+                        actions.child(
+                            div()
+                                .id("pin-img-top-ocr")
+                                .debug_selector(|| "pin-img-top-ocr".to_owned())
+                                .cursor_pointer()
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(5.0))
+                                .hover(|s| s.bg(palette.bg_surface))
+                                .text_size(px(8.5))
+                                .line_height(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette.text_tertiary)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if has_ocr {
+                                        this.copy_plain_snippet(ocr_text_top.clone(), cx);
+                                    } else if this.port.trigger_ocr_now(item_id) {
+                                        this.set_copied_toast(
+                                            t!("pin.ocr_triggered").into_owned(),
+                                            cx,
+                                        );
+                                    }
+                                }))
+                                .child("OCR"),
+                        )
+                    })
                     .child(pin_close_button(
                         "pin-img-top-close",
                         17.0,
@@ -355,6 +366,7 @@ impl PinStickerView {
         let can_zoom_out = model.can_zoom_out;
         let can_zoom_in = model.can_zoom_in;
         let has_ocr = model.has_ocr;
+        let show_ocr_action = model.show_ocr_action;
         let item_id = model.item_id;
         let ocr_text = model.ocr_text.clone();
         let copy_label = t!("pin.copy");
@@ -444,21 +456,22 @@ impl PinStickerView {
                     palette,
                     cx.listener(|this, _, _, cx| this.cycle_opacity(cx)),
                 ))
-                .child(pin_action_chip(
-                    "pin-act-ocr",
-                    "OCR",
-                    palette.accent_purple,
-                    true,
-                    palette,
-                    cx.listener(move |this, _, _, cx| {
-                        if has_ocr {
-                            this.copy_plain_snippet(ocr_text.clone(), cx);
-                        } else {
-                            this.port.trigger_ocr_now(item_id);
-                            this.set_copied_toast(t!("pin.ocr_triggered").into_owned(), cx);
-                        }
-                    }),
-                ))
+                .when(show_ocr_action, |bar| {
+                    bar.child(pin_action_chip(
+                        "pin-act-ocr",
+                        "OCR",
+                        palette.accent_purple,
+                        true,
+                        palette,
+                        cx.listener(move |this, _, _, cx| {
+                            if has_ocr {
+                                this.copy_plain_snippet(ocr_text.clone(), cx);
+                            } else if this.port.trigger_ocr_now(item_id) {
+                                this.set_copied_toast(t!("pin.ocr_triggered").into_owned(), cx);
+                            }
+                        }),
+                    ))
+                })
                 .child(pin_action_chip(
                     "pin-act-copy",
                     copy_label.as_ref(),

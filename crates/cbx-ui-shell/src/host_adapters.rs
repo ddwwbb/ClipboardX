@@ -137,8 +137,8 @@ impl PinStickerPort for ShellViewPorts {
             .map_err(ClipboardXError::Platform)
     }
 
-    fn trigger_ocr_now(&self, id: ClipItemId) {
-        self.ocr.trigger_ocr_now(id);
+    fn trigger_ocr_now(&self, id: ClipItemId) -> bool {
+        self.ocr.trigger_ocr_now(id)
     }
 }
 

@@ -463,8 +463,8 @@ impl OcrPort for HostProjection {
         self.0.ocr().has_in_flight_ocr()
     }
 
-    fn trigger_ocr_now(&self, id: ClipItemId) {
-        self.0.ocr().trigger_ocr_now(id);
+    fn trigger_ocr_now(&self, id: ClipItemId) -> bool {
+        self.0.ocr().trigger_ocr_now(id)
     }
 }
 

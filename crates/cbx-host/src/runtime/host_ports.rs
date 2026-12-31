@@ -201,8 +201,8 @@ impl OcrPort for AppRuntime {
     fn has_in_flight_ocr(&self) -> bool {
         AppRuntime::has_in_flight_ocr(self)
     }
-    fn trigger_ocr_now(&self, id: ClipItemId) {
-        AppRuntime::trigger_ocr_now(self, id);
+    fn trigger_ocr_now(&self, id: ClipItemId) -> bool {
+        AppRuntime::trigger_ocr_now(self, id)
     }
 }
 

@@ -15,17 +15,19 @@ use cbx_ipc::host::OcrDownloadStatus;
 use super::{AppRuntime, UiEvent};
 
 impl AppRuntime {
-    pub fn trigger_ocr_now(&self, id: ClipItemId) {
+    pub fn trigger_ocr_now(&self, id: ClipItemId) -> bool {
         if !self.snapshot_config().portable.ocr_enabled || !self.has_available_ocr_engine() {
             tracing::debug!(
                 item_id = id.0,
-                "skipping OCR request: no native or plugin OCR engine is available on this platform"
+                "skipping OCR request: OCR is disabled or no native or plugin OCR engine is available"
             );
-            return;
+            return false;
         }
         if self.ocr_worker.enqueue(id) {
             self.notify_ui(UiEvent::HistoryUpdated);
+            return true;
         }
+        false
     }
 
     pub(super) fn shutdown_ocr(&self) {

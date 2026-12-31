@@ -412,10 +412,12 @@ impl HistoryPanel {
         });
 
         let active_ocr_tag = self.ports.ocr().active_ocr_short_name();
-        let ocr_running = self
-            .selected_item
-            .as_ref()
-            .is_some_and(|it| self.ports.ocr().is_ocr_running(it.summary.id));
+        let ocr_enabled = cfg.portable.ocr_enabled;
+        let ocr_running = ocr_enabled
+            && self
+                .selected_item
+                .as_ref()
+                .is_some_and(|it| self.ports.ocr().is_ocr_running(it.summary.id));
 
         let selected_snippet = selected_textarea_snippet(&self.preview_textarea, cx);
         let reveal_sensitive = self
@@ -441,7 +443,8 @@ impl HistoryPanel {
                 group_name,
                 copied_badge,
                 native_ocr_tag: &active_ocr_tag,
-                ocr_engine_available: self.ports.ocr().has_available_ocr_engine(),
+                ocr_enabled,
+                ocr_engine_available: ocr_enabled && self.ports.ocr().has_available_ocr_engine(),
                 ocr_running,
                 search_query: &self.search_query,
                 ui_scale: cfg.ui_scale_factor(),
@@ -729,7 +732,7 @@ impl HistoryPanel {
                 if was_blind_drag_consumed() {
                     return;
                 }
-                runtime_ocr.ocr().trigger_ocr_now(id);
+                let _ = runtime_ocr.ocr().trigger_ocr_now(id);
             }),
             on_toggle_pin: Rc::new({
                 let filtered_when_favorited = self.active_tab == cbx_domain::FilterTab::All

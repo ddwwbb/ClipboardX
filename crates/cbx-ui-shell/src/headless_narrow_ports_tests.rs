@@ -10,7 +10,9 @@ use cbx_domain::{
     AppConfig, ClipItem, ClipItemId, ClipKind, ClipSummary, ClipboardPayload, ClipboardXError,
     SmartSubtype,
 };
-use cbx_ui_core::test_support::acquire_headless_ui_test_lock;
+use cbx_ui_core::test_support::{
+    acquire_headless_ui_test_lock, click_debug_selector, redraw_headless,
+};
 use cbx_ui_core::view_ports::{ContextMenuPort, HoverPreviewPort, PinStickerPort};
 use cbx_ui_history::HoverPreviewContent;
 use cbx_ui_history::overlays::BuiltContextMenu;
@@ -130,14 +132,22 @@ struct FakePinStickerPort {
     cfg: Arc<AppConfig>,
     pasted_ids: RefCell<Vec<(ClipItemId, bool, bool)>>,
     copied_snippets: RefCell<Vec<ClipboardPayload>>,
+    ocr_accept: Cell<bool>,
+    ocr_calls: RefCell<Vec<ClipItemId>>,
 }
 
 impl FakePinStickerPort {
     fn new() -> Self {
+        Self::with_config(AppConfig::default())
+    }
+
+    fn with_config(cfg: AppConfig) -> Self {
         Self {
-            cfg: Arc::new(AppConfig::default()),
+            cfg: Arc::new(cfg),
             pasted_ids: RefCell::new(Vec::new()),
             copied_snippets: RefCell::new(Vec::new()),
+            ocr_accept: Cell::new(false),
+            ocr_calls: RefCell::new(Vec::new()),
         }
     }
 }
@@ -167,7 +177,10 @@ impl PinStickerPort for FakePinStickerPort {
         Ok(())
     }
 
-    fn trigger_ocr_now(&self, _id: ClipItemId) {}
+    fn trigger_ocr_now(&self, id: ClipItemId) -> bool {
+        self.ocr_calls.borrow_mut().push(id);
+        self.ocr_accept.get()
+    }
 }
 
 struct FakeContextMenuPort {
@@ -389,4 +402,91 @@ fn production_host_projects_all_six_narrow_capabilities_accurately() {
     // 5. Lifecycle controls visibility and clean engine shutdown.
     lifecycle.engine().set_ui_visible(false);
     lifecycle.engine().shutdown();
+}
+
+#[gpui_kit::test]
+fn image_sticker_ocr_action_respects_enabled_flag_and_acceptance(cx: &mut TestAppContext) {
+    let _lock = acquire_headless_ui_test_lock();
+    cx.update(gpui_kit::init);
+
+    let open_image_sticker = |cx: &mut TestAppContext, ocr_enabled: bool, ocr_text: &str| {
+        let mut cfg = AppConfig::default();
+        cfg.portable.ocr_enabled = ocr_enabled;
+        let fake_pin = Rc::new(FakePinStickerPort::with_config(cfg));
+        let pin_port: Rc<dyn PinStickerPort> = Rc::clone(&fake_pin) as Rc<dyn PinStickerPort>;
+        let mut item = sample_text_clip(88, "img");
+        item.summary.kind = ClipKind::Image;
+        item.summary.ocr_text = ocr_text.to_owned();
+        let prepared = PreparedPreview::from_item(&item);
+        let payload = PinStickerPayload {
+            sticker_id: 2,
+            item: Rc::new(item),
+            prepared: Rc::new(prepared),
+            image: None,
+            base_w: 320.0,
+            base_h: 180.0,
+        };
+        let slot: Rc<RefCell<Option<gpui_kit::Entity<PinStickerView>>>> =
+            Rc::new(RefCell::new(None));
+        let capture = Rc::clone(&slot);
+        let win = cx.open_window(size(px(360.0), px(220.0)), move |window, cx| {
+            let view =
+                cx.new(|cx| PinStickerView::new(pin_port, payload, Rc::new(|_, _| {}), window, cx));
+            *capture.borrow_mut() = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx).bg(gpui_kit::transparent_black())
+        });
+        let mut vcx = VisualTestContext::from_window(win.into(), cx);
+        redraw_headless(&mut vcx);
+        let Some(entity) = slot.borrow_mut().take() else {
+            panic!("expected PinStickerView entity");
+        };
+        (fake_pin, entity, vcx)
+    };
+
+    // 1. Disabled without OCR text hides trigger action.
+    let (_fake_off, _ent_off, mut vcx_off) = open_image_sticker(cx, false, "");
+    assert!(vcx_off.debug_bounds("pin-img-top-ocr").is_none());
+
+    // 2. Disabled with existing OCR text keeps copy button working.
+    let (fake_existing, _ent_existing, mut vcx_existing) =
+        open_image_sticker(cx, false, "retained text");
+    assert!(vcx_existing.debug_bounds("pin-img-top-ocr").is_some());
+    click_debug_selector(
+        &mut vcx_existing,
+        "pin-img-top-ocr",
+        gpui_kit::Modifiers::none(),
+    );
+    redraw_headless(&mut vcx_existing);
+    assert!(fake_existing.ocr_calls.borrow().is_empty());
+    assert_eq!(fake_existing.copied_snippets.borrow().len(), 1);
+
+    // 3. Enabled but rejected request must not show "OCR started" toast.
+    let (fake_on, ent_on, mut vcx_on) = open_image_sticker(cx, true, "");
+    assert!(vcx_on.debug_bounds("pin-img-top-ocr").is_some());
+    click_debug_selector(&mut vcx_on, "pin-img-top-ocr", gpui_kit::Modifiers::none());
+    redraw_headless(&mut vcx_on);
+    assert_eq!(*fake_on.ocr_calls.borrow(), vec![ClipItemId(88)]);
+    vcx_on.update(|_, cx| {
+        assert!(ent_on.read(cx).copied_feedback.is_none());
+    });
+
+    // 4. Enabled and accepted request shows started feedback.
+    fake_on.ocr_accept.set(true);
+    click_debug_selector(&mut vcx_on, "pin-img-top-ocr", gpui_kit::Modifiers::none());
+    redraw_headless(&mut vcx_on);
+    assert_eq!(
+        *fake_on.ocr_calls.borrow(),
+        vec![ClipItemId(88), ClipItemId(88)]
+    );
+    vcx_on.update(|_, cx| {
+        let msg = ent_on
+            .read(cx)
+            .copied_feedback
+            .as_ref()
+            .map(|(m, _)| m.clone());
+        assert_eq!(
+            msg.as_deref(),
+            Some(cbx_config::t!("pin.ocr_triggered").as_ref())
+        );
+    });
 }

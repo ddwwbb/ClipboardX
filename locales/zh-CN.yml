@@ -86,6 +86,8 @@ preview:
   ocr_running: "识别中…"
   ocr_copy: "复制文字"
   ocr_empty: "未识别到文本"
+  ocr_disabled_badge: "OCR 已关闭"
+  ocr_disabled: "可在「设置 → OCR 与插件」重新开启 OCR"
   ocr_unavailable_badge: "未配置引擎"
   ocr_unavailable: "当前平台无可用 OCR 引擎，请在「设置 → OCR 与插件」导入离线插件"
   save_png: "另存 PNG"
@@ -703,6 +705,8 @@ settings:
     archive_section_head: ".cbx 离线加密归档 & Ditto 迁移"
     opened_data_dir_toast: "已在系统文件管理器中打开数据目录"
   ocr:
+    enabled_title: "启用 OCR"
+    enabled_description: "控制自动和手动识别。已识别的文字仍可搜索和复制"
     native_ready_badge: "%{name} · 已就绪"
     native_unavailable_badge: "无内置引擎 · 需插件"
     auto_native_sub: "新截图自动异步提取文字并写入 FTS5 加密索引"
