@@ -930,9 +930,10 @@ impl HistoryPanel {
             .is_focused(window)
     }
 
-    /// Transfers keyboard focus according to [`should_focus_search_input`]: focuses the search
-    /// input for explicit user actions and accepted text, and keeps focus on the panel
-    /// root handle for every automatic summon, restore, hotkey release, or submodal dismissal.
+    /// Transfers keyboard focus according to [`should_focus_search_input`]: promotes OS active
+    /// input for explicit search actions and typed characters, focuses the search input locally
+    /// in place for summon and physical hotkey release, and keeps focus on the panel root handle
+    /// for submodal dismissals or hold-guarded triggers.
     pub fn focus_for_trigger(
         &mut self,
         trigger: SearchFocusTrigger,
@@ -941,19 +942,26 @@ impl HistoryPanel {
     ) {
         if should_focus_search_input(trigger, allows_search_focus()) {
             self.pending_activation = None;
-            focus_text_input(&self.search_input, None, window, cx);
+            if trigger.promotes_to_active_input() {
+                focus_text_input(&self.search_input, None, window, cx);
+            } else {
+                focus_text_input_in_place(&self.search_input, window, cx);
+            }
         } else {
             focus_raw_handle(&self.focus_handle, window, cx);
         }
     }
 
     /// Keep literal passive typing subject to the summon-key guard without activating the OS window.
-    pub fn focus_search_in_place(&mut self, window: &mut Window, cx: &mut App) {
+    /// Returns `true` when focus moved into the search input.
+    pub fn focus_search_in_place(&mut self, window: &mut Window, cx: &mut App) -> bool {
         if should_focus_search_input(SearchFocusTrigger::TypedCharacter, allows_search_focus()) {
             self.pending_activation = None;
             focus_text_input_in_place(&self.search_input, window, cx);
+            true
         } else {
             focus_raw_handle(&self.focus_handle, window, cx);
+            false
         }
     }
 

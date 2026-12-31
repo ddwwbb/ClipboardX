@@ -1117,18 +1117,21 @@ impl HistoryPanel {
     }
 
     /// Types `ch`, routed by the passive hook, into the search box literally; the panel keeps
-    /// its OS focus state.
+    /// its OS focus state. Returns `true` when the character was accepted and inserted.
     pub fn type_search_char_in_place(
         &mut self,
         ch: char,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) {
-        self.focus_search_in_place(window, cx);
+    ) -> bool {
+        if !self.focus_search_in_place(window, cx) {
+            return false;
+        }
         self.search_input.update(cx, |state, cx| {
             state.insert(ch.to_string(), window, cx);
         });
         let _ = self.flush_pending_search(cx);
+        true
     }
 
     /// Deletes the trailing character from the search box while keeping the panel passive,

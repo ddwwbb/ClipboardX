@@ -331,8 +331,10 @@ impl ShellController {
                     .set_main_window_no_activate_click(!activates);
                 None
             }
-            InputEffect::RouteToPanel { stroke, .. } => {
-                self.deliver_stroke(stroke, cx);
+            InputEffect::RouteToPanel { session, stroke } => {
+                if self.input.admits(session) {
+                    self.deliver_stroke(stroke, cx);
+                }
                 None
             }
             InputEffect::FocusSearch { .. } => {
@@ -370,13 +372,14 @@ impl ShellController {
     }
 
     fn deliver_stroke(&mut self, stroke: KeyStroke, cx: &mut App) {
-        self.ports.control.trigger_mark_interacted();
         match stroke.key {
             PassivePanelKeyEvent::Action(action) => {
+                let mut interacted = false;
                 self.with_history_panel(cx, |h, window, cx| {
                     if action == ShortcutAction::HideOrClearSearch
                         && h.handle_escape_cascade(window, cx)
                     {
+                        interacted = true;
                         return;
                     }
                     if matches!(
@@ -391,10 +394,11 @@ impl ShellController {
                         if action == ShortcutAction::BackspaceDelete
                             && h.backspace_search_char_in_place(window, cx)
                         {
+                            interacted = true;
                             return;
                         }
                         if action == ShortcutAction::ToggleSpacePreview {
-                            h.type_search_char_in_place(' ', window, cx);
+                            interacted = h.type_search_char_in_place(' ', window, cx);
                             return;
                         }
                     }
@@ -402,7 +406,7 @@ impl ShellController {
                     // editing shortcuts (such as Delete) as targeting the search query rather than
                     // silently deleting the highlighted clipboard item.
                     let search_focused = !search_empty || h.is_search_focused(window, cx);
-                    let _ = h.dispatch_shortcut_action(
+                    interacted = h.dispatch_shortcut_action(
                         action,
                         search_focused,
                         search_empty,
@@ -410,11 +414,18 @@ impl ShellController {
                         cx,
                     );
                 });
+                if interacted {
+                    self.ports.control.trigger_mark_interacted();
+                }
             }
             PassivePanelKeyEvent::TypeToSearch(ch) => {
+                let mut accepted = false;
                 self.with_history_panel(cx, |h, window, cx| {
-                    h.type_search_char_in_place(ch, window, cx);
+                    accepted = h.type_search_char_in_place(ch, window, cx);
                 });
+                if accepted {
+                    self.ports.control.trigger_mark_interacted();
+                }
             }
             // Hand-off progress is consumed by the input session and never routed.
             PassivePanelKeyEvent::TextInputHandoff | PassivePanelKeyEvent::TextInputSettled => {}

@@ -194,16 +194,31 @@ fn tiered_idle_reclamation_transitions_at_10s_and_60s() {
 
 #[test]
 fn counterexample_search_focus_rejects_panel_summon_hotkey_release_and_submodal_exit() {
+    // Submodal dismissal must never steal focus into the search input.
+    assert!(!should_focus_search_input(
+        SearchFocusTrigger::SubmodalDismissed,
+        true
+    ));
+    assert!(!should_focus_search_input(
+        SearchFocusTrigger::SubmodalDismissed,
+        false
+    ));
+    assert!(!SearchFocusTrigger::SubmodalDismissed.promotes_to_active_input());
+
+    // Automatic summon and physical hotkey release must never promote OS active input
+    // and must stay blocked while the hotkey hold guard disallows typing.
     for automatic_trigger in [
         SearchFocusTrigger::PanelSummonOrRestore,
         SearchFocusTrigger::HotkeyPhysicalRelease,
-        SearchFocusTrigger::SubmodalDismissed,
     ] {
         assert!(
-            !should_focus_search_input(automatic_trigger, true),
-            "automatic trigger {automatic_trigger:?} must never auto-focus search input"
+            !automatic_trigger.promotes_to_active_input(),
+            "automatic trigger {automatic_trigger:?} must never promote OS focus"
         );
-        assert!(!should_focus_search_input(automatic_trigger, false));
+        assert!(
+            !should_focus_search_input(automatic_trigger, false),
+            "automatic trigger {automatic_trigger:?} must stay blocked while hotkey hold guard is active"
+        );
     }
 
     assert!(should_focus_search_input(
@@ -220,6 +235,29 @@ fn counterexample_search_focus_rejects_panel_summon_hotkey_release_and_submodal_
     ));
     assert!(should_focus_search_input(
         SearchFocusTrigger::ExplicitShortcut,
+        false
+    ));
+    assert!(SearchFocusTrigger::ExplicitPointerClick.promotes_to_active_input());
+    assert!(SearchFocusTrigger::ExplicitShortcut.promotes_to_active_input());
+}
+
+#[test]
+fn search_focus_summon_and_release_focus_locally_without_promoting_os_input() {
+    for trigger in [
+        SearchFocusTrigger::PanelSummonOrRestore,
+        SearchFocusTrigger::HotkeyPhysicalRelease,
+    ] {
+        assert!(should_focus_search_input(trigger, true));
+        assert!(!should_focus_search_input(trigger, false));
+        assert!(!trigger.promotes_to_active_input());
+    }
+    assert!(SearchFocusTrigger::TypedCharacter.promotes_to_active_input());
+    assert!(should_focus_search_input(
+        SearchFocusTrigger::TypedCharacter,
+        true
+    ));
+    assert!(!should_focus_search_input(
+        SearchFocusTrigger::TypedCharacter,
         false
     ));
 }
@@ -261,16 +299,28 @@ fn property_hover_expand_lock_and_search_focus_gate_invariants() {
         SearchFocusTrigger::SubmodalDismissed,
     ];
     for trigger in triggers {
+        assert_eq!(
+            trigger.promotes_to_active_input(),
+            matches!(
+                trigger,
+                SearchFocusTrigger::ExplicitPointerClick
+                    | SearchFocusTrigger::ExplicitShortcut
+                    | SearchFocusTrigger::TypedCharacter
+            )
+        );
         for arbiter_ok in [false, true] {
             let got = should_focus_search_input(trigger, arbiter_ok);
             let is_explicit = matches!(
                 trigger,
                 SearchFocusTrigger::ExplicitPointerClick | SearchFocusTrigger::ExplicitShortcut
             );
-            assert_eq!(
-                got,
-                is_explicit || (arbiter_ok && trigger == SearchFocusTrigger::TypedCharacter)
+            let gated_local_or_typed = matches!(
+                trigger,
+                SearchFocusTrigger::TypedCharacter
+                    | SearchFocusTrigger::PanelSummonOrRestore
+                    | SearchFocusTrigger::HotkeyPhysicalRelease
             );
+            assert_eq!(got, is_explicit || (arbiter_ok && gated_local_or_typed));
         }
     }
 

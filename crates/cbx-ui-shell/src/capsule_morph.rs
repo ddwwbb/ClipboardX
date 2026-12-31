@@ -898,7 +898,7 @@ impl AppWorkspaceView {
                             if let Some(settings) = ws.settings_view() {
                                 settings.update(cx, |s, cx| s.focus_self(window, cx));
                             }
-                        } else if !from_hover && !use_passive_key_hook {
+                        } else if !from_hover {
                             ws.update_history(cx, |h, cx| {
                                 h.focus_for_trigger(
                                     SearchFocusTrigger::PanelSummonOrRestore,

@@ -237,10 +237,7 @@ impl ShellController {
                                 h.apply_nonblocking_summon_projection(cx, false);
                             });
                         }
-                        if (was_hidden || reposition_to_cursor)
-                            && !ws.is_on_settings()
-                            && !use_passive_key_hook
-                        {
+                        if (was_hidden || reposition_to_cursor) && !ws.is_on_settings() {
                             ws.update_history(cx, |h, cx| {
                                 h.focus_for_trigger(
                                     SearchFocusTrigger::PanelSummonOrRestore,

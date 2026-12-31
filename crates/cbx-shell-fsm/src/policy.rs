@@ -226,17 +226,32 @@ pub enum SearchFocusTrigger {
     SubmodalDismissed,
 }
 
+impl SearchFocusTrigger {
+    /// Returns `true` only when focusing the search input should also promote the panel
+    /// from passive overlay mode to genuine OS keyboard activation.
+    ///
+    /// Automatic panel summons and physical hotkey releases focus the search box locally
+    /// via `focus_text_input_in_place` without stealing OS foreground focus or cancelling
+    /// hold-to-peek.
+    pub const fn promotes_to_active_input(self) -> bool {
+        matches!(
+            self,
+            Self::ExplicitPointerClick | Self::ExplicitShortcut | Self::TypedCharacter
+        )
+    }
+}
+
 /// Decides whether the search text input is allowed to claim keyboard focus for `trigger`.
 ///
-/// A late summon-key release may block repeated characters but never a deliberate
-/// search command. Automatic visibility changes always keep focus on the panel root.
+/// A late summon-key release may block repeated characters and automatic local focus, but
+/// never a deliberate search command. Submodal dismissal always keeps focus on the panel root.
 pub const fn should_focus_search_input(trigger: SearchFocusTrigger, allow_typing: bool) -> bool {
     match trigger {
         SearchFocusTrigger::ExplicitPointerClick | SearchFocusTrigger::ExplicitShortcut => true,
-        SearchFocusTrigger::TypedCharacter => allow_typing,
-        SearchFocusTrigger::PanelSummonOrRestore
-        | SearchFocusTrigger::HotkeyPhysicalRelease
-        | SearchFocusTrigger::SubmodalDismissed => false,
+        SearchFocusTrigger::TypedCharacter
+        | SearchFocusTrigger::PanelSummonOrRestore
+        | SearchFocusTrigger::HotkeyPhysicalRelease => allow_typing,
+        SearchFocusTrigger::SubmodalDismissed => false,
     }
 }
 

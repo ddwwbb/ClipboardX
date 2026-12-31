@@ -113,7 +113,8 @@ fn counterexample_headless_search_opt_in_focus_capsule_hover_collapse_and_slim_c
         "clearing search via Escape must return focus to panel root"
     );
 
-    // 4. Returning from Settings and closing an inline modal must also keep focus on panel root.
+    // 4. Returning from Settings focuses search locally without promoting OS active input,
+    //    while closing an inline modal keeps focus on panel root.
     vcx.update(|window, cx| {
         workspace.update(cx, |ws, cx| {
             ws.open_settings(Some(SettingsTab::GeneralPaste), window, cx);
@@ -125,6 +126,7 @@ fn counterexample_headless_search_opt_in_focus_capsule_hover_collapse_and_slim_c
         vcx.read(|cx| workspace.read(cx).is_on_settings()),
         "expected Settings after drawer expansion"
     );
+    let _ = cbx_ui_primitives::take_active_input_promotion_request();
     vcx.update(|window, cx| {
         workspace.update(cx, |ws, cx| {
             ws.exit_settings(window, cx);
@@ -139,8 +141,12 @@ fn counterexample_headless_search_opt_in_focus_capsule_hover_collapse_and_slim_c
     let focused_after_settings =
         vcx.update(|window, cx| history.read(cx).test_is_search_focused(window, cx));
     assert!(
-        !focused_after_settings,
-        "exiting Settings must return focus to panel root rather than search input"
+        focused_after_settings,
+        "exiting Settings must restore local search focus"
+    );
+    assert!(
+        !cbx_ui_primitives::take_active_input_promotion_request(),
+        "exiting Settings must not promote OS active input"
     );
 
     if let Some(top_id) = vcx.read(|cx| history.read(cx).test_first_clip_id()) {
