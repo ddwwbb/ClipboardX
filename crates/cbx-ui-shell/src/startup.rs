@@ -47,6 +47,7 @@ pub(crate) fn project_runtime_to_workspace_ports(runtime: &Rc<AppRuntime>) -> Wo
         let maint_clear = Arc::clone(&maint);
 
         HistoryPanelPorts {
+            tokens: host.token_tools(),
             query: host.query_capability(),
             commands: host.command_capability(),
             vault: host.vault_capability(),

@@ -1,4 +1,4 @@
-//! Top search toolbar, unified 8-tab spring filter track, software update banner,
+//! Top search toolbar, product-specific spring filter track, software update banner,
 //! status/keycap footer bar, and transient undoable Toast overlay for [`HistoryPanel`].
 
 #[path = "chrome_footer.rs"]
@@ -268,9 +268,15 @@ impl HistoryPanel {
                             })
                             .on_mouse_up(
                                 MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
+                                cx.listener(move |this, _, window, cx| {
                                     if !is_blind_dragging() && !was_blind_drag_consumed() {
+                                        let was_tokens = this.active_tab == FilterTab::Tokens;
                                         this.switch_filter_tab(tab, cx);
+                                        if tab == FilterTab::Tokens {
+                                            this.focus_panel_host(window, cx);
+                                        } else if was_tokens {
+                                            this.focus_search_in_place(window, cx);
+                                        }
                                     }
                                 }),
                             )

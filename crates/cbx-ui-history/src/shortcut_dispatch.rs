@@ -16,7 +16,8 @@ impl HistoryPanel {
     /// Returns `true` when passive-overlay font-scale shortcuts may be consumed without
     /// stealing keystrokes from non-empty search text, inline subforms, or active IME input.
     pub fn allows_passive_font_scale(&self, window: &Window, cx: &gpui_kit::App) -> bool {
-        !self.is_subform_focused(window, cx)
+        self.active_tab != FilterTab::Tokens
+            && !self.is_subform_focused(window, cx)
             && !self.has_active_ime_composition(cx)
             && self.search_input.read(cx).value().is_empty()
             && self.search_query.is_empty()
@@ -30,6 +31,16 @@ impl HistoryPanel {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> bool {
+        if self.active_tab == FilterTab::Tokens {
+            match action {
+                ShortcutAction::NextFilterTab | ShortcutAction::PrevFilterTab => {}
+                ShortcutAction::HideOrClearSearch => {
+                    self.request_hide_window(cx);
+                    return true;
+                }
+                _ => return false,
+            }
+        }
         if search_focused && !search_empty && action.yields_to_non_empty_focused_search() {
             return false;
         }

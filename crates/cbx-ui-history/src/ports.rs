@@ -28,6 +28,7 @@ pub type UnprotectedClearer = Arc<dyn Fn() -> Result<usize, ClipboardXError> + S
 /// Least-privilege capability bundle injected into [`crate::HistoryPanel`].
 #[derive(Clone)]
 pub struct HistoryPanelPorts {
+    pub tokens: Option<cbx_ipc::host::TokenTools>,
     pub query: QueryCapability,
     pub commands: CommandCapability,
     pub vault: VaultCapability,
@@ -117,6 +118,7 @@ pub(crate) fn test_ports_from_host(host: &cbx_client::Host) -> HistoryPanelPorts
     let maint_reclaim = Arc::clone(&maint_rebuild);
     let maint_clear = Arc::clone(&maint_rebuild);
     HistoryPanelPorts {
+        tokens: host.token_tools(),
         query: host.query_capability(),
         commands: host.command_capability(),
         vault: host.vault_capability(),

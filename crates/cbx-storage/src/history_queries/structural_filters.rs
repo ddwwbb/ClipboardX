@@ -25,6 +25,7 @@ pub(super) fn append_base_filter_clauses(
         }
         FilterTab::Color => clauses.push("c.detected_subtype = 'color'".to_owned()),
         FilterTab::Files => clauses.push("c.kind = 'files'".to_owned()),
+        FilterTab::Tokens => clauses.push("0".to_owned()),
         FilterTab::Favorites => clauses.push("c.is_pinned = 1".to_owned()),
     }
 

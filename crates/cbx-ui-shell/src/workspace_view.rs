@@ -700,6 +700,7 @@ impl AppWorkspaceView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Entity<SettingsView> {
+        self.update_history(cx, |h, cx| h.lock_tokens(cx));
         self.mount_workspace(window, cx);
         if let Some(existing) = self.settings_view() {
             return existing.clone();

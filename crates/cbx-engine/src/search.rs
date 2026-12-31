@@ -896,6 +896,7 @@ pub const fn columns_match_filter_tab(
         ),
         FilterTab::Color => matches!(subtype, SmartSubtype::Color),
         FilterTab::Files => matches!(kind, ClipKind::Files),
+        FilterTab::Tokens => false,
         FilterTab::Favorites => is_favorite,
     }
 }

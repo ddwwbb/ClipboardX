@@ -274,6 +274,7 @@ pub enum FilterTab {
     Color,
     Files,
     Favorites,
+    Tokens,
 }
 
 impl FilterTab {
@@ -295,6 +296,7 @@ impl FilterTab {
         Self::Image,
         Self::Code,
         Self::Files,
+        Self::Tokens,
     ];
 
     /// Ordered filter tabs visible under `policy`.
@@ -347,6 +349,7 @@ impl FilterTab {
             Self::Code => "filter.code",
             Self::Color => "filter.color",
             Self::Files => "filter.files",
+            Self::Tokens => "filter.tokens",
             Self::Favorites => "filter.favorites",
         }
     }
@@ -357,7 +360,7 @@ impl FilterTab {
         match self {
             Self::All => None,
             Self::Favorites => Some(BadgeTone::Amber),
-            Self::Accounts => Some(BadgeTone::Purple),
+            Self::Accounts | Self::Tokens => Some(BadgeTone::Purple),
             Self::Text => Some(BadgeTone::Blue),
             Self::Image => Some(BadgeTone::Green),
             Self::Code => Some(BadgeTone::Purple),
@@ -366,7 +369,7 @@ impl FilterTab {
         }
     }
 
-    /// Zero-based display order index matching [`Self::ALL_FULL`].
+    /// Full-edition index. Lite navigation uses `display_index` and `next_for_policy`.
     pub const fn index(self) -> usize {
         match self {
             Self::All => 0,
@@ -377,16 +380,23 @@ impl FilterTab {
             Self::Code => 5,
             Self::Color => 6,
             Self::Files => 7,
+            Self::Tokens => 8,
         }
     }
 
     /// Cycles forward to the next top filter tab, wrapping from `Files` back to `All`.
     pub const fn next(self) -> Self {
+        if matches!(self, Self::Tokens) {
+            return Self::All;
+        }
         Self::ALL_FULL[(self.index() + 1) % Self::ALL_FULL.len()]
     }
 
     /// Cycles backward to the previous top filter tab, wrapping from `All` to `Files`.
     pub const fn prev(self) -> Self {
+        if matches!(self, Self::Tokens) {
+            return Self::Files;
+        }
         Self::ALL_FULL[(self.index() + Self::ALL_FULL.len() - 1) % Self::ALL_FULL.len()]
     }
 }

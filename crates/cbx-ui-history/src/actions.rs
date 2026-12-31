@@ -693,7 +693,8 @@ impl HistoryPanel {
     }
 
     pub fn is_subform_focused(&self, window: &Window, cx: &App) -> bool {
-        if self.vault_ui.editor_open
+        if self.tokens.focused(window, cx)
+            || self.vault_ui.editor_open
             || self.alias_editing_id.is_some()
             || self.group_editing_id.is_some()
             || self.content_editing_id.is_some()
@@ -743,7 +744,7 @@ impl HistoryPanel {
         if self.content_editing_id.is_some() && self.content_input.read(cx).is_composing() {
             return true;
         }
-        self.vault_ui.has_ime_composition(cx)
+        self.tokens.composing(cx) || self.vault_ui.has_ime_composition(cx)
     }
 
     pub(super) fn handle_cycle_next_filter_tab(
@@ -797,6 +798,9 @@ impl HistoryPanel {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> bool {
+        if self.active_tab == FilterTab::Tokens {
+            return self.escape_tokens(cx);
+        }
         self.sync_focus_stack();
         match self.active_overlay() {
             super::ActiveOverlay::LanDrop => {
@@ -1107,6 +1111,9 @@ impl HistoryPanel {
     /// text field, the platform may take the key over so the search box's input method
     /// composes it; otherwise the character is inserted literally and the filter runs at once.
     pub fn type_search_char(&mut self, ch: char, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.active_tab == FilterTab::Tokens {
+            return;
+        }
         self.focus_for_trigger(SearchFocusTrigger::TypedCharacter, window, cx);
         if window.is_window_active() && self.ports.desktop().hand_off_typed_char(ch) {
             return;
@@ -1142,6 +1149,9 @@ impl HistoryPanel {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> bool {
+        if self.active_tab == FilterTab::Tokens {
+            return false;
+        }
         let mut current = self.search_input.read(cx).value().to_string();
         if current.pop().is_none() {
             return false;
@@ -1157,6 +1167,9 @@ impl HistoryPanel {
     /// Focuses the search box ahead of a text-input hand-off; the input session activates the
     /// window itself.
     pub fn focus_search_for_typing(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.active_tab == FilterTab::Tokens {
+            return;
+        }
         // The hook already accepted this key. The session owns OS activation.
         self.pending_activation = None;
         super::focus_text_input_in_place(&self.search_input, window, cx);

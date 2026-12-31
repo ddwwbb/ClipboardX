@@ -154,6 +154,12 @@ impl HistoryPanel {
     pub(super) fn switch_filter_tab(&mut self, tab: FilterTab, cx: &mut Context<'_, Self>) {
         self.previewed_click_target = None;
         let tab = tab.normalize_for_policy(self.product_policy);
+        if self.active_tab == FilterTab::Tokens {
+            if tab == FilterTab::Tokens {
+                return;
+            }
+            self.tokens = Default::default();
+        }
         if self.active_tab == tab {
             let needs_shrink = self.fetch_limit > INITIAL_FETCH_LIMIT;
             if needs_shrink {
@@ -177,6 +183,14 @@ impl HistoryPanel {
         let live_text = self.search_input.read(cx).value().to_string();
         self.search_query = self.pending_search_query.take().unwrap_or(live_text);
         self.active_tab = tab;
+        if tab == FilterTab::Tokens {
+            self.clear_rows();
+            self.replace_selected_item(None);
+            self.prepared_preview = None;
+            self.pending_activation = None;
+            self.batch_manage_mode = false;
+            self.begin_tokens(cx);
+        }
         self.retarget_tab_spring(tab);
         self.fetch_limit = INITIAL_FETCH_LIMIT;
         self.vault_ui.editor_open = false;
@@ -301,6 +315,7 @@ impl HistoryPanel {
     }
 
     fn reclaim_idle_caches(&mut self, deep: bool, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.tokens = Default::default();
         self.cancel_all_async_cold_loads();
         self.item_cache.clear();
         self.item_cache.shrink_to_fit();

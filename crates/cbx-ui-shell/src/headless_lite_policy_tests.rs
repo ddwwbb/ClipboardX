@@ -79,6 +79,7 @@ fn lite_policy_hides_password_vault_ui_navigation_and_shortcuts_while_preserving
         "tab-filter.image",
         "tab-filter.code",
         "tab-filter.files",
+        "tab-filter.tokens",
     ] {
         assert!(
             vcx.debug_bounds(visible_key).is_some(),
@@ -114,6 +115,7 @@ fn lite_policy_hides_password_vault_ui_navigation_and_shortcuts_while_preserving
                 FilterTab::Image,
                 FilterTab::Code,
                 FilterTab::Files,
+                FilterTab::Tokens,
                 FilterTab::All,
             ] {
                 assert!(panel.dispatch_shortcut_action(

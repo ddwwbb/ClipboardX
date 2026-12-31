@@ -390,7 +390,11 @@ impl HistoryPanel {
         ViewFilterState {
             active_tab: self.active_tab.normalize_for_policy(self.product_policy),
             active_group_id: self.active_group,
-            search_query: self.search_query.clone(),
+            search_query: if self.active_tab == FilterTab::Tokens {
+                String::new()
+            } else {
+                self.search_query.clone()
+            },
             active_app: self.ports.capture().last_foreground_app_name(),
             limit: self.fetch_limit,
         }

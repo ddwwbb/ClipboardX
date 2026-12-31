@@ -21,11 +21,22 @@ fn filter_tabs_define_unified_eight_tab_track() {
 
 #[test]
 fn lite_filter_tabs_skip_accounts_and_color_in_both_directions() {
-    use FilterTab::{Accounts, All, Code, Color, Favorites, Files, Image, Text};
+    use FilterTab::{Accounts, All, Code, Color};
     let lite = crate::ProductPolicy::LITE;
     let full = crate::ProductPolicy::FULL;
     let visible = FilterTab::visible_tabs(lite);
-    assert_eq!(visible, &[All, Favorites, Text, Image, Code, Files]);
+    assert_eq!(
+        visible.iter().map(|tab| tab.i18n_key()).collect::<Vec<_>>(),
+        [
+            "filter.all",
+            "filter.favorites",
+            "filter.text",
+            "filter.image",
+            "filter.code",
+            "filter.files",
+            "filter.tokens"
+        ]
+    );
     for hidden in [Accounts, Color] {
         assert!(!hidden.is_enabled(lite));
         assert_eq!(hidden.normalize_for_policy(lite), All);

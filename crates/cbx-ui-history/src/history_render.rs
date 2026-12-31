@@ -167,6 +167,10 @@ impl Render for HistoryPanel {
             body_gap: layout.body_gap,
         };
 
+        if self.active_tab == FilterTab::Tokens {
+            return self.render_tokens(&chrome, window, cx);
+        }
+        self.tokens = Default::default();
         let strips = self.render_history_strips(&chrome, &layout, count_text, &mut right_pane, cx);
         let overlays = self.render_history_overlays(&chrome, &layout, drawer.left_list_width, cx);
 
@@ -235,6 +239,7 @@ impl Render for HistoryPanel {
             .when_some(overlays.text_clean_popover_overlay, |el, overlay| {
                 el.child(overlay)
             })
+            .into_any_element()
     }
 }
 

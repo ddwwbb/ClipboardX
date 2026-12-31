@@ -1130,6 +1130,7 @@ pub(crate) fn build_fake_bundles(
     let bg_reclaim = Arc::clone(&bg);
     let bg_clear = Arc::clone(&bg);
     let history_ports = HistoryPanelPorts {
+        tokens: None,
         query: query.clone(),
         commands,
         vault,

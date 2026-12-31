@@ -34,6 +34,7 @@ mod summon_projection;
 mod tag_editor;
 #[cfg(any(test, feature = "test-support"))]
 mod test_hooks;
+mod tokens;
 mod toolbox_popover;
 mod topbar_tooltips;
 mod undo;
@@ -96,7 +97,7 @@ pub(crate) const INITIAL_FETCH_LIMIT: usize = 120;
 pub(crate) const MAX_FETCH_LIMIT: usize = 10_000;
 pub(crate) const SEARCH_DEBOUNCE_MS: u64 = 60;
 
-/// Spring parameters (`k = 420, d = 34`) driving the 8-tab active pill indicator.
+/// Spring parameters (`k = 420, d = 34`) driving the active pill indicator.
 pub(crate) const FILTER_TAB_SPRING_CONFIG: SpringConfig = SpringConfig {
     stiffness: 420.0,
     damping: 34.0,
@@ -310,6 +311,7 @@ use self::shared_ui::{ActiveOverlay, preview_text_fingerprint};
 /// unified hover-sticky highlight, spring-animated 8-tab track, instant image preview,
 /// multi-select batch actions, in-memory delete undo, and zero-border context menus.
 pub struct HistoryPanel {
+    tokens: tokens::TokenPanel,
     pub(crate) ports: HistoryPanelPorts,
     pub(crate) images: Rc<ImageRegistry>,
     pub(crate) on_request: Rc<dyn Fn(PanelRequest)>,
@@ -463,7 +465,7 @@ impl HistoryPanel {
         if self.navigation_origin != (data_epoch, privacy_epoch) {
             return None;
         }
-        let query = if self.active_tab == FilterTab::Accounts {
+        let query = if matches!(self.active_tab, FilterTab::Accounts | FilterTab::Tokens) {
             String::new()
         } else {
             self.pending_search_query
@@ -649,6 +651,7 @@ impl HistoryPanel {
             window_pinned: false,
             brand_pin_hovered: false,
             navigation_origin: (data_epoch, privacy_epoch),
+            tokens: tokens::TokenPanel::default(),
             active_tab,
             last_search_placeholder_is_accounts: Some(active_tab == FilterTab::Accounts),
             tab_spring: SpringState::new(
@@ -1012,6 +1015,10 @@ impl HistoryPanel {
         window: &mut Window,
         cx: &mut App,
     ) {
+        if self.active_tab == FilterTab::Tokens {
+            focus_raw_handle(&self.focus_handle, window, cx);
+            return;
+        }
         if should_focus_search_input(trigger, allows_search_focus()) {
             self.pending_activation = None;
             if trigger.promotes_to_active_input() {
@@ -1027,6 +1034,9 @@ impl HistoryPanel {
     /// Keep literal passive typing subject to the summon-key guard without activating the OS window.
     /// Returns `true` when focus moved into the search input.
     pub fn focus_search_in_place(&mut self, window: &mut Window, cx: &mut App) -> bool {
+        if self.active_tab == FilterTab::Tokens {
+            return false;
+        }
         if should_focus_search_input(SearchFocusTrigger::TypedCharacter, allows_search_focus()) {
             self.pending_activation = None;
             focus_text_input_in_place(&self.search_input, window, cx);
