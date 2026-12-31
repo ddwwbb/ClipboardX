@@ -210,14 +210,14 @@ pub(super) fn render_clip_row(
         &actions.on_click_tag,
     );
     let subtitle_row = render_two_line_subtitle_row(
-        TwoLineSubtitleText {
+        TwoLineSubtitleContent {
             body: meta_body,
             highlights: subtitle_highlights,
+            rel_time,
+            has_derived_text: summary.has_derived_text(),
+            inline_micro_tag,
+            tag_pills,
         },
-        rel_time,
-        summary.has_derived_text(),
-        inline_micro_tag,
-        tag_pills,
         ui_scale,
         font_scale,
         palette,
@@ -323,30 +323,30 @@ fn render_two_line_type_indicators(
     }
 }
 
-/// Meta body text paired with query-highlight ranges for the two-line subtitle row.
-struct TwoLineSubtitleText {
+/// Content and indicators for the second line of a history row.
+struct TwoLineSubtitleContent {
     body: String,
     highlights: Vec<(Range<usize>, HighlightStyle)>,
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "two-line subtitle row binds text highlights, timestamp, derived indicator, type tag, tag pills, UI/font scales, and palette"
-)]
-fn render_two_line_subtitle_row(
-    text: TwoLineSubtitleText,
     rel_time: String,
     has_derived_text: bool,
     inline_micro_tag: Option<AnyElement>,
     tag_pills: Vec<AnyElement>,
+}
+
+fn render_two_line_subtitle_row(
+    content: TwoLineSubtitleContent,
     ui_scale: f32,
     font_scale: f32,
     palette: &ThemePalette,
 ) -> AnyElement {
-    let TwoLineSubtitleText {
+    let TwoLineSubtitleContent {
         body: meta_body,
         highlights: subtitle_highlights,
-    } = text;
+        rel_time,
+        has_derived_text,
+        inline_micro_tag,
+        tag_pills,
+    } = content;
     let sub_font = damped_chrome_font_scale(font_scale);
     let meta_px = fpx(ui_scale, sub_font, DsType::CAPTION_PX);
     let meta_lh = fpx(ui_scale, sub_font, DsType::CAPTION_LH);
