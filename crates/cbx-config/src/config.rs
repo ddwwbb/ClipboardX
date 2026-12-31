@@ -13,7 +13,7 @@ use cbx_domain::{AppConfig, ClipboardXError, OsKind, WindowGeometryState};
 pub const WINDOW_STATE_FILE_NAME: &str = "window-state.toml";
 
 /// Fills omitted top-level hotkey fields in a partial `config.toml` using `os`-native defaults
-/// rather than serde's platform-agnostic struct default so partial macOS configs keep `Cmd+...`.
+/// without overriding explicit bindings or empty slots.
 pub fn apply_os_hotkey_defaults_for_missing_keys(cfg: &mut AppConfig, raw_toml: &str, os: OsKind) {
     let Ok(toml::Value::Table(table)) = toml::from_str::<toml::Value>(raw_toml) else {
         return;
@@ -387,7 +387,7 @@ mod tests {
     }
 
     #[test]
-    fn counterexample_partial_macos_config_without_toggle_hotkey_preserves_cmd_shift_v()
+    fn counterexample_partial_macos_config_without_toggle_hotkey_uses_control_backquote()
     -> TestResult {
         let dir = std::env::temp_dir().join(format!(
             "cbx_cfg_macos_partial_{}_{}",
@@ -404,7 +404,7 @@ mod tests {
         let macos_defaults = AppConfig::default_for_os(OsKind::MacOs);
         let store = ConfigStore::new(config_path);
         let loaded = store.load_or_default_for_os(OsKind::MacOs)?;
-        assert_eq!(loaded.portable.toggle_hotkey, "Cmd+Shift+V");
+        assert_eq!(loaded.portable.toggle_hotkey, "Control+`");
         assert_eq!(loaded.portable.queue_paste_hotkey, "Cmd+Shift+G");
         assert_eq!(
             loaded.portable.compact_hotkey,

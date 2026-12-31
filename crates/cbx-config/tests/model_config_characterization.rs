@@ -495,7 +495,7 @@ fn characterization_hotkey_defaults_apply_only_to_absent_keys_and_legacy_ui_scal
     let mut cfg = AppConfig::default_for_os(OsKind::Windows);
     cfg.portable.toggle_hotkey = "stale".to_string();
     apply_os_hotkey_defaults_for_missing_keys(&mut cfg, raw_missing, OsKind::MacOs);
-    assert_eq!(cfg.portable.toggle_hotkey, "Cmd+Shift+V");
+    assert_eq!(cfg.portable.toggle_hotkey, "Control+`");
     let raw_explicit = "toggle_hotkey = \"Alt+Space\"";
     let mut cfg2: AppConfig = toml::from_str(raw_explicit).unwrap_or_default();
     apply_os_hotkey_defaults_for_missing_keys(&mut cfg2, raw_explicit, OsKind::MacOs);
@@ -536,12 +536,12 @@ fn characterization_hotkey_defaults_apply_only_to_absent_keys_and_legacy_ui_scal
 #[test]
 fn characterization_capability_aware_defaults_for_command_platform() {
     let windows = AppConfig::default_for_os(OsKind::Windows);
-    assert_eq!(windows.portable.toggle_hotkey, "Alt+V");
+    assert_eq!(windows.portable.toggle_hotkey, "Ctrl+`");
     let mac = AppConfig::default_for_os(OsKind::MacOs);
-    assert_eq!(mac.portable.toggle_hotkey, "Cmd+Shift+V");
+    assert_eq!(mac.portable.toggle_hotkey, "Control+`");
     let caps = PlatformCapabilities::macos_cocoa(true);
     let from_caps = AppConfig::default_for_capabilities(&caps);
-    assert_eq!(from_caps.portable.toggle_hotkey, "Cmd+Shift+V");
+    assert_eq!(from_caps.portable.toggle_hotkey, "Control+`");
     // Update channel enum is part of the stable settings surface.
     let stable = UpdateChannel::default();
     let json = serde_json::to_string(&stable).unwrap_or_default();

@@ -3,18 +3,18 @@ use super::*;
 #[test]
 fn default_config_is_valid_and_capability_aware() {
     let cfg = AppConfig::default();
-    assert_eq!(cfg.portable.toggle_hotkey, "Alt+V");
+    assert_eq!(cfg.portable.toggle_hotkey, "Ctrl+`");
     assert_eq!(
         AppConfig::default_for_os(OsKind::MacOs)
             .portable
             .toggle_hotkey,
-        "Cmd+Shift+V"
+        "Control+`"
     );
     assert_eq!(
         AppConfig::default_for_capabilities(&PlatformCapabilities::macos_cocoa(true))
             .portable
             .toggle_hotkey,
-        "Cmd+Shift+V"
+        "Control+`"
     );
     assert_eq!(cfg.portable.retention.max_days, 30);
     assert_eq!(cfg.portable.retention.max_items, 2000);

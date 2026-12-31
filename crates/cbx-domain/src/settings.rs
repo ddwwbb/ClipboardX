@@ -494,7 +494,7 @@ fn default_hold_threshold_ms() -> u64 {
 }
 
 fn default_toggle_hotkey() -> String {
-    "Alt+V".to_owned()
+    "Ctrl+`".to_owned()
 }
 
 fn default_compact_hotkey() -> String {
@@ -805,7 +805,7 @@ impl PortablePreferences {
     /// Returns the default portable preferences tailored to `os`.
     pub fn default_for_os(os: OsKind) -> Self {
         let toggle_hotkey = if os.is_macos() {
-            "Cmd+Shift+V".to_owned()
+            "Control+`".to_owned()
         } else {
             default_toggle_hotkey()
         };
@@ -960,7 +960,6 @@ impl AppConfig {
     pub fn default_for_capabilities(caps: &PlatformCapabilities) -> Self {
         let mut cfg = Self::default_for_os(caps.os_kind());
         if caps.primary_modifier_is_command {
-            cfg.portable.toggle_hotkey = "Cmd+Shift+V".to_owned();
             cfg.portable.queue_paste_hotkey = "Cmd+Shift+G".to_owned();
         }
         cfg

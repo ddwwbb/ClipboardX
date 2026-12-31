@@ -370,6 +370,7 @@ fn cross_os_archive_config_merge_preserves_local_hotkeys_and_allows_same_os_cust
 
     // 1. Archive exported on macOS (`Cmd+Shift+V`) imported onto Windows preserves Windows hotkeys.
     let mut mac_cfg = AppConfig::default_for_os(OsKind::MacOs);
+    mac_cfg.portable.toggle_hotkey = "Cmd+Shift+V".to_owned();
     mac_cfg.portable.locale = cbx_domain::Locale::EnUs;
     mac_cfg.portable.ui_scale_percent = 120;
     mac_cfg.portable.compact_hotkey = "Cmd+\\".to_owned();
@@ -390,6 +391,7 @@ fn cross_os_archive_config_merge_preserves_local_hotkeys_and_allows_same_os_cust
     let mac_imported = mac_imported_opt.ok_or("expected imported preferences")?;
 
     let mut win_local = AppConfig::default_for_os(OsKind::Windows);
+    win_local.portable.toggle_hotkey = "Alt+V".to_owned();
     win_local.window.remembered_window_origin = Some((300, 180));
     win_local.local.ignored_update_version = Some("0.7.4".to_owned());
 
@@ -414,7 +416,8 @@ fn cross_os_archive_config_merge_preserves_local_hotkeys_and_allows_same_os_cust
     );
 
     // 2. Same-OS import (macOS -> macOS) applies customized macOS hotkeys cleanly.
-    let mac_local = AppConfig::default_for_os(OsKind::MacOs);
+    let mut mac_local = AppConfig::default_for_os(OsKind::MacOs);
+    mac_local.portable.toggle_hotkey = "Cmd+Shift+V".to_owned();
     let merged_same_mac = merge_imported_preferences_for_os(
         &mac_local,
         mac_imported,
@@ -428,13 +431,15 @@ fn cross_os_archive_config_merge_preserves_local_hotkeys_and_allows_same_os_cust
     // 3. Legacy archive without `source_os` carrying Windows `Alt+V` or `Win+V` imported onto macOS
     //    preserves local macOS `Cmd+Shift+V`; legacy `Cmd+Shift+V` imported onto Linux preserves `Alt+V`.
     let mut legacy_win_prefs = PortablePreferences::default_for_os(OsKind::Windows);
+    legacy_win_prefs.toggle_hotkey = "Alt+V".to_owned();
     legacy_win_prefs.pause_hotkey = "Win+Alt+P".to_owned();
     let merged_legacy_on_mac =
         merge_imported_preferences_for_os(&mac_local, legacy_win_prefs, None, OsKind::MacOs);
     assert_eq!(merged_legacy_on_mac.portable.toggle_hotkey, "Cmd+Shift+V");
     assert_eq!(merged_legacy_on_mac.portable.pause_hotkey, "Ctrl+Alt+P");
 
-    let linux_local = AppConfig::default_for_os(OsKind::Linux);
+    let mut linux_local = AppConfig::default_for_os(OsKind::Linux);
+    linux_local.portable.toggle_hotkey = "Alt+V".to_owned();
     let merged_legacy_mac_on_linux =
         merge_imported_preferences_for_os(&linux_local, mac_cfg.portable, None, OsKind::Linux);
     assert_eq!(merged_legacy_mac_on_linux.portable.toggle_hotkey, "Alt+V");

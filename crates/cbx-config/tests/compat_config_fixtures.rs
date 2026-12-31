@@ -311,11 +311,7 @@ fn missing_config_is_created_with_os_native_defaults_and_readonly_load_is_side_e
         assert_eq!(created, defaults);
         assert_eq!(
             created.portable.toggle_hotkey,
-            if os.is_macos() {
-                "Cmd+Shift+V"
-            } else {
-                "Alt+V"
-            }
+            if os.is_macos() { "Control+`" } else { "Ctrl+`" }
         );
         assert_eq!(
             created.portable.queue_paste_hotkey,
@@ -393,7 +389,7 @@ fn corrupt_counterexample_is_backed_up_and_reset_by_load_or_default() -> TestRes
 
     let recovered = store.load_or_default_for_os(OsKind::MacOs)?;
     let macos_defaults = AppConfig::default_for_os(OsKind::MacOs);
-    assert_eq!(recovered.portable.toggle_hotkey, "Cmd+Shift+V");
+    assert_eq!(recovered.portable.toggle_hotkey, "Control+`");
     assert_eq!(
         recovered.portable.retention.max_items,
         macos_defaults.portable.retention.max_items
@@ -511,6 +507,50 @@ fn lite_explicit_ocr_and_empty_slots_survive_missing_key_defaults() -> TestResul
             // Check the original Lite field independently of the current UI scale.
             let raw: toml::Value = toml::from_str(&fs::read_to_string(store.path())?)?;
             assert_eq!(raw["font_scale_percent"].as_integer(), Some(font));
+            store.save(&cfg)?;
+            assert_eq!(store.load_or_default_for_os(os)?, cfg);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn lite_toggle_preset_only_fills_missing_fields() -> TestResult {
+    use cbx_domain::{PlatformCapabilities, PortablePreferences};
+    for (caps, preset) in [
+        (PlatformCapabilities::macos_cocoa(false), "Control+`"),
+        (PlatformCapabilities::windows_desktop(), "Ctrl+`"),
+        (PlatformCapabilities::linux_x11(), "Ctrl+`"),
+    ] {
+        let os = caps.os_kind();
+        assert_eq!(
+            PortablePreferences::default_for_os(os).toggle_hotkey,
+            preset
+        );
+        assert_eq!(
+            AppConfig::default_for_capabilities(&caps)
+                .portable
+                .toggle_hotkey,
+            preset
+        );
+        for value in [
+            None,
+            Some(""),
+            Some("Ctrl+Shift+F5"),
+            Some("Alt+V"),
+            Some("Cmd+Shift+V"),
+        ] {
+            let dir = TempDirGuard::new("lite_toggle")?;
+            let store = ConfigStore::new(dir.path().join("config.toml"));
+            let raw = value
+                .map(|v| format!("toggle_hotkey = {v:?}"))
+                .unwrap_or_default();
+            fs::write(store.path(), raw)?;
+            let cfg = store
+                .load_existing_readonly_for_os(os)?
+                .ok_or("missing config")?;
+            assert_eq!(cfg.portable.toggle_hotkey, value.unwrap_or(preset));
+            assert_eq!(store.load_or_default_for_os(os)?, cfg);
             store.save(&cfg)?;
             assert_eq!(store.load_or_default_for_os(os)?, cfg);
         }
