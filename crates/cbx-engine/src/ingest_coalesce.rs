@@ -21,8 +21,8 @@ pub struct IngestEventOutcome {
     /// `true` only when this capture inserted a fresh row (or resurrected a tombstoned row) rather
     /// than hitting or merging into an already-active history item.
     pub was_newly_created: bool,
-    /// `true` only when this capture restored a `pending_eviction` row back to `active`.
-    pub restored_from_pending_eviction: bool,
+    /// A pending row was restored or retired by a conflicting upgrade.
+    pub pending_eviction_changed: bool,
     /// Optional SHA-256 hex digest of the exact untrimmed plain text for `Text` and `RichText` items.
     pub plain_sha256: Option<String>,
     pub captured_at_ms: i64,
@@ -601,6 +601,49 @@ mod tests {
             engine.verify_hot_index_matches_sqlite()?;
         }
 
+        Ok(())
+    }
+
+    #[test]
+    fn progressive_upgrade_retires_pending_rich_conflict_immediately() -> TestResult {
+        for direct in [false, true] {
+            let (_dir, mut engine) = make_engine("rich-pending")?;
+            let mut cfg = AppConfig::default();
+            cfg.portable.retention.max_items = 2;
+            cfg.portable.retention.max_days = 0;
+            engine.update_config(cfg)?;
+            let event = |payload, captured_at_ms| CapturedClipboardEvent {
+                payload,
+                native_formats: Vec::new(),
+                source_app_name: Some("Editor".into()),
+                source_app_id: None,
+                source_window_title: None,
+                captured_at_ms,
+            };
+            let body = "progressive-content";
+            let rich = || ClipboardPayload::RichText {
+                plain: body.into(),
+                html: Some("<b>progressive-content</b>".into()),
+                rtf: None,
+            };
+            let plain = |text: &str| ClipboardPayload::Text { plain: text.into() };
+            engine.ingest_event(event(rich(), 10_000))?;
+            engine.ingest_event(event(plain("between"), 20_000))?;
+            let active = engine
+                .ingest_event(event(plain(body), 30_000))?
+                .ok_or("no plain clip")?;
+            engine.prune_retention()?;
+            assert_eq!(engine.current_snapshot().pending_eviction.item_count, 1);
+            if direct {
+                engine.ingest_event(event(plain("temporary"), 30_050))?;
+            }
+            assert_eq!(engine.ingest_event(event(rich(), 30_100))?, Some(active));
+            assert_eq!(
+                engine.current_snapshot().pending_eviction.item_count,
+                0,
+                "direct={direct}"
+            );
+        }
         Ok(())
     }
 

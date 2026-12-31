@@ -79,7 +79,7 @@ pub fn ingest_event_detailed(
             return Ok(Some(IngestEventOutcome {
                 id: existing.id,
                 was_newly_created: false,
-                restored_from_pending_eviction: false,
+                pending_eviction_changed: false,
                 plain_sha256: None,
                 captured_at_ms,
             }));
@@ -109,7 +109,7 @@ pub fn ingest_event_detailed(
         built.exact_plain_for_merge.as_deref(),
         built.plain_sha256.as_deref(),
     ) && actual_hash == expected_plain_hash
-        && clips.try_merge_into_active_item_by_exact_plain(
+        && let Some(merged) = clips.try_merge_into_active_item_by_exact_plain(
             revert_id,
             actual_plain,
             &built.record,
@@ -117,9 +117,9 @@ pub fn ingest_event_detailed(
         )?
     {
         return Ok(Some(IngestEventOutcome {
-            id: revert_id,
-            was_newly_created: false,
-            restored_from_pending_eviction: false,
+            id: merged.id,
+            was_newly_created: merged.was_newly_created,
+            pending_eviction_changed: merged.pending_eviction_changed,
             plain_sha256: built.plain_sha256,
             captured_at_ms,
         }));
@@ -134,7 +134,7 @@ pub fn ingest_event_detailed(
     Ok(Some(IngestEventOutcome {
         id: write_out.id,
         was_newly_created: write_out.was_newly_created,
-        restored_from_pending_eviction: write_out.restored_from_pending_eviction,
+        pending_eviction_changed: write_out.pending_eviction_changed,
         plain_sha256: built.plain_sha256,
         captured_at_ms,
     }))

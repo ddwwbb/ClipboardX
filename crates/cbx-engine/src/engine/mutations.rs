@@ -54,7 +54,7 @@ impl CoreEngine {
         if outcome.was_newly_created || transient_retracted {
             effects = effects | MutationEffects::TOTAL_COUNT;
         }
-        if outcome.restored_from_pending_eviction {
+        if outcome.pending_eviction_changed {
             effects = effects | MutationEffects::TAGS_AND_EVICTION;
         }
         self.apply_effects(effects)?;

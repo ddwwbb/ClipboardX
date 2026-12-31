@@ -37,9 +37,8 @@ pub struct IngestWriteOutcome {
     /// `true` when this capture created a brand-new row or resurrected a tombstoned row into an
     /// active item; `false` when it matched or merged into an already-active history item.
     pub was_newly_created: bool,
-    /// `true` only when this capture restored a row out of `pending_eviction` back into `active`
-    /// state, requiring `pending_eviction` stats and tag caches to refresh.
-    pub restored_from_pending_eviction: bool,
+    /// A pending row was restored or retired by a conflicting rich-text upgrade.
+    pub pending_eviction_changed: bool,
 }
 
 struct PlainMergeInput<'a> {
@@ -187,7 +186,7 @@ impl ClipRepo<'_> {
                 promote_duplicate,
             )? {
                 active
-            } else if let Some(merged_id) = self.try_merge_recent_same_plain_tx(
+            } else if let Some(merged) = self.try_merge_recent_same_plain_tx(
                 &tx,
                 PlainMergeInput {
                     rec,
@@ -200,11 +199,7 @@ impl ClipRepo<'_> {
                 },
                 &mut stale,
             )? {
-                IngestWriteOutcome {
-                    id: ClipItemId(merged_id),
-                    was_newly_created: false,
-                    restored_from_pending_eviction: false,
-                }
+                merged
             } else {
                 // 3. Check for a pending-eviction row to restore losslessly, a tombstoned row to
                 //    resurrect, or insert fresh.
@@ -325,7 +320,7 @@ impl ClipRepo<'_> {
         Ok(Some(IngestWriteOutcome {
             id: ClipItemId(id),
             was_newly_created: false,
-            restored_from_pending_eviction: false,
+            pending_eviction_changed: false,
         }))
     }
 
@@ -388,7 +383,7 @@ impl ClipRepo<'_> {
             return Ok(IngestWriteOutcome {
                 id: ClipItemId(id),
                 was_newly_created: true,
-                restored_from_pending_eviction: true,
+                pending_eviction_changed: true,
             });
         }
 
@@ -462,7 +457,7 @@ impl ClipRepo<'_> {
             return Ok(IngestWriteOutcome {
                 id: ClipItemId(id),
                 was_newly_created: true,
-                restored_from_pending_eviction: false,
+                pending_eviction_changed: false,
             });
         }
 
@@ -507,7 +502,7 @@ impl ClipRepo<'_> {
         Ok(IngestWriteOutcome {
             id: ClipItemId(id),
             was_newly_created: true,
-            restored_from_pending_eviction: false,
+            pending_eviction_changed: false,
         })
     }
 
@@ -597,9 +592,9 @@ impl ClipRepo<'_> {
         exact_plain: &str,
         rec: &NewClipRecord,
         promote_duplicate: bool,
-    ) -> Result<bool, StorageError> {
+    ) -> Result<Option<IngestWriteOutcome>, StorageError> {
         if !matches!(rec.kind, ClipKind::Text | ClipKind::RichText) {
-            return Ok(false);
+            return Ok(None);
         }
         let effective_formats = resolve_effective_formats(rec);
         #[cfg(feature = "fault-injection")]
@@ -641,19 +636,19 @@ impl ClipRepo<'_> {
                 })?;
 
             let Some(prev) = row else {
-                return Ok(false);
+                return Ok(None);
             };
             let Some(prev_plain) =
                 self.load_exact_untrimmed_plain_tx(&tx, &prev, prefetched_plain.as_ref())?
             else {
-                return Ok(false);
+                return Ok(None);
             };
             if prev_plain != exact_plain {
-                return Ok(false);
+                return Ok(None);
             }
 
             let mut stale = BTreeSet::new();
-            apply_progressive_plain_merge_tx(
+            let outcome = apply_progressive_plain_merge_tx(
                 &tx,
                 &prev,
                 rec,
@@ -669,7 +664,7 @@ impl ClipRepo<'_> {
             tx.commit().map_err(|err| {
                 StorageError::database(format!("merge_into_active_item commit: {err}"))
             })?;
-            (true, stale)
+            (Some(outcome), stale)
         };
 
         let _gc_report = self.gc_blobs_post_commit(stale_blobs);
@@ -817,7 +812,7 @@ impl ClipRepo<'_> {
         tx: &Transaction<'_>,
         input: PlainMergeInput<'_>,
         stale: &mut BTreeSet<String>,
-    ) -> Result<Option<i64>, StorageError> {
+    ) -> Result<Option<IngestWriteOutcome>, StorageError> {
         let PlainMergeInput {
             rec,
             effective_formats,
@@ -873,7 +868,7 @@ impl ClipRepo<'_> {
             return Ok(None);
         }
 
-        apply_progressive_plain_merge_tx(
+        let merged = apply_progressive_plain_merge_tx(
             tx,
             &prev,
             rec,
@@ -885,7 +880,7 @@ impl ClipRepo<'_> {
                 promote_duplicate,
             },
         )?;
-        Ok(Some(prev.id))
+        Ok(Some(merged))
     }
 
     fn load_exact_untrimmed_plain_tx(
@@ -992,7 +987,8 @@ fn apply_progressive_plain_merge_tx(
     hlc: &str,
     stale: &mut BTreeSet<String>,
     policy: MergePolicy,
-) -> Result<(), StorageError> {
+) -> Result<IngestWriteOutcome, StorageError> {
+    let mut pending_eviction_changed = false;
     let sync_uuid = ensure_sync_uuid(prev.cur_uuid.clone(), rec.timestamp_ms);
     // Coalescing formats and recording a reuse must not implicitly reorder the timeline.
     let ordered_at = if policy.promote_duplicate {
@@ -1018,6 +1014,7 @@ fn apply_progressive_plain_merge_tx(
             })?;
         if let Some((conflict_id, conflict_uuid, conflict_state)) = non_active_conflict {
             if conflict_state == "pending_eviction" {
+                pending_eviction_changed = true;
                 let resolved_uuid = ensure_sync_uuid(conflict_uuid, rec.timestamp_ms);
                 for h in tombstone_item_tx(tx, conflict_id, &resolved_uuid, hlc, rec.timestamp_ms)?
                 {
@@ -1112,7 +1109,11 @@ fn apply_progressive_plain_merge_tx(
         append_upsert_oplog_tx(tx, &sync_uuid, hlc, rec)?;
     }
 
-    Ok(())
+    Ok(IngestWriteOutcome {
+        id: ClipItemId(prev.id),
+        was_newly_created: false,
+        pending_eviction_changed,
+    })
 }
 
 #[cfg(test)]

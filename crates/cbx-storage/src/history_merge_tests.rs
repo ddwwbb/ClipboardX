@@ -203,9 +203,17 @@ fn disabled_promotion_preserves_order_across_format_upgrade_and_clipboard_revers
     assert_eq!(merged.summary.kind, ClipKind::RichText);
     assert_eq!(merged.summary.updated_at_ms, 1000);
     let restored = make_plain_rec(text, Some("Explorer"), 1300);
-    assert!(clips.try_merge_into_active_item_by_exact_plain(id, text, &restored, false)?);
+    assert!(
+        clips
+            .try_merge_into_active_item_by_exact_plain(id, text, &restored, false)?
+            .is_some_and(|out| out.id == id && !out.pending_eviction_changed)
+    );
     assert_eq!(clips.get_item(id)?.summary.updated_at_ms, 1000);
-    assert!(clips.try_merge_into_active_item_by_exact_plain(id, text, &restored, true)?);
+    assert!(
+        clips
+            .try_merge_into_active_item_by_exact_plain(id, text, &restored, true)?
+            .is_some_and(|out| out.id == id && !out.pending_eviction_changed)
+    );
     assert_eq!(clips.get_item(id)?.summary.updated_at_ms, 1300);
     Ok(())
 }
