@@ -199,13 +199,19 @@ fn build_clip_row_actions(
             let _ = weak_act.update(cx, |panel, cx| {
                 let pressed = panel.pressed_clip_intent.take();
                 let Some(intent) = pressed else {
+                    panel.previewed_click_target = None;
                     return;
                 };
                 if !should_activate_pressed_clip(Some(intent.version.id), clip_id) {
+                    panel.previewed_click_target = None;
                     return;
                 }
                 panel.multi_selection.clear();
-                if panel.dual_click_previews() && click_count < 2 {
+                // GPUI counts clicks by location and time. A virtual row can change in between.
+                let previewed = panel.previewed_click_target.take();
+                if panel.dual_click_previews()
+                    && (click_count < 2 || previewed.as_ref() != Some(&intent))
+                {
                     panel.flush_pending_search(cx);
                     if let Some(ix) = panel
                         .rows
@@ -213,6 +219,7 @@ fn build_clip_row_actions(
                         .position(|row| matches!(row, RowEntry::Clip(s) if s.id == clip_id))
                     {
                         panel.select_row(ix, true, crate::SelectionSource::Pointer, cx);
+                        panel.previewed_click_target = Some(intent);
                     }
                 } else {
                     let _ =
@@ -370,6 +377,7 @@ impl HistoryPanel {
     }
 
     pub(super) fn note_user_selection_move(&mut self) {
+        self.previewed_click_target = None;
         self.selection_epoch = self.selection_epoch.wrapping_add(1);
     }
 

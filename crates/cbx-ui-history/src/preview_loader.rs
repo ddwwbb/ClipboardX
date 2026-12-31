@@ -152,6 +152,7 @@ impl HistoryPanel {
     }
 
     pub(super) fn switch_filter_tab(&mut self, tab: FilterTab, cx: &mut Context<'_, Self>) {
+        self.previewed_click_target = None;
         let tab = tab.normalize_for_policy(self.product_policy);
         if self.active_tab == tab {
             let needs_shrink = self.fetch_limit > INITIAL_FETCH_LIMIT;
@@ -295,6 +296,7 @@ impl HistoryPanel {
     /// state, full-resolution preview image, revealed secrets, and text buffers while preserving
     /// lightweight list thumbnails for instant re-open within the `10s..60s` window.
     pub fn reclaim_light_idle_caches(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.previewed_click_target = None;
         self.reclaim_idle_caches(false, window, cx);
     }
 

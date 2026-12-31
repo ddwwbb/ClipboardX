@@ -407,6 +407,39 @@ fn dual_click_previews_selects_on_single_click_and_activates_on_double_click(
         "single click in dual-pane preview mode must not activate paste"
     );
 
+    // A virtual list can move under the pointer while GPUI still reports a double click.
+    ingest_text(&runtime, "newest-item", "Notes", 1_700_000_004_000);
+    assert!(runtime.history().sync_barrier().is_ok());
+    vcx.update(|_, cx| history.update(cx, |panel, cx| panel.reset_to_top_on_summon(true, cx)));
+    redraw_headless(&mut vcx);
+    let row1 = vcx.debug_bounds("clip-row-ix-1");
+    assert!(row1.is_some());
+    let Some(row1) = row1 else { return };
+    vcx.simulate_event(gpui_kit::MouseDownEvent {
+        button: gpui_kit::MouseButton::Left,
+        position: row1.center(),
+        modifiers: Modifiers::none(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    vcx.simulate_event(gpui_kit::MouseUpEvent {
+        button: gpui_kit::MouseButton::Left,
+        position: row1.center(),
+        modifiers: Modifiers::none(),
+        click_count: 2,
+    });
+    vcx.run_until_parked();
+    redraw_headless(&mut vcx);
+    assert!(
+        !requests
+            .borrow()
+            .iter()
+            .any(|r| matches!(r, cbx_ui_history::PanelRequest::AfterPaste)),
+        "a second click on another clip must only preview"
+    );
+    assert_eq!(vcx.read(|cx| history.read(cx).test_active_index()), Some(1));
+    click_debug_selector(&mut vcx, "clip-row-ix-2", Modifiers::none());
+    redraw_headless(&mut vcx);
     // Double click on row 2 activates it via the versioned intent pipeline.
     vcx.simulate_event(gpui_kit::MouseDownEvent {
         button: gpui_kit::MouseButton::Left,

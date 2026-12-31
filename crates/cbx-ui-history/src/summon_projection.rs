@@ -52,6 +52,7 @@ impl HistoryPanel {
         let group = full_filter.active_group_id;
 
         self.pointer_hovered_index = None;
+        self.previewed_click_target = None;
         self.pressed_clip_intent = None;
         self.row_icon_drag = None;
         self.cancel_all_async_cold_loads();

@@ -385,6 +385,7 @@ pub struct HistoryPanel {
     pub(crate) selection_epoch: u64,
     pub(crate) pending_summon_reset_epoch: Option<u64>,
     pending_activation: Option<PendingActivation>,
+    pub(crate) previewed_click_target: Option<CapturedClipIntent>,
     pub(crate) pressed_clip_intent: Option<CapturedClipIntent>,
     pub(crate) multi_selection: MultiSelection,
     pub(crate) undo_stack: HistoryUndo,
@@ -686,6 +687,7 @@ impl HistoryPanel {
             selection_epoch: 0,
             pending_summon_reset_epoch: Some(0),
             pending_activation: None,
+            previewed_click_target: None,
             pressed_clip_intent: None,
             multi_selection: MultiSelection::new(),
             undo_stack: HistoryUndo::new(),
@@ -740,11 +742,13 @@ impl HistoryPanel {
     }
 
     pub(crate) fn replace_rows(&mut self, rows: Vec<RowEntry>) {
+        self.previewed_click_target = None;
         self.has_vault_rows = rows.iter().any(|r| matches!(r, RowEntry::Vault(_)));
         self.rows = Rc::from(rows);
     }
 
     pub(crate) fn clear_rows(&mut self) {
+        self.previewed_click_target = None;
         self.has_vault_rows = false;
         self.rows = Rc::from([]);
     }
@@ -807,6 +811,7 @@ impl HistoryPanel {
 
     /// Requests hiding the main panel while resetting any temporary window pin back to the brand icon.
     pub(crate) fn request_hide_window(&mut self, cx: &mut Context<'_, Self>) {
+        self.previewed_click_target = None;
         if self.window_pinned || self.brand_pin_hovered {
             self.window_pinned = false;
             self.brand_pin_hovered = false;
@@ -946,6 +951,7 @@ impl HistoryPanel {
     /// Closes transient overlay popovers, clears multi-selection when the panel is unpinned, and
     /// zeroizes any revealed vault secret when the panel loses focus or hides.
     pub fn dismiss_transient_popovers(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        self.previewed_click_target = None;
         self.pending_activation = None;
         let clear_batch = !self.window_pinned;
         let stopped_lan_drop = self.stop_lan_drop_server();

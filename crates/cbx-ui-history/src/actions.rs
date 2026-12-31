@@ -172,6 +172,7 @@ impl HistoryPanel {
 
     /// Clears immediately and coalesces other edits before requesting a query.
     pub(super) fn schedule_search_query(&mut self, text: String, cx: &mut Context<'_, Self>) {
+        self.previewed_click_target = None;
         let delay_ms = search_debounce_delay_ms(&text);
         if delay_ms == 0 {
             self.pending_search_query = None;

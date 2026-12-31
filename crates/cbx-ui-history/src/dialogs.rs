@@ -118,6 +118,7 @@ impl HistoryPanel {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.previewed_click_target = None;
         let resolved = self
             .selected_item
             .as_ref()
@@ -369,6 +370,7 @@ impl HistoryPanel {
     /// thread on cold reads; hydrates off-thread on cache miss and verifies authorization and
     /// persisted item version before opening.
     pub(super) fn begin_content_edit(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.previewed_click_target = None;
         if self.is_slim {
             self.toggle_compact(window, cx);
         }
