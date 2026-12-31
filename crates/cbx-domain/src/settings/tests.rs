@@ -577,3 +577,21 @@ fn retention_policy_separate_image_overrides_default_none_and_roundtrip() {
         0
     );
 }
+
+#[test]
+fn settings_tab_policy_disables_account_vault_only_in_lite() {
+    for &tab in SettingsTab::ALL {
+        assert!(tab.is_enabled(ProductPolicy::FULL));
+        assert_eq!(tab.normalize_for_policy(ProductPolicy::FULL), tab);
+        if tab == SettingsTab::AccountVault {
+            assert!(!tab.is_enabled(ProductPolicy::LITE));
+            assert_eq!(
+                tab.normalize_for_policy(ProductPolicy::LITE),
+                SettingsTab::GeneralPaste
+            );
+        } else {
+            assert!(tab.is_enabled(ProductPolicy::LITE));
+            assert_eq!(tab.normalize_for_policy(ProductPolicy::LITE), tab);
+        }
+    }
+}

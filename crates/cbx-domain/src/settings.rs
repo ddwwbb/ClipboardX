@@ -413,6 +413,20 @@ impl SettingsTab {
             Self::AboutUpdates => "settings.nav.about_updates_sub",
         }
     }
+
+    /// Returns `true` when this settings page is exposed under `policy`.
+    pub const fn is_enabled(self, policy: ProductPolicy) -> bool {
+        !matches!(self, Self::AccountVault) || policy.password_vault_enabled
+    }
+
+    /// Falls back to [`Self::GeneralPaste`] when this settings page is disabled under `policy`.
+    pub const fn normalize_for_policy(self, policy: ProductPolicy) -> Self {
+        if self.is_enabled(policy) {
+            self
+        } else {
+            Self::GeneralPaste
+        }
+    }
 }
 
 /// Retention and size bounds for clipboard history pruning.

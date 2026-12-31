@@ -420,9 +420,10 @@ fn workspace_headless_vault_lock_screen_enforces_lock_and_unlocks(cx: &mut TestA
     let mut vcx = VisualTestContext::from_window(handle.into(), cx);
     let history = vcx.read(|cx| workspace.read(cx).test_history());
 
-    // Switch to Accounts tab while locked: must show zero unlocked entries and no selected vault item.
+    // Switch to Accounts tab while locked (under Full policy): must show zero unlocked entries and no selected vault item.
     vcx.update(|window, cx| {
         history.update(cx, |h, cx| {
+            h.test_set_product_policy(cbx_domain::ProductPolicy::FULL);
             h.test_switch_filter_tab(FilterTab::Accounts, cx)
         });
         let _ = window.draw(cx);

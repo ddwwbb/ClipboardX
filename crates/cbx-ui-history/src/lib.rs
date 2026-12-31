@@ -51,7 +51,8 @@ use std::time::{Duration, Instant};
 
 use cbx_domain::{
     ClipItem, ClipItemId, ClipKind, ClipSummary, DatasetEpoch, FilterTab, Group, GroupId,
-    ListItemStyle, PrivacyEpoch, SmartSubtype, TextTransformKind, VaultEntryId, VaultRowMeta,
+    ListItemStyle, PrivacyEpoch, ProductPolicy, SmartSubtype, TextTransformKind, VaultEntryId,
+    VaultRowMeta,
 };
 use cbx_shell_fsm::{FocusStack, FocusTarget, SearchFocusTrigger, should_focus_search_input};
 use cbx_ui_primitives::{
@@ -304,13 +305,6 @@ fn compute_drawer_layout(
 
 use self::shared_ui::{ActiveOverlay, preview_text_fingerprint};
 
-pub(crate) fn filter_tab_index(tab: FilterTab) -> usize {
-    FilterTab::ALL_FULL
-        .iter()
-        .position(|&candidate| candidate == tab)
-        .unwrap_or(0)
-}
-
 /// Primary clipboard and account-vault panel rendering both the dual-pane layout
 /// and the slim single-column mode with VSync-driven collapse animation,
 /// unified hover-sticky highlight, spring-animated 8-tab track, instant image preview,
@@ -319,6 +313,7 @@ pub struct HistoryPanel {
     pub(crate) ports: HistoryPanelPorts,
     pub(crate) images: Rc<ImageRegistry>,
     pub(crate) on_request: Rc<dyn Fn(PanelRequest)>,
+    pub(crate) product_policy: ProductPolicy,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) focus_stack: FocusStack,
     pub(crate) search_input: Entity<InputState>,
@@ -517,15 +512,12 @@ impl HistoryPanel {
         let palette = ThemePalette::resolve_for_config(&cfg, window.appearance());
 
         let is_slim = cfg.window.is_compact_mode;
+        let product_policy = ProductPolicy::ACTIVE;
         let (data_epoch, _, privacy_epoch) = ports.query().live_epochs();
         let (active_tab, active_group, search_query) = navigation
             .filter(|nav| nav.is_current(data_epoch, privacy_epoch))
             .map_or((FilterTab::All, None, String::new()), |nav| {
-                let tab = if is_slim && !FilterTab::ALL_FULL.contains(&nav.tab) {
-                    FilterTab::All
-                } else {
-                    nav.tab
-                };
+                let tab = nav.tab.normalize_for_policy(product_policy);
                 (tab, nav.group, nav.query.to_string())
             });
 
@@ -615,6 +607,7 @@ impl HistoryPanel {
             ports,
             images,
             on_request,
+            product_policy,
             focus_handle,
             focus_stack: FocusStack::new(FocusTarget::ClipList),
             search_input,
@@ -658,7 +651,7 @@ impl HistoryPanel {
             active_tab,
             last_search_placeholder_is_accounts: Some(active_tab == FilterTab::Accounts),
             tab_spring: SpringState::new(
-                filter_tab_index(active_tab) as f32,
+                active_tab.display_index(product_policy) as f32,
                 0.0,
                 FILTER_TAB_SPRING_CONFIG,
             ),
@@ -1164,9 +1157,9 @@ impl HistoryPanel {
         }
         self.ports.config().set_compact_mode(target_slim);
 
-        if target_slim && !FilterTab::ALL_FULL.contains(&self.active_tab) {
+        if !self.active_tab.is_enabled(self.product_policy) {
             self.active_tab = FilterTab::All;
-            let idx = filter_tab_index(self.active_tab) as f32;
+            let idx = self.active_tab.display_index(self.product_policy) as f32;
             self.tab_spring.position = idx;
             self.tab_spring.target = idx;
             self.tab_spring.velocity = 0.0;
@@ -1186,7 +1179,7 @@ impl HistoryPanel {
     }
 
     pub(crate) fn retarget_tab_spring(&mut self, tab: FilterTab) {
-        let target_idx = filter_tab_index(tab) as f32;
+        let target_idx = tab.display_index(self.product_policy) as f32;
         if self
             .ports
             .config()

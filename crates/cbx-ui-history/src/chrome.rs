@@ -187,7 +187,8 @@ impl HistoryPanel {
         let font_sz = spx(ui_scale, DsType::CAPTION_PX);
         let line_h = spx(ui_scale, DsType::CAPTION_LH);
 
-        let tab_count = FilterTab::ALL_FULL.len().max(1) as f32;
+        let visible_tabs = FilterTab::visible_tabs(self.product_policy);
+        let tab_count = visible_tabs.len().max(1) as f32;
         let spring_moving = !self.tab_spring.is_settled();
         let spring_left_ratio =
             (self.tab_spring.position / tab_count).clamp(0.0, 1.0 - 1.0 / tab_count);
@@ -220,7 +221,7 @@ impl HistoryPanel {
                                 .shadow(palette.segmented_pill_shadows()),
                         )
                     })
-                    .children(FilterTab::ALL_FULL.iter().copied().map(|tab| {
+                    .children(visible_tabs.iter().copied().map(|tab| {
                         let active = self.active_tab == tab;
                         let label = cbx_config::t!(tab.i18n_key()).to_string();
                         let show_static_pill = active && !spring_moving;

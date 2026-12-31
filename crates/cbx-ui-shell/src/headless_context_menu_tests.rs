@@ -129,9 +129,10 @@ fn counterexample_headless_dual_pane_right_click_keeps_context_menu_disabled(
         None
     );
 
-    // Dual-pane unlocked vault row right-click also keeps context menus disabled.
+    // Dual-pane unlocked vault row right-click also keeps context menus disabled (under Full policy).
     vcx.update(|window, cx| {
         history.update(cx, |panel, cx| {
+            panel.test_set_product_policy(cbx_domain::ProductPolicy::FULL);
             panel.test_switch_filter_tab(FilterTab::Accounts, cx);
         });
         let _ = window.draw(cx);
@@ -978,9 +979,10 @@ fn counterexample_headless_reclicking_active_filter_tab_scrolls_history_and_vaul
         "re-clicking active All tab must scroll history list back to top"
     );
 
-    // 2. Vault accounts tab (`Accounts`): switch, scroll down, re-click `Accounts` -> jumps back to row 0.
+    // 2. Vault accounts tab (`Accounts`, under Full policy): switch, scroll down, re-click `Accounts` -> jumps back to row 0.
     vcx.update(|window, cx| {
         history.update(cx, |panel, cx| {
+            panel.test_set_product_policy(cbx_domain::ProductPolicy::FULL);
             panel.test_switch_filter_tab(FilterTab::Accounts, cx);
         });
         let _ = window.draw(cx);

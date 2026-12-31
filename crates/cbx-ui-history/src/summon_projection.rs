@@ -122,7 +122,7 @@ impl HistoryPanel {
             if self.list_query_error.is_some() {
                 self.total_count = 0;
             } else if tab == FilterTab::Accounts {
-                if vault_unlocked {
+                if self.product_policy.password_vault_enabled && vault_unlocked {
                     let filtered = filter_vault_rows_for_accounts_tab(
                         &self.ports.vault_data().vault_rows_for(&snap),
                         self.vault_ui.active_category_tab,

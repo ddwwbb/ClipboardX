@@ -1410,6 +1410,7 @@ fn counterexample_headless_direct_type_to_search_and_vault_copy_shortcut(cx: &mu
     );
     vcx.update(|window, cx| {
         history.update(cx, |panel, cx| {
+            panel.test_set_product_policy(cbx_domain::ProductPolicy::FULL);
             panel.test_switch_filter_tab(FilterTab::Accounts, cx);
             let handled =
                 panel.dispatch_shortcut_action(ShortcutAction::CopyOnly, false, true, window, cx);

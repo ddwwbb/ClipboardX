@@ -27,6 +27,8 @@ mod headless_harness_tests;
 #[cfg(test)]
 mod headless_hotkey_release_tests;
 #[cfg(test)]
+mod headless_lite_policy_tests;
+#[cfg(test)]
 mod headless_narrow_ports_tests;
 #[cfg(test)]
 mod headless_passive_overlay_tests;

@@ -131,7 +131,7 @@ impl HistoryPanel {
         if reset_scroll {
             self.pending_summon_reset_epoch = None;
         }
-        if self.active_tab == FilterTab::Accounts {
+        if self.product_policy.password_vault_enabled && self.active_tab == FilterTab::Accounts {
             self.schedule_auto_trusted_vault_unlock(cx);
         }
         self.schedule_single_flight_query(cx, reset_scroll, anchor, center_on_anchor);
@@ -152,6 +152,7 @@ impl HistoryPanel {
     }
 
     pub(super) fn switch_filter_tab(&mut self, tab: FilterTab, cx: &mut Context<'_, Self>) {
+        let tab = tab.normalize_for_policy(self.product_policy);
         if self.active_tab == tab {
             let needs_shrink = self.fetch_limit > INITIAL_FETCH_LIMIT;
             if needs_shrink {

@@ -312,6 +312,9 @@ impl HistoryPanel {
                 true
             }
             ShortcutAction::PasteVaultUsername => {
+                if !self.product_policy.password_vault_enabled {
+                    return false;
+                }
                 if !self.is_query_settled_for_activation() {
                     return true;
                 }
@@ -376,6 +379,9 @@ impl HistoryPanel {
                 true
             }
             ShortcutAction::NewVaultEntry => {
+                if !self.product_policy.password_vault_enabled {
+                    return false;
+                }
                 self.active_tab = FilterTab::Accounts;
                 self.retarget_tab_spring(FilterTab::Accounts);
                 self.revealed_vault_secret = None;
@@ -502,12 +508,12 @@ impl HistoryPanel {
                 true
             }
             ShortcutAction::NextFilterTab => {
-                let next = self.active_tab.next();
+                let next = self.active_tab.next_for_policy(self.product_policy);
                 self.switch_filter_tab(next, cx);
                 true
             }
             ShortcutAction::PrevFilterTab => {
-                let prev = self.active_tab.prev();
+                let prev = self.active_tab.prev_for_policy(self.product_policy);
                 self.switch_filter_tab(prev, cx);
                 true
             }

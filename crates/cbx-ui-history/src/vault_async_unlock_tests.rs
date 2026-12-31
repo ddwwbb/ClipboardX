@@ -57,13 +57,15 @@ mod tests {
                 host.desktop(),
             ));
             let panel = cx.new(|cx| {
-                HistoryPanel::new(
+                let mut panel = HistoryPanel::new(
                     crate::ports::test_ports_from_host(&host),
                     images,
                     Rc::new(|_: PanelRequest| {}),
                     window,
                     cx,
-                )
+                );
+                panel.test_set_product_policy(cbx_domain::ProductPolicy::FULL);
+                panel
             });
             *capture.borrow_mut() = Some(panel.clone());
             cbx_ui_primitives::BorderlessWindowRoot::new(panel, window, cx)

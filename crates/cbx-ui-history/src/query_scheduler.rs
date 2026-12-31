@@ -388,7 +388,7 @@ impl HistoryPanel {
     /// Builds the full normalized [`ViewFilterState`] representing this panel's current query.
     pub(crate) fn current_view_filter(&self) -> ViewFilterState {
         ViewFilterState {
-            active_tab: self.active_tab,
+            active_tab: self.active_tab.normalize_for_policy(self.product_policy),
             active_group_id: self.active_group,
             search_query: self.search_query.clone(),
             active_app: self.ports.capture().last_foreground_app_name(),
@@ -803,7 +803,7 @@ impl HistoryPanel {
         if self.list_query_error.is_some() {
             self.total_count = 0;
         } else if tab == FilterTab::Accounts {
-            if vault_unlocked {
+            if self.product_policy.password_vault_enabled && vault_unlocked {
                 let filtered = filter_vault_rows_for_accounts_tab(
                     &self.ports.vault_data().vault_rows_for(&snap),
                     self.vault_ui.active_category_tab,

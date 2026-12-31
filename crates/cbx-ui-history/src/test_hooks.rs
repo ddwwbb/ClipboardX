@@ -1,6 +1,6 @@
 //! Headless GPUI test inspection and driving helpers for [`HistoryPanel`].
 
-use cbx_domain::{ClipItemId, ClipSummary, FilterTab};
+use cbx_domain::{ClipItemId, ClipSummary, FilterTab, ProductPolicy};
 use gpui_kit::{App, Context, Window};
 
 use super::{HistoryPanel, RowEntry};
@@ -16,6 +16,16 @@ impl HistoryPanel {
 
     pub fn test_active_tab(&self) -> FilterTab {
         self.active_tab
+    }
+
+    pub fn test_set_product_policy(&mut self, policy: ProductPolicy) {
+        self.product_policy = policy;
+        let normalized = self.active_tab.normalize_for_policy(policy);
+        self.active_tab = normalized;
+        let idx = normalized.display_index(policy) as f32;
+        self.tab_spring.position = idx;
+        self.tab_spring.target = idx;
+        self.tab_spring.velocity = 0.0;
     }
 
     pub fn test_switch_filter_tab(&mut self, tab: FilterTab, cx: &mut Context<'_, Self>) {
@@ -345,6 +355,7 @@ mod regression_tests {
         //    direct snapshot apply, and summon projection. Zero vault rows/preview/activation may pass.
         vcx.update(|_window, cx| {
             panel.update(cx, |p, cx| {
+                p.test_set_product_policy(ProductPolicy::FULL);
                 p.test_switch_filter_tab(FilterTab::Accounts, cx);
                 assert_eq!(
                     p.rows

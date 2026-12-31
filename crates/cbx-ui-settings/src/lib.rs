@@ -428,6 +428,7 @@ impl SettingsView {
 
     /// Switches the settings center to `tab`, clearing transient inline forms and full-island reader mode.
     pub fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<'_, Self>) {
+        let tab = tab.normalize_for_policy(self.product_policy);
         self.sync_external_editor_input(cx);
         let tab_changed = self.active_tab != tab;
         self.active_tab = tab;
@@ -928,6 +929,14 @@ impl SettingsView {
                 SettingsTab::GROUPS
                     .iter()
                     .enumerate()
+                    .filter_map(|(group_idx, group)| {
+                        let visible: Vec<SettingsTab> = group
+                            .iter()
+                            .copied()
+                            .filter(|tab| tab.is_enabled(self.product_policy))
+                            .collect();
+                        (!visible.is_empty()).then_some((group_idx, visible))
+                    })
                     .map(|(group_idx, group)| {
                         div()
                             .id(SharedString::from(format!(
@@ -937,7 +946,7 @@ impl SettingsView {
                             .flex()
                             .flex_col()
                             .gap(px(spx(s, 1.5)))
-                            .children(group.iter().copied().map(|tab| {
+                            .children(group.into_iter().map(|tab| {
                                 let active = self.active_tab == tab;
                                 let show_dot = tab == SettingsTab::AboutUpdates && has_update_dot;
                                 let icon_color = if active {
@@ -955,6 +964,9 @@ impl SettingsView {
                                         "settings-nav-{}",
                                         tab.i18n_key()
                                     )))
+                                    .debug_selector(move || {
+                                        format!("settings-nav-{}", tab.i18n_key())
+                                    })
                                     .cursor_pointer()
                                     .w_full()
                                     .h(px(spx(s, SettingsTypography::NAV_ITEM_HEIGHT)))
