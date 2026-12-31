@@ -70,6 +70,15 @@ fn capture_pasteboard_change(
     tracker.record_outcome(consumed, latest, outcome);
 }
 
+#[cfg(target_os = "macos")]
+fn install_change_timer<T>(
+    tracker: &ClipboardSequenceTracker,
+    start: impl FnOnce(Option<u64>) -> Option<T>,
+) -> Option<T> {
+    // A fresh read would consume copies made since the last poll without dispatching them.
+    start(tracker.settled_seq())
+}
+
 /// Returns `true` when `types` contains both `com.microsoft.Link-Source` and
 /// `com.microsoft.ObjectLink`, signaling a deferred Word link object whose image promise
 /// must not be materialized eagerly.
@@ -509,13 +518,12 @@ impl ClipboardBackend for MacosClipboardBackend {
 
                     loop {
                         if main_timer.is_none() && appkit::is_appkit_main_runloop_active() {
-                            let baseline =
-                                appkit::general_pasteboard_change_count().or(initial_count);
                             let timer_wakeup = Arc::clone(&worker_wakeup);
-                            main_timer =
+                            main_timer = install_change_timer(&tracker, |baseline| {
                                 appkit::MacosPasteboardChangeTimer::start(baseline, move |count| {
                                     timer_wakeup.notify_change(count)
-                                });
+                                })
+                            });
                         }
 
                         let candidate = if main_timer.is_some() {
@@ -629,6 +637,59 @@ mod tests {
         assert!(wakeup.is_stopped());
         assert_eq!(stop_worker.join().ok(), Some(WatcherWakeOutcome::Stopped));
         assert!(!wakeup.wait_coalesce(2_000));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn timer_install_preserves_unsettled_changes_and_filters_once() {
+        use crate::ffi::objc_abi::{PASTEBOARD_COUNT_UNSET, step_pasteboard_poll_cadence};
+        use ClipboardCaptureOutcome::{Captured, RetryableFailure, SkippedByPolicy};
+        let initial = Some(100);
+        let mut tracker = ClipboardSequenceTracker::new(initial, MACOS_CAPTURE_ATTEMPTS);
+        let mut accepted = Vec::new();
+        for (seq, outcome) in [
+            (101, Captured),
+            (102, SkippedByPolicy),
+            (103, SkippedByPolicy),
+            (104, Captured),
+        ] {
+            // One failed installation and a polling read during the transition.
+            assert!(install_change_timer(&tracker, |_| None::<u64>).is_none());
+            if seq == 104 {
+                tracker.record_outcome(Some(seq), Some(seq), RetryableFailure);
+            }
+            let installed = install_change_timer(&tracker, |baseline| baseline);
+            let first = step_pasteboard_poll_cadence(
+                installed.unwrap_or(PASTEBOARD_COUNT_UNSET),
+                seq,
+                100,
+                0,
+                false,
+            );
+            assert!(first.changed, "missed sequence {seq}");
+            let mut reads = 0;
+            for _ in 0..2 {
+                capture_pasteboard_change(
+                    &mut tracker,
+                    Some(seq),
+                    || {
+                        reads += 1;
+                        if outcome == Captured {
+                            accepted.push(seq);
+                        }
+                        (outcome, Some(seq))
+                    },
+                    || Some(seq),
+                );
+            }
+            assert_eq!(reads, 1);
+            assert_eq!(tracker.settled_seq(), Some(seq));
+            assert_eq!(
+                install_change_timer(&tracker, |baseline| baseline),
+                Some(seq)
+            );
+        }
+        assert_eq!(accepted, [101, 104]);
     }
 
     #[test]
