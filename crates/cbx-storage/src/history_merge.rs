@@ -921,7 +921,8 @@ impl ClipRepo<'_> {
             return Ok(None);
         };
         if let Some(bytes) = inline_opt {
-            return Ok(Some(String::from_utf8_lossy(&bytes).into_owned()));
+            let decoded = crate::compress::decode_inline_data(bytes);
+            return Ok(Some(String::from_utf8_lossy(&decoded).into_owned()));
         }
         if let Some(hash) = blob_opt
             && let Some((prefetched_id, prefetched_hash, plain)) = prefetched_plain

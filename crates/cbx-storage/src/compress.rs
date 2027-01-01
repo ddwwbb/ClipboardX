@@ -165,6 +165,55 @@ pub fn decompress_lz77(frame: &[u8]) -> Result<Vec<u8>, StorageError> {
     Ok(out)
 }
 
+/// Magic prefix for in-place compressed `item_formats.inline_data` payloads.
+const INLINE_COMP_MAGIC: &[u8; 4] = b"CXIZ";
+const INLINE_FLAG_RAW_ESCAPED: u8 = 0x00;
+const INLINE_FLAG_LZ77: u8 = 0x01;
+const INLINE_COMPRESS_MIN_BYTES: usize = 1024;
+const INLINE_COMPRESS_MIN_SAVINGS: usize = 64;
+
+/// Compresses eligible `item_formats.inline_data` payloads in-place using the zero-dependency
+/// LZ77 codec (`CXIZ\x01...`), escaping literal `CXIZ` prefixes (`CXIZ\x00...`) so encoding is
+/// collision-free and backwards-compatible with uncompressed historical rows.
+pub(crate) fn encode_inline_data(raw: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    if raw.len() >= INLINE_COMPRESS_MIN_BYTES
+        && !is_likely_precompressed(raw)
+        && let Some(compressed) = compress_lz77(raw)
+        && compressed.len() + INLINE_COMP_MAGIC.len() + 1 + INLINE_COMPRESS_MIN_SAVINGS <= raw.len()
+    {
+        let mut out = Vec::with_capacity(INLINE_COMP_MAGIC.len() + 1 + compressed.len());
+        out.extend_from_slice(INLINE_COMP_MAGIC);
+        out.push(INLINE_FLAG_LZ77);
+        out.extend_from_slice(&compressed);
+        return std::borrow::Cow::Owned(out);
+    }
+    if raw.starts_with(INLINE_COMP_MAGIC) {
+        let mut out = Vec::with_capacity(INLINE_COMP_MAGIC.len() + 1 + raw.len());
+        out.extend_from_slice(INLINE_COMP_MAGIC);
+        out.push(INLINE_FLAG_RAW_ESCAPED);
+        out.extend_from_slice(raw);
+        return std::borrow::Cow::Owned(out);
+    }
+    std::borrow::Cow::Borrowed(raw)
+}
+
+/// Transparently decodes an `item_formats.inline_data` value written by [`encode_inline_data`] or
+/// an older uncompressed writer.
+pub(crate) fn decode_inline_data(stored: Vec<u8>) -> Vec<u8> {
+    if stored.len() > INLINE_COMP_MAGIC.len() && stored.starts_with(INLINE_COMP_MAGIC) {
+        match stored[INLINE_COMP_MAGIC.len()] {
+            INLINE_FLAG_RAW_ESCAPED => return stored[INLINE_COMP_MAGIC.len() + 1..].to_vec(),
+            INLINE_FLAG_LZ77 => {
+                if let Ok(plain) = decompress_lz77(&stored[INLINE_COMP_MAGIC.len() + 1..]) {
+                    return plain;
+                }
+            }
+            _ => {}
+        }
+    }
+    stored
+}
+
 /// Returns `true` when `bytes` starts with an already-compressed binary format magic header.
 pub fn is_likely_precompressed(bytes: &[u8]) -> bool {
     bytes.starts_with(b"\x89PNG\r\n\x1A\n")
@@ -201,6 +250,35 @@ mod tests {
     use super::*;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn inline_data_codec_compresses_html_and_escapes_literal_magic_losslessly() -> TestResult {
+        let html = format!(
+            "<div class=\"clip\">{}</div>",
+            "<p><span>ClipboardX HTML inline compression test</span></p>".repeat(60)
+        );
+        let encoded = encode_inline_data(html.as_bytes());
+        assert!(encoded.starts_with(INLINE_COMP_MAGIC));
+        assert!(
+            encoded.len() < html.len() / 4,
+            "expected >75% inline HTML savings: {} -> {}",
+            html.len(),
+            encoded.len()
+        );
+        assert_eq!(decode_inline_data(encoded.into_owned()), html.as_bytes());
+
+        // Small text stays untouched without frame overhead.
+        let small = b"short plain text";
+        let small_enc = encode_inline_data(small);
+        assert_eq!(small_enc.as_ref(), small);
+        assert_eq!(decode_inline_data(small_enc.into_owned()), small);
+
+        // Literal `CXIZ` prefix survives roundtrip collision-free.
+        let literal = b"CXIZ\x01literal-user-text";
+        let esc = encode_inline_data(literal);
+        assert_eq!(decode_inline_data(esc.into_owned()), literal);
+        Ok(())
+    }
 
     #[test]
     fn lz77_roundtrips_repetitive_json_and_shrinks_significantly() -> TestResult {

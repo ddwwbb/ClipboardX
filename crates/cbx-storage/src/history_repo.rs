@@ -1218,6 +1218,12 @@ pub(crate) fn tombstone_item_tx(
              pinyin_index = '',
              ocr_text = '',
              meta_json = '{}',
+             source_app_name = NULL,
+             source_app_id = NULL,
+             use_count = 0,
+             paste_count = 0,
+             last_pasted_at = NULL,
+             paste_apps_json = '{}',
              byte_size = 0,
              hlc_clock = ?3
          WHERE id = ?4",

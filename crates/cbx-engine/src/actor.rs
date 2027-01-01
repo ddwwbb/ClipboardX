@@ -979,6 +979,10 @@ impl CoreEngineActor {
         let _ = self.exec_val(|e| e.checkpoint_wal_passive());
     }
 
+    pub fn maintain_storage_when_idle(&self, local_only: bool) {
+        let _ = self.exec_val(move |e| e.maintain_storage_when_idle(local_only));
+    }
+
     /// Requests a synchronous `WAL TRUNCATE` checkpoint on the priority control channel with
     /// a bounded `1500ms` timeout so OS shutdown hooks never block behind queued background work.
     pub fn checkpoint_wal_truncate(&self) {

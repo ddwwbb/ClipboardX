@@ -691,3 +691,46 @@ fn counterexample_reclaim_disk_space_surfaces_busy_wal_checkpoint_while_reader_a
 
     Ok(())
 }
+
+#[test]
+fn reclaim_disk_space_shrinks_fragmented_db_and_local_purge_preserves_oplog_anchor() -> TestResult {
+    let dir = TempDirGuard::new("reclaim_vacuum_and_purge")?;
+    let db_path = dir.path.join("history.db");
+    let blobs = Arc::new(BlobStore::new(dir.path.join("blobs"))?);
+    let store = HistoryStore::open(&db_path, blobs)?;
+
+    let mut ids = Vec::new();
+    for i in 0..80 {
+        let payload = format!("clip-{i}-{}", "payload-".repeat(250));
+        let id = store
+            .clips()
+            .upsert_item(&make_text_record(&payload, 1_700_000_000_000 + i * 1000))?;
+        ids.push(id);
+    }
+    store.checkpoint_wal_truncate();
+    let full_size = fs::metadata(&db_path)?.len();
+
+    for id in &ids[..75] {
+        store.clips().delete_item(*id)?;
+    }
+    let before_seq = store.sync_oplog().latest_sync_sequence()?;
+    let (purged_tombstones, purged_oplog) = store.purge_local_tombstones_and_oplog(0)?;
+    assert_eq!(purged_tombstones, 75);
+    assert!(purged_oplog > 0, "expected historical oplog rows trimmed");
+    assert_eq!(
+        store.sync_oplog().latest_sync_sequence()?,
+        before_seq,
+        "latest sync_oplog anchor row must be preserved so seq never regresses"
+    );
+
+    let outcome = store.reclaim_disk_space()?;
+    assert!(!outcome.wal_checkpoint_busy);
+    let (_pages, freelist_after) = store.sqlite_page_stats()?;
+    assert_eq!(freelist_after, 0, "reclaim_disk_space must drain freelist");
+    let shrunk_size = fs::metadata(&db_path)?.len();
+    assert!(
+        shrunk_size < full_size / 2,
+        "expected history.db to shrink substantially after VACUUM: {full_size} -> {shrunk_size}"
+    );
+    Ok(())
+}

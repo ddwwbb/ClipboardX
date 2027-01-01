@@ -633,7 +633,9 @@ fn load_canonical_formats_by_ids_conn(
                         tier: FormatTier::Canonical,
                         os_kind: None,
                         format_name: r.get(1)?,
-                        inline_data: r.get(2)?,
+                        inline_data: r
+                            .get::<_, Option<Vec<u8>>>(2)?
+                            .map(crate::compress::decode_inline_data),
                         blob_hash: r.get(3)?,
                         byte_size: r.get::<_, i64>(4)?.max(0) as u64,
                     },

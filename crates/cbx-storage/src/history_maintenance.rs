@@ -80,17 +80,78 @@ impl HistoryStore {
 
     /// Reclaims freed SQLite pages, checkpoints and truncates the WAL journal while surfacing
     /// whether an active reader blocked truncation (`busy != 0`), and shrinks SQLite heap memory.
+    ///
+    /// When no reader blocks checkpointing, upgrades legacy `auto_vacuum != INCREMENTAL` databases
+    /// or heavily fragmented databases (`freelist >= 128` and `>= 20%` of pages) via full `VACUUM`;
+    /// otherwise steps `PRAGMA incremental_vacuum(256)` until no further tail pages can be freed.
     pub fn reclaim_disk_space(&self) -> Result<cbx_domain::DiskReclaimOutcome, StorageError> {
         let conn = self.lock_conn()?;
-        conn.execute_batch("PRAGMA incremental_vacuum;")
-            .map_err(|err| StorageError::database(format!("incremental_vacuum failed: {err}")))?;
-        let (busy, log_frames, checkpointed_frames): (i64, i64, i64) = conn
+        let (mut busy, mut log_frames, mut checkpointed_frames): (i64, i64, i64) = conn
             .query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })
             .map_err(|err| {
                 StorageError::database(format!("wal_checkpoint(TRUNCATE) failed: {err}"))
             })?;
+
+        if busy == 0 {
+            let auto_vacuum: i64 = conn
+                .query_row("PRAGMA auto_vacuum;", [], |row| row.get(0))
+                .unwrap_or(0);
+            let page_count: i64 = conn
+                .query_row("PRAGMA page_count;", [], |row| row.get(0))
+                .unwrap_or(0);
+            let freelist_before: i64 = conn
+                .query_row("PRAGMA freelist_count;", [], |row| row.get(0))
+                .unwrap_or(0);
+
+            let needs_full_vacuum = (auto_vacuum != 2 && freelist_before > 0)
+                || (freelist_before >= 128 && freelist_before.saturating_mul(5) >= page_count);
+            let mut vacuumed = false;
+            if needs_full_vacuum {
+                let _ = conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;");
+                match conn.execute_batch("VACUUM;") {
+                    Ok(()) => vacuumed = true,
+                    Err(err) => {
+                        tracing::warn!(
+                            error = %err,
+                            freelist_before,
+                            page_count,
+                            "full VACUUM deferred; falling back to incremental_vacuum"
+                        );
+                    }
+                }
+            }
+
+            if !vacuumed && freelist_before > 0 {
+                let mut prev = freelist_before;
+                for _ in 0..64 {
+                    if let Ok(mut stmt) = conn.prepare("PRAGMA incremental_vacuum(256);") {
+                        let _ = stmt.query_map([], |_| Ok(())).map(|rows| for _ in rows {});
+                    }
+                    let after: i64 = conn
+                        .query_row("PRAGMA freelist_count;", [], |row| row.get(0))
+                        .unwrap_or(0);
+                    if after == 0 || after >= prev {
+                        break;
+                    }
+                    prev = after;
+                }
+            }
+
+            if (vacuumed || freelist_before > 0)
+                && let Ok((b2, l2, c2)) = conn.query_row::<(i64, i64, i64), _, _>(
+                    "PRAGMA wal_checkpoint(TRUNCATE);",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+            {
+                busy = b2;
+                log_frames = l2;
+                checkpointed_frames = c2;
+            }
+        }
+
         conn.execute_batch("PRAGMA shrink_memory;")
             .map_err(|err| StorageError::database(format!("shrink_memory failed: {err}")))?;
         let outcome = cbx_domain::DiskReclaimOutcome {
@@ -106,6 +167,63 @@ impl HistoryStore {
             );
         }
         Ok(outcome)
+    }
+
+    /// Physically deletes aged `'tombstone'` rows and trims historical `sync_oplog` rows for
+    /// local-only (WebDAV-disabled) installations while preserving the latest `sync_oplog` row as
+    /// a monotonic `seq` / `hlc_clock` anchor. Returns `(purged_tombstones, purged_oplog_rows)`.
+    pub fn purge_local_tombstones_and_oplog(
+        &self,
+        retention_days: u32,
+    ) -> Result<(u64, u64), StorageError> {
+        let now_ms = current_unix_ms();
+        let cutoff_ms = now_ms.saturating_sub(i64::from(retention_days) * 86_400_000);
+        let mut conn = self.lock_conn()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|err| {
+                StorageError::database(format!("purge_local_tombstones_and_oplog tx failed: {err}"))
+            })?;
+        let purged_tombstones = tx
+            .execute(
+                "DELETE FROM clip_items
+                 WHERE lifecycle_state = 'tombstone'
+                   AND COALESCE(deleted_at, updated_at) <= ?1",
+                params![cutoff_ms],
+            )
+            .map_err(|err| StorageError::database(format!("purge aged tombstones failed: {err}")))?
+            as u64;
+        // Retain the highest-seq row so `MAX(seq)` and `MAX(hlc_clock)` never regress on reopen.
+        let purged_oplog = tx
+            .execute(
+                "DELETE FROM sync_oplog
+                 WHERE created_at <= ?1
+                   AND seq < COALESCE((SELECT MAX(seq) FROM sync_oplog), 0)",
+                params![cutoff_ms],
+            )
+            .map_err(|err| StorageError::database(format!("purge aged sync_oplog failed: {err}")))?
+            as u64;
+        tx.commit().map_err(|err| {
+            StorageError::database(format!(
+                "commit purge_local_tombstones_and_oplog failed: {err}"
+            ))
+        })?;
+        Ok((purged_tombstones, purged_oplog))
+    }
+
+    /// Returns `(page_count, freelist_count)` for maintenance fragmentation checks.
+    pub fn sqlite_page_stats(&self) -> Result<(u64, u64), StorageError> {
+        let conn = self.lock_conn()?;
+        let page_count: i64 = conn
+            .query_row("PRAGMA page_count;", [], |row| row.get(0))
+            .map_err(|err| StorageError::database(format!("query page_count failed: {err}")))?;
+        let freelist_count: i64 = conn
+            .query_row("PRAGMA freelist_count;", [], |row| row.get(0))
+            .map_err(|err| StorageError::database(format!("query freelist_count failed: {err}")))?;
+        Ok((
+            u64::try_from(page_count.max(0)).unwrap_or(0),
+            u64::try_from(freelist_count.max(0)).unwrap_or(0),
+        ))
     }
 
     pub(crate) fn tombstone_targets_tx(

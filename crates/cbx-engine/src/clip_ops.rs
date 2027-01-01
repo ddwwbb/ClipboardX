@@ -969,4 +969,115 @@ mod tests {
         let _ = fs::remove_dir_all(dir);
         Ok(())
     }
+
+    #[test]
+    fn redundant_image_and_text_native_formats_and_ephemeral_tokens_are_filtered() -> TestResult {
+        let (dir, store) = make_test_store("native_filter")?;
+        let cfg = AppConfig::default();
+
+        // 1. Image clip drops duplicate native PNG/TIFF and ephemeral Chromium/PixPin metadata,
+        //    while keeping distinct custom formats.
+        let png = include_bytes!("../../../assets/brand/tray_icon_64.png").to_vec();
+        let img_id = ingest_event(
+            &store,
+            CapturedClipboardEvent {
+                payload: ClipboardPayload::Image {
+                    png_bytes: png.clone(),
+                    width: 64,
+                    height: 64,
+                },
+                native_formats: vec![
+                    CapturedNativeFormat {
+                        os_kind: OsKind::MacOs,
+                        format_name: "Apple PNG pasteboard type".to_owned(),
+                        bytes: png.clone(),
+                    },
+                    CapturedNativeFormat {
+                        os_kind: OsKind::MacOs,
+                        format_name: "com.trolltech.anymime.image--png".to_owned(),
+                        bytes: png.clone(),
+                    },
+                    CapturedNativeFormat {
+                        os_kind: OsKind::MacOs,
+                        format_name: "com.trolltech.anymime.PixPinData".to_owned(),
+                        bytes: vec![1, 2, 3, 4],
+                    },
+                    CapturedNativeFormat {
+                        os_kind: OsKind::MacOs,
+                        format_name: "org.chromium.internal.source-rfh-token".to_owned(),
+                        bytes: vec![9; 24],
+                    },
+                    CapturedNativeFormat {
+                        os_kind: OsKind::MacOs,
+                        format_name: "com.example.vector-annotation".to_owned(),
+                        bytes: b"vector-meta".to_vec(),
+                    },
+                ],
+                source_app_name: Some("PixPin".to_owned()),
+                source_app_id: None,
+                source_window_title: None,
+                captured_at_ms: 1_000,
+            },
+            &cfg,
+        )?
+        .ok_or("expected image clip")?;
+
+        let img_batch = store
+            .clips()
+            .load_write_batch(img_id, false, Some(OsKind::MacOs))?;
+        assert_eq!(img_batch.native_formats.len(), 1);
+        assert_eq!(
+            img_batch.native_formats[0].format_name,
+            "com.example.vector-annotation"
+        );
+
+        // 2. RichText drops byte-identical plain/html native mirrors while preserving unique ones.
+        let html = "<p>hello clipboardx</p>".to_owned();
+        let plain = "hello clipboardx".to_owned();
+        let rich_id = ingest_event(
+            &store,
+            CapturedClipboardEvent {
+                payload: ClipboardPayload::RichText {
+                    plain: plain.clone(),
+                    html: Some(html.clone()),
+                    rtf: None,
+                },
+                native_formats: vec![
+                    CapturedNativeFormat {
+                        os_kind: OsKind::MacOs,
+                        format_name: "public.utf8-plain-text".to_owned(),
+                        bytes: plain.into_bytes(),
+                    },
+                    CapturedNativeFormat {
+                        os_kind: OsKind::MacOs,
+                        format_name: "public.html".to_owned(),
+                        bytes: html.into_bytes(),
+                    },
+                    CapturedNativeFormat {
+                        os_kind: OsKind::MacOs,
+                        format_name: "com.apple.webarchive".to_owned(),
+                        bytes: b"bplist-archive".to_vec(),
+                    },
+                ],
+                source_app_name: Some("Safari".to_owned()),
+                source_app_id: None,
+                source_window_title: None,
+                captured_at_ms: 2_000,
+            },
+            &cfg,
+        )?
+        .ok_or("expected rich clip")?;
+
+        let rich_batch = store
+            .clips()
+            .load_write_batch(rich_id, false, Some(OsKind::MacOs))?;
+        assert_eq!(rich_batch.native_formats.len(), 1);
+        assert_eq!(
+            rich_batch.native_formats[0].format_name,
+            "com.apple.webarchive"
+        );
+
+        let _ = fs::remove_dir_all(dir);
+        Ok(())
+    }
 }

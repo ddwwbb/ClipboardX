@@ -10,9 +10,9 @@ use cbx_domain::{ClipboardXError, StorageError};
 use cbx_storage::sha256_hex;
 
 /// Maximum number of staged `.png` files retained in `paste_staging/` during pruning.
-pub const DEFAULT_IMAGE_STAGING_MAX_FILES: usize = 32;
-/// Maximum cumulative byte budget for `paste_staging/` (`128 MiB`).
-pub const DEFAULT_IMAGE_STAGING_MAX_BYTES: u64 = 128 * 1024 * 1024;
+pub const DEFAULT_IMAGE_STAGING_MAX_FILES: usize = 16;
+/// Maximum cumulative byte budget for `paste_staging/` (`48 MiB`).
+pub const DEFAULT_IMAGE_STAGING_MAX_BYTES: u64 = 48 * 1024 * 1024;
 /// Minimum age (`10 minutes`) before an existing staged `.png` is eligible for budget eviction,
 /// preventing premature deletion while a user is actively pasting into file managers.
 pub const DEFAULT_IMAGE_STAGING_MIN_AGE_SECS: u64 = 600;

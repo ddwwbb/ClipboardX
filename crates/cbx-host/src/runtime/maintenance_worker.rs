@@ -397,7 +397,9 @@ fn run_maintenance_loop(deps: MaintenanceDeps, wake_rx: Receiver<MaintenanceSign
                     }
                     if reason == RetentionPruneReason::PeriodicMaintenance {
                         let _ = prune_transient_disk_caches(&data_dir, &data_dir.join("updates"));
-                        engine.checkpoint_wal_passive();
+                        let local_only = !cfg_now.local.webdav_sync_enabled
+                            && cfg_now.local.webdav_endpoint_url.trim().is_empty();
+                        engine.maintain_storage_when_idle(local_only);
                         platform.system.trim_allocator_caches();
                     }
                 }

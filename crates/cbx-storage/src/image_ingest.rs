@@ -24,7 +24,7 @@ pub(crate) fn encode_thumbnail_png(img: image::DynamicImage) -> Result<Vec<u8>, 
     let (w, h) = rgba.dimensions();
     let mut out = Vec::new();
     let encoder =
-        PngEncoder::new_with_quality(&mut out, CompressionType::Fast, PngFilterType::NoFilter);
+        PngEncoder::new_with_quality(&mut out, CompressionType::Default, PngFilterType::Adaptive);
     encoder.write_image(rgba.as_raw(), w, h, image::ExtendedColorType::Rgba8)?;
     out.shrink_to_fit();
     Ok(out)

@@ -131,12 +131,16 @@ fn insert_item_formats_tx(
         .map_err(|err| StorageError::database(format!("prepare item_formats insert: {err}")))?;
 
     for (idx, fmt) in formats.iter().enumerate() {
+        let encoded_inline = fmt
+            .inline_data
+            .as_deref()
+            .map(crate::compress::encode_inline_data);
         stmt.execute(params![
             item_id,
             fmt.tier.as_str(),
             fmt.os_kind.map(OsKind::as_code),
             fmt.format_name,
-            fmt.inline_data,
+            encoded_inline.as_deref(),
             fmt.blob_hash,
             fmt.byte_size as i64,
             base_order + (idx as i64),
@@ -233,7 +237,9 @@ fn load_stored_format_rows_conn(
             let tier_raw: String = row.get(0)?;
             let os_raw: Option<String> = row.get(1)?;
             let format_name: String = row.get(2)?;
-            let inline_data: Option<Vec<u8>> = row.get(3)?;
+            let inline_data: Option<Vec<u8>> = row
+                .get::<_, Option<Vec<u8>>>(3)?
+                .map(crate::compress::decode_inline_data);
             let blob_hash: Option<String> = row.get(4)?;
             let byte_size: i64 = row.get(5)?;
             Ok(StoredFormatRow {
