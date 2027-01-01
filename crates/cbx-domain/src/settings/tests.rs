@@ -1,6 +1,44 @@
 use super::*;
 
 #[test]
+fn tray_preferences_load_legacy_defaults_and_round_trip_independently() {
+    let mut cfg: AppConfig = toml::from_str("show_tray_icon = true").unwrap();
+    assert_eq!(cfg.portable.tray_icon_style, TrayIconStyle::Native);
+    assert_eq!(cfg.portable.tray_feedback, TrayFeedback::Light);
+    for style in [
+        TrayIconStyle::Native,
+        TrayIconStyle::Official,
+        TrayIconStyle::Color,
+        TrayIconStyle::Theme,
+    ] {
+        for feedback in [TrayFeedback::Light, TrayFeedback::Bounce, TrayFeedback::Off] {
+            cfg.portable.tray_icon_style = style;
+            cfg.portable.tray_feedback = feedback;
+            let loaded: AppConfig = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
+            assert_eq!(loaded.portable.tray_icon_style, style);
+            assert_eq!(loaded.portable.tray_feedback, feedback);
+        }
+    }
+}
+
+#[test]
+fn panel_blur_defaults_on_but_keeps_an_explicit_opt_out() {
+    assert!(AppConfig::default().portable.window_vibrancy);
+    assert!(
+        toml::from_str::<AppConfig>("")
+            .unwrap()
+            .portable
+            .window_vibrancy
+    );
+    assert!(
+        !toml::from_str::<AppConfig>("window_vibrancy = false")
+            .unwrap()
+            .portable
+            .window_vibrancy
+    );
+}
+
+#[test]
 fn default_config_is_valid_and_capability_aware() {
     let cfg = AppConfig::default();
     assert_eq!(cfg.portable.toggle_hotkey, "Ctrl+`");
@@ -28,7 +66,16 @@ fn default_config_is_valid_and_capability_aware() {
     assert_eq!(cfg.portable.auto_expire_otp_seconds, 0);
     assert_eq!(AppConfig::preset_password_manager_blacklist().len(), 11);
     assert_eq!(cfg.portable.ui_scale_percent, 100);
-    assert_eq!(cfg.portable.list_item_style, ListItemStyle::DefaultTwoLine);
+    assert_eq!(
+        cfg.portable.list_item_style,
+        ListItemStyle::ClassicBadgeTwoLine
+    );
+    let explicit: AppConfig =
+        toml::from_str(r#"list_item_style = "default_two_line""#).expect("saved row style");
+    assert_eq!(
+        explicit.portable.list_item_style,
+        ListItemStyle::DefaultTwoLine
+    );
     assert_eq!(cfg.portable.capsule_collapse_delay_ms, 0);
     assert_eq!(
         cfg.portable.ocr_language_strategy,
@@ -53,6 +100,10 @@ fn empty_toml_deserializes_with_privacy_protections_enabled_by_default() {
     assert!(parsed.portable.ignore_regex_rules.is_empty());
     assert!(parsed.portable.app_blacklist.is_empty());
     assert_eq!(parsed.portable.auto_expire_otp_seconds, 0);
+    assert_eq!(
+        parsed.portable.list_item_style,
+        ListItemStyle::ClassicBadgeTwoLine
+    );
 
     let partial = r#"locale = "en-US""#;
     let parsed_partial: AppConfig = toml::from_str(partial).unwrap_or_default();
@@ -494,8 +545,22 @@ fn screen_center_popup_position_and_follow_cursor_monitor_roundtrip_and_preserve
     for os in [OsKind::Windows, OsKind::MacOs, OsKind::Linux] {
         let cfg = AppConfig::default_for_os(os);
         assert!(cfg.portable.follow_cursor_monitor);
-        assert_eq!(cfg.portable.popup_position, WindowPopupPosition::AutoEdge);
+        assert_eq!(
+            cfg.portable.popup_position,
+            WindowPopupPosition::FollowCursor
+        );
     }
+    let missing: AppConfig = toml::from_str("").expect("missing position");
+    assert_eq!(
+        missing.portable.popup_position,
+        WindowPopupPosition::FollowCursor
+    );
+    let explicit_edge: AppConfig =
+        toml::from_str(r#"popup_position = "auto_edge""#).expect("explicit edge");
+    assert_eq!(
+        explicit_edge.portable.popup_position,
+        WindowPopupPosition::AutoEdge
+    );
     // Legacy TOML without `follow_cursor_monitor` defaults to `true`.
     let legacy: AppConfig =
         toml::from_str("popup_position = \"remember_last\"").unwrap_or_default();

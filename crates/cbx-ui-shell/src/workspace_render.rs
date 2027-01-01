@@ -52,6 +52,32 @@ impl Render for AppWorkspaceView {
             }
         };
 
+        let vibrancy_active = !is_capsule_mode
+            && morph_sample.is_none()
+            && self
+                .ports
+                .config()
+                .snapshot_config()
+                .portable
+                .window_vibrancy;
+        let requested = vibrancy_active && self.platform.window_frame.supports_panel_blur();
+        if requested != self.applied_vibrancy {
+            use gpui_kit::WindowBackgroundAppearance;
+            if requested {
+                window.set_background_appearance(WindowBackgroundAppearance::Blurred);
+                self.applied_vibrancy = self
+                    .platform
+                    .window_frame
+                    .clip_panel_blur(LayoutSpec::WINDOW_RADIUS, window_shadow_margin());
+            } else {
+                self.applied_vibrancy = false;
+            }
+            if !self.applied_vibrancy {
+                window.set_background_appearance(WindowBackgroundAppearance::Transparent);
+            }
+        }
+        let vibrancy_active = self.applied_vibrancy;
+
         let blended_glass = capsule_liquid_glass_style_blended(
             &palette,
             is_capsule_mode && self.is_pointer_over,
@@ -59,8 +85,18 @@ impl Render for AppWorkspaceView {
             motion.capsule_pulse_strength,
             motion.capsule_glass_blend,
         );
-        let shell_bg = blended_glass.bg;
-        let shell_shadows = blended_glass.shadows;
+        let shell_bg = if vibrancy_active {
+            gpui_kit::transparent_black().into()
+        } else {
+            blended_glass.bg
+        };
+        // GPUI outer shadows also paint the entire interior of translucent quads.
+        // The panel already draws its own hairline, so skip both shadow fills.
+        let shell_shadows = if vibrancy_active {
+            Vec::new()
+        } else {
+            blended_glass.shadows
+        };
 
         let resize_handles_active =
             !is_capsule_mode && locked_rect.is_none() && morph_sample.is_none();
@@ -88,13 +124,6 @@ impl Render for AppWorkspaceView {
                     }
                     this.drag.on_mouse_down(ev.position, window.scale_factor());
                     (this.on_action)(ShellAction::WakeStandby);
-                }),
-            )
-            .on_mouse_move(cx.listener(Self::handle_blind_drag_move))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    this.finish_blind_drag(window, cx);
                 }),
             )
             .child(

@@ -564,6 +564,11 @@ fn handle_captured_clipboard_event(ctx: &ClipboardWatchEventCtx, event: Captured
             if should_trim_capture {
                 platform_for_watch.system.trim_allocator_caches();
             }
+            if cfg_snap.portable.show_tray_icon
+                && cfg_snap.portable.tray_feedback != cbx_domain::TrayFeedback::Off
+            {
+                platform_for_watch.desktop.pulse_tray_on_capture();
+            }
             if cfg_snap.portable.sound_on_copy {
                 platform_for_watch
                     .system

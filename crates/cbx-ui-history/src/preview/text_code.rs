@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use cbx_content::QueryHighlightMatcher;
 use cbx_content::SyntaxTokenKind;
-use cbx_domain::{ClipItem, ClipKind};
+use cbx_domain::{ClipItem, ClipKind, DsType};
 use cbx_ui_primitives::{
     SelectableTextSpec, ThemePalette, fpx, mono_font_family, render_selectable_text_box, spx,
     ui_font_family,
@@ -218,7 +218,7 @@ pub(super) fn render_plain_text_main(
                         "preview-plain-selectable",
                         textarea,
                         SelectableTextSpec {
-                            font_px: fpx(ui_scale, font_scale, 11.5),
+                            font_px: fpx(ui_scale, font_scale, DsType::BODY_PX),
                             line_px: fpx(ui_scale, font_scale, 17.5),
                             font_family: ui_font_family().into(),
                             text_color: palette.text_primary,
@@ -236,7 +236,7 @@ pub(super) fn render_plain_text_main(
                     .min_h_0()
                     .w_full()
                     .overflow_y_scroll()
-                    .text_size(px(fpx(ui_scale, font_scale, 11.5)))
+                    .text_size(px(fpx(ui_scale, font_scale, DsType::BODY_PX)))
                     .line_height(px(fpx(ui_scale, font_scale, 17.5)))
                     .text_color(palette.text_primary)
                     .child(if highlights.is_empty() {

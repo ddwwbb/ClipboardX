@@ -92,8 +92,30 @@ pub trait WindowFrameBackend: Send + Sync {
             .set_main_max_visual_size_logical(max_logical_w, max_logical_h);
     }
 
+    /// Capture the initiating pointer event while it is still current. Run only after
+    /// the drag threshold is crossed, on the UI thread.
+    fn prepare_window_drag(&self) -> Option<Box<dyn FnOnce()>> {
+        None
+    }
+
     /// Initiates an OS-native borderless window drag on the currently active window.
     fn begin_native_window_drag(&self) {}
+
+    /// Returns `true` when interactive blind-drag moves should hand off to
+    /// [`Self::begin_native_window_drag`] instead of per-event manual reposition calls.
+    fn prefers_native_window_drag(&self) -> bool {
+        false
+    }
+
+    /// Whether toolkit blur can be clipped inside this platform's custom shadow.
+    fn supports_panel_blur(&self) -> bool {
+        false
+    }
+
+    /// Inset and round the toolkit-owned backdrop in logical points.
+    fn clip_panel_blur(&self, _radius: f32, _margin: f32) -> bool {
+        false
+    }
 
     /// Initiates an OS-native borderless window resize from the specified edge or corner.
     fn begin_native_window_resize(&self, _edge: WindowResizeEdge) {}

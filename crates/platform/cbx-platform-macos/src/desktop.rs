@@ -132,6 +132,7 @@ impl TrayController for MacosTrayController {
 #[cfg(target_os = "macos")]
 impl Drop for MacosTrayController {
     fn drop(&mut self) {
+        crate::ffi::status_item::register(None);
         tray_icon::TrayIconEvent::set_event_handler(None::<fn(tray_icon::TrayIconEvent)>);
         tray_icon::menu::MenuEvent::set_event_handler(None::<fn(tray_icon::menu::MenuEvent)>);
         if let Ok(mut slot) = self.wakeup.lock() {
@@ -189,6 +190,21 @@ impl DesktopBackend for MacosDesktopBackend {
     }
 
     #[cfg(target_os = "macos")]
+    fn pulse_tray_on_capture(&self) {
+        crate::ffi::status_item::pulse();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn sync_tray_style(
+        &self,
+        style: cbx_domain::TrayIconStyle,
+        feedback: cbx_domain::TrayFeedback,
+        colors: cbx_domain::TrayColors,
+    ) {
+        crate::ffi::status_item::sync(style, feedback, colors);
+    }
+
+    #[cfg(target_os = "macos")]
     fn create_tray(
         &self,
         initial_labels: &NativeTrayLabels,
@@ -243,7 +259,7 @@ impl DesktopBackend for MacosDesktopBackend {
             .with_menu_on_right_click(true)
             .build()
             .map_err(|err| PlatformError::tray(format!("create tray icon failed: {err}")))?;
-        if !crate::ffi::appkit::install_status_template(&tray, TRAY_RGBA) {
+        if !crate::ffi::appkit::install_status_image(&tray, TRAY_RGBA, true) {
             return Err(PlatformError::tray(
                 "cannot install status item template".to_owned(),
             ));
@@ -273,7 +289,7 @@ impl DesktopBackend for MacosDesktopBackend {
                 button_state,
                 ..
             } = ev
-                && matches!(button_state, tray_icon::MouseButtonState::Up)
+                && matches!(button_state, tray_icon::MouseButtonState::Down)
                 && matches!(button, tray_icon::MouseButton::Left)
                 && tx.send(TrayAction::ShowOrHide).is_ok()
             {
@@ -284,6 +300,7 @@ impl DesktopBackend for MacosDesktopBackend {
             }
         }));
 
+        crate::ffi::status_item::register(Some(tray.clone()));
         slot_guard.disarm();
         Ok(Box::new(MacosTrayController {
             labels: std::cell::RefCell::new(initial_labels.clone()),

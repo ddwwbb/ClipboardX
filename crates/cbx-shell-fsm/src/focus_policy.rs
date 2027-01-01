@@ -291,6 +291,11 @@ impl ShellFocusPolicy {
         self.last_window_focused
     }
 
+    /// The panel lost focus and is waiting for its automatic dismissal deadline.
+    pub const fn blur_pending(&self) -> bool {
+        self.blur_started_at.is_some()
+    }
+
     /// Instant of the wake-up the shell should currently have armed.
     pub const fn pending_wake(&self) -> Option<Instant> {
         self.wake

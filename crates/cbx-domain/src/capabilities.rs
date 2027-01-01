@@ -751,6 +751,10 @@ impl PlatformCapabilities {
         self.session.is_wayland() && !self.auto_paste
     }
 
+    pub const fn supports_tray_styling(&self) -> bool {
+        matches!(self.session, DisplaySession::MacOsCocoa)
+    }
+
     pub const fn requires_accessibility_permission(&self) -> bool {
         matches!(self.session, DisplaySession::MacOsCocoa) && !self.accessibility_granted
     }

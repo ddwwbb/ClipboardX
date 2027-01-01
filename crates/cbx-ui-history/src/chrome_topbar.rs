@@ -6,8 +6,8 @@
 
 use cbx_domain::{DsRadius, DsType};
 use cbx_ui_primitives::{
-    AppIcon, KitIcon, app_icon, brand_app_icon, input_shield, kit_icon,
-    reset_blind_drag_click_guard, spx, was_blind_drag_consumed,
+    AppIcon, KitIcon, app_icon, input_shield, kit_icon, reset_blind_drag_click_guard, spx,
+    themed_brand_mark, was_blind_drag_consumed,
 };
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::*;
@@ -34,7 +34,7 @@ fn should_show_toolbox_indicator_dot(
 }
 
 impl HistoryPanel {
-    pub(super) fn render_brand_pin_slot(
+    pub(crate) fn render_brand_pin_slot(
         &self,
         ctx: &PanelChromeCtx<'_>,
         tooltip_ctx: TopbarTooltipContext,
@@ -43,7 +43,7 @@ impl HistoryPanel {
         let palette = ctx.palette;
         let ui_scale = ctx.ui_scale;
         let brand_sz = spx(ui_scale, 26.0);
-        let ctrl_r = spx(ui_scale, DsRadius::CONTROL);
+        let ctrl_r = brand_sz * 0.5;
         let pinned = self.window_pinned;
         let brand_hovered = self.brand_pin_hovered;
         let brand_pin_slot = attach_topbar_tooltip(
@@ -107,7 +107,7 @@ impl HistoryPanel {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(brand_app_icon(brand_sz))
+                        .child(themed_brand_mark(brand_sz, palette.accent_blue))
                         .into_any_element()
                 }),
             resolve_topbar_tooltip_spec(TopbarIconButton::BrandWindowPin, tooltip_ctx),
@@ -125,18 +125,17 @@ impl HistoryPanel {
         let palette = ctx.palette;
         let ui_scale = ctx.ui_scale;
         let bar_h = spx(ui_scale, 26.0);
-        let ctrl_r = spx(ui_scale, DsRadius::CONTROL);
-        let search_pl = spx(ui_scale, 9.0);
+        let search_pl = spx(ui_scale, 10.0);
         let search_pr = spx(ui_scale, 8.0);
         let search_gap = spx(ui_scale, 6.0);
-        let search_icon_sz = spx(ui_scale, 12.0);
-        let search_font_sz = spx(ui_scale, DsType::SUB_PX);
-        let search_line_h = spx(ui_scale, DsType::SUB_LH);
+        let search_icon_sz = spx(ui_scale, 13.0);
+        let search_font_sz = spx(ui_scale, DsType::BODY_PX);
+        let search_line_h = spx(ui_scale, DsType::BODY_LH);
         let has_query = !self.search_query.trim().is_empty();
-        let search_icon_fg = if has_query {
+        let search_icon_fg = if has_query || ctx.search_focused {
             palette.accent_blue_ink
         } else {
-            palette.text_placeholder
+            palette.text_muted
         };
         let search_box = div()
             .id("topbar-search-box")
@@ -170,8 +169,27 @@ impl HistoryPanel {
             .flex_1()
             .min_w_0()
             .h(px(bar_h))
-            .rounded(px(ctrl_r))
-            .bg(palette.bg_recessed)
+            .rounded(px(spx(ui_scale, 8.0)))
+            .bg(palette.bg_subcard)
+            .border_1()
+            .border_color(if ctx.search_focused {
+                palette.accent_blue.opacity(0.78)
+            } else if has_query {
+                palette.accent_blue.opacity(0.40)
+            } else if palette.is_dark {
+                palette.text_primary.opacity(0.09)
+            } else {
+                palette.divider_subtle.opacity(0.72)
+            })
+            .when(ctx.search_focused, |el| {
+                el.shadow(vec![gpui_kit::BoxShadow {
+                    color: palette.accent_blue.opacity(0.12),
+                    offset: gpui_kit::point(px(0.0), px(0.0)),
+                    blur_radius: px(0.0),
+                    spread_radius: px(spx(ui_scale, 2.0)),
+                    inset: false,
+                }])
+            })
             .pl(px(search_pl))
             .pr(px(search_pr))
             .flex()
@@ -227,7 +245,7 @@ impl HistoryPanel {
         let palette = ctx.palette;
         let ui_scale = ctx.ui_scale;
         let slim_visual = ctx.slim_visual;
-        let icon_sz = spx(ui_scale, 13.0);
+        let icon_sz = spx(ui_scale, 14.0);
         let q_snap = self.ports.paste().paste_queue_snapshot();
         let toolbox_has_active_tool = self.toolbox_popover_open
             || q_snap.capture_recording
@@ -238,7 +256,7 @@ impl HistoryPanel {
         let (tb_bg, tb_fg) = if toolbox_has_active_tool {
             (palette.accent_blue_soft, palette.accent_blue_ink)
         } else {
-            (palette.bg_recessed, palette.text_muted)
+            (gpui_kit::transparent_black(), palette.text_secondary)
         };
         let show_toolbox_dot = should_show_toolbox_indicator_dot(
             slim_visual,
@@ -281,26 +299,43 @@ impl HistoryPanel {
             }),
         );
 
-        let compact_btn = recessed_topbar_btn(
+        (
+            toolbox_btn,
+            self.render_compact_button(ctx, tooltip_ctx, cx),
+        )
+    }
+
+    pub(crate) fn render_compact_button(
+        &self,
+        ctx: &PanelChromeCtx<'_>,
+        tooltip_ctx: TopbarTooltipContext,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let palette = ctx.palette;
+        let box_sz = spx(ctx.ui_scale, 26.);
+        recessed_topbar_btn(
             "btn-compact",
-            btn_metrics,
-            palette.bg_recessed,
+            TopbarBtnMetrics {
+                box_sz,
+                radius_px: box_sz * 0.5,
+                ui_scale: ctx.ui_scale,
+            },
+            gpui_kit::transparent_black(),
             palette,
             app_icon(
-                if slim_visual {
+                if ctx.slim_visual {
                     AppIcon::ExpandSidebar
                 } else {
                     AppIcon::CollapseSidebar
                 },
-                icon_sz,
+                spx(ctx.ui_scale, 14.0),
                 palette.text_muted,
             ),
             resolve_topbar_tooltip_spec(TopbarIconButton::CompactToggle, tooltip_ctx),
             cx.listener(|this, _, window, cx| {
                 this.toggle_compact(window, cx);
             }),
-        );
-        (toolbox_btn, compact_btn)
+        )
     }
 
     pub(super) fn render_right_tool_buttons(
@@ -313,7 +348,7 @@ impl HistoryPanel {
     ) -> (AnyElement, AnyElement) {
         let palette = ctx.palette;
         let ui_scale = ctx.ui_scale;
-        let icon_sz = spx(ui_scale, 13.0);
+        let icon_sz = spx(ui_scale, 14.0);
         let settings_btn = settings_topbar_icon_btn(
             "btn-settings",
             btn_metrics,
@@ -335,7 +370,7 @@ impl HistoryPanel {
         let close_btn = recessed_topbar_btn(
             "btn-close",
             btn_metrics,
-            palette.bg_recessed,
+            gpui_kit::transparent_black(),
             palette,
             app_icon(AppIcon::Close, icon_sz, palette.text_muted),
             resolve_topbar_tooltip_spec(TopbarIconButton::ClosePanel, tooltip_ctx),

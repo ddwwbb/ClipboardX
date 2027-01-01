@@ -22,11 +22,13 @@ use super::bump_effect_gen;
 
 /// Non-reentrant shell pointer bridge forwarding borderless blind-drag gestures into the
 /// process-wide `WindowInputArbiter` and coalescing OS window moves via generation tokens.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(crate) struct BlindDragTracker {
     move_gen: Rc<Cell<u64>>,
     pending_origin: Rc<Cell<Option<(i32, i32)>>>,
     moved: bool,
+    native_drag_active: bool,
+    prepared_drag: Option<Box<dyn FnOnce()>>,
 }
 
 impl BlindDragTracker {
@@ -44,7 +46,9 @@ impl BlindDragTracker {
     }
 
     pub(crate) fn on_mouse_down(&mut self, position: Point<Pixels>, scale_factor: f32) {
+        self.native_drag_active = false;
         let platform = global_platform_bundle();
+        self.prepared_drag = platform.window_frame.prepare_window_drag();
         arm_shell_blind_drag(BlindDragOrigin {
             window_x: f32::from(position.x),
             window_y: f32::from(position.y),
@@ -56,6 +60,11 @@ impl BlindDragTracker {
 
     /// Completes the current pointer press/drag cycle and returns `true` if the window moved.
     pub(crate) fn on_mouse_up(&mut self) -> bool {
+        if std::mem::take(&mut self.native_drag_active) {
+            // A queued handoff must not grab the next press after a very fast release.
+            self.supersede_move();
+        }
+        self.prepared_drag = None;
         finish_shell_blind_drag() | std::mem::take(&mut self.moved)
     }
 
@@ -106,6 +115,18 @@ impl BlindDragTracker {
             f32::from(ev.position.y),
             screen_cursor,
         );
+        // Both screen-coordinate tracking and the local-coordinate fallback must hand
+        // the same original press to the window server, once per gesture.
+        let decision = match decision {
+            BlindDragMoveDecision::MoveVisualTo { .. }
+                if global_platform_bundle()
+                    .window_frame
+                    .prefers_native_window_drag() =>
+            {
+                BlindDragMoveDecision::StartNativeDrag
+            }
+            other => other,
+        };
         match decision {
             BlindDragMoveDecision::Idle => false,
             BlindDragMoveDecision::MoveVisualTo { x, y } => {
@@ -127,13 +148,23 @@ impl BlindDragTracker {
                 true
             }
             BlindDragMoveDecision::StartNativeDrag => {
+                if self.native_drag_active {
+                    return true;
+                }
+                self.native_drag_active = true;
                 self.moved = true;
                 let (guard_cell, token) = self.supersede_move();
                 if uses_toolkit_window_move_for_blind_drag() {
                     window.start_window_move();
                 } else {
+                    let prepared = self.prepared_drag.take();
                     cx.spawn(async move |_| {
-                        if guard_cell.get() == token {
+                        if guard_cell.get() != token {
+                            return;
+                        }
+                        if let Some(start) = prepared {
+                            start();
+                        } else {
                             global_platform_bundle()
                                 .window_frame
                                 .begin_native_window_drag();
@@ -150,6 +181,18 @@ impl BlindDragTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_invalidates_a_queued_native_handoff() {
+        let mut drag = BlindDragTracker {
+            native_drag_active: true,
+            moved: true,
+            ..Default::default()
+        };
+        let (generation, token) = drag.supersede_move();
+        assert!(drag.on_mouse_up());
+        assert_ne!(generation.get(), token);
+    }
 
     #[test]
     fn immediate_collapse_uses_the_same_final_drag_as_persistence() {

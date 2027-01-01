@@ -21,10 +21,10 @@ pub use cbx_content::parsers::{
 use cbx_content::{analyze_semantics, strip_tracking_params};
 use cbx_domain::{ClipItem, ClipItemId, ClipKind, LayoutSpec, SemanticInsights, SmartSubtype};
 use cbx_platform_shared::{PreviewableImageFile, probe_previewable_image_file};
-use cbx_ui_primitives::{ThemePalette, mono_font_family, spx};
+use cbx_ui_primitives::{KitIcon, ThemePalette, spx};
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Entity, FontWeight, Pixels, Point, SharedString, Window, div, px};
+use gpui_kit::{AnyElement, App, Entity, Pixels, Point, SharedString, Window, div, px};
 
 use cbx_ui_core::image_registry::CachedGpuImage;
 use cbx_ui_core::platform_bridge::ui_weight_bold;
@@ -387,6 +387,7 @@ pub struct PreviewRenderProps<'a> {
     pub mask_sensitive: bool,
     pub reveal_sensitive: bool,
     pub show_jump_to_timeline: bool,
+    pub vibrancy: bool,
     pub custom_bottom_dock: Option<AnyElement>,
 }
 
@@ -414,6 +415,27 @@ pub fn render_preview_card(
 ) -> AnyElement {
     let ui_scale = props.ui_scale;
     let custom_bottom_dock = props.custom_bottom_dock.take();
+    let radius = px(spx(ui_scale, LayoutSpec::RIGHT_SURFACE_RADIUS));
+    let surface = div()
+        .relative()
+        .size_full()
+        .rounded(radius)
+        .bg(crate::shared_ui::content_surface(palette, props.vibrancy))
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(radius)
+                .border_1()
+                .border_color(if palette.is_dark {
+                    palette.text_primary.opacity(0.085)
+                } else {
+                    palette.divider_subtle.opacity(0.62)
+                }),
+        );
     let Some(item) = props.item else {
         let (title_text, hint_text) =
             resolve_preview_idle_copy(props.has_items, props.dual_click_previews);
@@ -426,20 +448,17 @@ pub fn render_preview_card(
             .justify_center()
             .gap(px(spx(ui_scale, 6.0)))
             .px(px(spx(ui_scale, 24.0)))
-            .child(
-                div()
-                    .size(px(spx(ui_scale, 36.0)))
-                    .rounded(px(spx(ui_scale, 10.0)))
-                    .bg(palette.accent_blue_soft)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .font_family(mono_font_family())
-                    .text_size(px(spx(ui_scale, 13.0)))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(palette.accent_blue)
-                    .child("CX"),
-            )
+            .child(crate::shared_ui::empty_artwork(
+                if props.has_items {
+                    KitIcon::Eye
+                } else {
+                    KitIcon::FileText
+                },
+                palette.accent_blue_soft,
+                palette.accent_blue_ink,
+                ui_scale,
+                palette,
+            ))
             .child(
                 div()
                     .text_size(px(spx(ui_scale, 13.0)))
@@ -454,31 +473,15 @@ pub fn render_preview_card(
                     .text_center()
                     .child(hint_text),
             );
-        return if let Some(dock) = custom_bottom_dock {
-            div()
-                .size_full()
-                .rounded(px(spx(ui_scale, LayoutSpec::RIGHT_SURFACE_RADIUS)))
-                .bg(palette.bg_surface)
-                .overflow_hidden()
-                .pt(px(spx(ui_scale, 12.0)))
-                .px(px(spx(ui_scale, 14.0)))
-                .pb(px(spx(ui_scale, 12.0)))
-                .flex()
-                .flex_col()
-                .gap(px(spx(ui_scale, 10.0)))
-                .child(empty_center)
-                .child(dock)
-                .into_any_element()
-        } else {
-            div()
-                .size_full()
-                .rounded(px(spx(ui_scale, LayoutSpec::RIGHT_SURFACE_RADIUS)))
-                .bg(palette.bg_surface)
-                .flex()
-                .flex_col()
-                .child(empty_center)
-                .into_any_element()
-        };
+        return surface
+            .when(custom_bottom_dock.is_some(), |el| {
+                el.py(px(spx(ui_scale, 12.0)))
+                    .px(px(spx(ui_scale, 14.0)))
+                    .gap(px(spx(ui_scale, 10.0)))
+            })
+            .child(empty_center)
+            .when_some(custom_bottom_dock, |el, dock| el.child(dock))
+            .into_any_element();
     };
 
     let fallback_prep;
@@ -541,16 +544,9 @@ pub fn render_preview_card(
 
     let bottom_actions = custom_bottom_dock
         .unwrap_or_else(|| render_clean_action_bar(item, prep, &props, palette, callbacks));
-    div()
-        .size_full()
-        .rounded(px(spx(ui_scale, LayoutSpec::RIGHT_SURFACE_RADIUS)))
-        .bg(palette.bg_surface)
-        .overflow_hidden()
-        .pt(px(spx(ui_scale, 12.0)))
+    surface
+        .py(px(spx(ui_scale, 12.0)))
         .px(px(spx(ui_scale, 14.0)))
-        .pb(px(spx(ui_scale, 12.0)))
-        .flex()
-        .flex_col()
         .gap(px(spx(ui_scale, 10.0)))
         .child(top_meta)
         .when_some(semantic_strip, |el, strip| el.child(strip))

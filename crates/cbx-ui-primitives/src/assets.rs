@@ -309,7 +309,12 @@ impl IconNamed for KitIcon {
     }
 }
 
+const BRAND_MARK: &str = "brand/status-mark.svg";
 const APP_SVG_ASSETS: &[(&str, &[u8])] = &[
+    (
+        BRAND_MARK,
+        include_bytes!("../../../assets/brand/brand_mark_mono.svg"),
+    ),
     (
         AppIcon::Search.asset_path(),
         include_bytes!("../../../assets/icons/search.svg"),
@@ -710,6 +715,16 @@ pub fn brand_capsule_mark(size_px: f32, is_dark: bool) -> AnyElement {
         .size(px(size_px))
         .object_fit(ObjectFit::Contain)
         .flex_shrink_0()
+        .into_any_element()
+}
+
+/// Tint the clipboard brand mark using the live transition palette.
+pub fn themed_brand_mark(size_px: f32, color: Hsla) -> AnyElement {
+    svg()
+        .path(BRAND_MARK)
+        .size(px(size_px))
+        .flex_shrink_0()
+        .text_color(color)
         .into_any_element()
 }
 

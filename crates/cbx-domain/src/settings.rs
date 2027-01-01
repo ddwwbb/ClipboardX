@@ -110,9 +110,9 @@ pub enum WindowBlurBehavior {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum WindowPopupPosition {
-    #[default]
     AutoEdge,
     ScreenCenter,
+    #[default]
     FollowCursor,
     FollowCaret,
     RememberLast,
@@ -323,16 +323,16 @@ impl OcrLanguageStrategy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ListItemStyle {
-    #[default]
     DefaultTwoLine,
+    #[default]
     ClassicBadgeTwoLine,
     CompactSingleLine,
 }
 
 impl ListItemStyle {
     pub const ALL: &'static [Self] = &[
-        Self::DefaultTwoLine,
         Self::ClassicBadgeTwoLine,
+        Self::DefaultTwoLine,
         Self::CompactSingleLine,
     ];
 
@@ -781,6 +781,25 @@ impl WindowGeometryState {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrayIconStyle {
+    #[default]
+    Native,
+    Official,
+    Color,
+    Theme,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrayFeedback {
+    #[default]
+    Light,
+    Bounce,
+    Off,
+}
+
 /// Cross-machine portable user preferences safely bundled inside `.cbx` archives.
 ///
 /// Table-serialized fields (`retention` and `app_paste_rules`) are placed at the end of the struct
@@ -813,6 +832,8 @@ pub struct PortablePreferences {
     pub dual_channel_image_paste: bool,
     #[serde(default = "default_true")]
     pub show_tray_icon: bool,
+    pub tray_icon_style: TrayIconStyle,
+    pub tray_feedback: TrayFeedback,
     #[serde(default = "default_true")]
     pub hide_capsule_in_fullscreen: bool,
     #[serde(default = "default_true")]
@@ -918,6 +939,8 @@ impl PortablePreferences {
             sound_on_paste: false,
             dual_channel_image_paste: true,
             show_tray_icon: true,
+            tray_icon_style: TrayIconStyle::default(),
+            tray_feedback: TrayFeedback::default(),
             hide_capsule_in_fullscreen: true,
             move_to_top_on_use: true,
             blur_behavior: if ProductPolicy::ACTIVE.floating_capsule_enabled {
@@ -925,7 +948,7 @@ impl PortablePreferences {
             } else {
                 WindowBlurBehavior::AutoHide
             },
-            popup_position: WindowPopupPosition::AutoEdge,
+            popup_position: WindowPopupPosition::default(),
             follow_cursor_monitor: true,
             pin_double_click_close: true,
             pin_hide_panel_after_pin: true,
@@ -941,10 +964,10 @@ impl PortablePreferences {
             light_theme: ThemeId::MinimalLight,
             custom_surface_hex: None,
             custom_accent_hex: None,
-            list_item_style: ListItemStyle::DefaultTwoLine,
+            list_item_style: ListItemStyle::default(),
             font_scale_percent: None,
             ui_scale_percent: AppConfig::UI_SCALE_DEFAULT,
-            window_vibrancy: false,
+            window_vibrancy: true,
             ignore_confidential_clipboard: true,
             hide_from_screen_capture: false,
             filter_sensitive_secrets: true,
@@ -1005,7 +1028,6 @@ impl AppConfig {
     pub const UI_SCALE_DEFAULT: u16 = 100;
     pub const UI_SCALE_MAX: u16 = 150;
     pub const UI_SCALE_STEP: u16 = 5;
-    pub const UI_SCALE_PRESETS: &'static [u16] = &[100, 115, 125, 140];
     pub const CAPSULE_COLLAPSE_DELAY_PRESETS_MS: &'static [u64] = &[0, 650, 1000, 2000];
     pub const PIN_OPACITY_PRESETS: &'static [u8] = &[70, 85, 95, 100];
     pub const OTP_EXPIRE_PRESETS_SECS: &'static [u32] = &[0, 60, 180, 300];

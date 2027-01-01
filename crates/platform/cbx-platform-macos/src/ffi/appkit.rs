@@ -1052,8 +1052,12 @@ pub(crate) fn main_window_center_phys(
     Some((l + (r - l) / 2, t + (b - t) / 2))
 }
 
-/// Installs a 2x monochrome template without a PNG encode/decode round trip.
-pub(crate) fn install_status_template(tray: &tray_icon::TrayIcon, pixels: &[u8]) -> bool {
+/// Installs a 2x status image without a PNG encode/decode round trip.
+pub(crate) fn install_status_image(
+    tray: &tray_icon::TrayIcon,
+    pixels: &[u8],
+    template: bool,
+) -> bool {
     let Some(item) = tray.ns_status_item() else {
         return false;
     };
@@ -1077,12 +1081,12 @@ pub(crate) fn install_status_template(tray: &tray_icon::TrayIcon, pixels: &[u8])
                 height: 22.0,
             },
         );
-        msg_void1_bool(image, sel(c"setTemplate:"), true);
+        msg_void1_bool(image, sel(c"setTemplate:"), template);
         msg_void1_ptr(button, sel(c"setImage:"), image);
         // NSImageLeft matches the tray button's standard title alignment.
         msg_void1_isize(button, sel(c"setImagePosition:"), 2);
         let installed = msg_ptr0(button, sel(c"image"));
-        !installed.is_null() && msg_bool0(installed, sel(c"isTemplate"))
+        !installed.is_null() && msg_bool0(installed, sel(c"isTemplate")) == template
     }
 }
 

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use cbx_domain::{AppConfig, LayoutSpec, UpdateReleaseInfo};
 use cbx_ui_primitives::{
-    AppIcon, KitIcon, ThemePalette, app_icon, brand_app_icon, inter_font_family, kit_icon,
+    AppIcon, KitIcon, ThemePalette, app_icon, inter_font_family, kit_icon, themed_brand_mark,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, FontWeight, Hsla, div, px};
@@ -61,7 +61,7 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .gap(px(spx(s, 12.0)))
-                    .child(brand_app_icon(spx(s, 38.0)))
+                    .child(themed_brand_mark(spx(s, 38.0), palette.accent_blue))
                     .child(
                         div()
                             .flex_1()
@@ -278,7 +278,7 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .gap(px(spx(s, 8.0)))
-                    .child(brand_app_icon(spx(s, 22.0)))
+                    .child(themed_brand_mark(spx(s, 22.0), palette.accent_blue))
                     .child(
                         div()
                             .font_family(inter_font_family())

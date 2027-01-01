@@ -171,6 +171,12 @@ fn window_sticker_settings_switches_screen_center_and_follow_cursor_monitor(
     assert!(vcx.debug_bounds("toggle-follow-cursor-monitor").is_some());
     assert_eq!(
         runtime.config().snapshot_config().portable.popup_position,
+        WindowPopupPosition::FollowCursor
+    );
+    click_debug_selector(&mut vcx, "popup-pos-seg-0", Modifiers::none());
+    redraw_headless(&mut vcx);
+    assert_eq!(
+        runtime.config().snapshot_config().portable.popup_position,
         WindowPopupPosition::AutoEdge
     );
     assert!(

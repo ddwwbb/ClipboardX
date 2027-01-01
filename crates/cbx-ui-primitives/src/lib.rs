@@ -13,6 +13,7 @@ pub mod window_root;
 
 pub use assets::{
     AppAssets, AppIcon, KitIcon, app_icon, brand_app_icon, brand_capsule_mark, kit_icon,
+    themed_brand_mark,
 };
 pub use bento::{
     ActionDockTier, KeycapTone, ScaledSettingsCardMetrics, SeamlessRowGeometry, SegmentedTrackSpec,

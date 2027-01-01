@@ -97,10 +97,10 @@ pub(crate) const INITIAL_FETCH_LIMIT: usize = 120;
 pub(crate) const MAX_FETCH_LIMIT: usize = 10_000;
 pub(crate) const SEARCH_DEBOUNCE_MS: u64 = 60;
 
-/// Spring parameters (`k = 420, d = 34`) driving the active pill indicator.
+/// Critically damped response with velocity preserved on reversals.
 pub(crate) const FILTER_TAB_SPRING_CONFIG: SpringConfig = SpringConfig {
-    stiffness: 420.0,
-    damping: 34.0,
+    stiffness: 1936.0,
+    damping: 88.0,
     rest_position_eps: 0.001,
     rest_velocity_eps: 0.005,
 };
@@ -312,7 +312,6 @@ use self::shared_ui::{ActiveOverlay, preview_text_fingerprint};
 /// multi-select batch actions, in-memory delete undo, and zero-border context menus.
 pub struct HistoryPanel {
     tokens: tokens::TokenPanel,
-    passphrase_tokens_selected: bool,
     pub(crate) ports: HistoryPanelPorts,
     pub(crate) images: Rc<ImageRegistry>,
     pub(crate) on_request: Rc<dyn Fn(PanelRequest)>,
@@ -568,9 +567,12 @@ impl HistoryPanel {
         let search_sub = cx.subscribe_in(&search_input, window, |this, _, event, window, cx| {
             this.handle_search_input_edit(event, window, cx);
         });
-        let search_blur_sub = cx.subscribe(&search_input, |this, _, event: &InputEvent, _| {
+        let search_focus_sub = cx.subscribe(&search_input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Blur) {
                 this.focused_search_first_key = None;
+            }
+            if matches!(event, InputEvent::Blur | InputEvent::Focus) {
+                cx.notify();
             }
         });
 
@@ -643,7 +645,7 @@ impl HistoryPanel {
             vault_ui,
             _subscriptions: ime_subs
                 .into_iter()
-                .chain([search_sub, search_blur_sub, alias_sub, group_sub, tag_sub])
+                .chain([search_sub, search_focus_sub, alias_sub, group_sub, tag_sub])
                 .collect(),
             ime_composing: false,
             list_state: ListState::new(0, ListAlignment::Top, px(240.0))
@@ -655,12 +657,11 @@ impl HistoryPanel {
             brand_pin_hovered: false,
             navigation_origin: (data_epoch, privacy_epoch),
             tokens: tokens::TokenPanel::default(),
-            passphrase_tokens_selected: false,
             active_tab,
             last_search_placeholder_is_accounts: Some(active_tab == FilterTab::Accounts),
             tab_spring: SpringState::new(
                 active_tab.display_index(product_policy) as f32,
-                0.0,
+                active_tab.display_index(product_policy) as f32,
                 FILTER_TAB_SPRING_CONFIG,
             ),
             tab_spring_last_tick: None,
@@ -1219,8 +1220,13 @@ impl HistoryPanel {
         }
     }
 
-    fn step_tab_spring_frame(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.tab_spring.is_settled() {
+    fn step_tab_spring_frame(
+        &mut self,
+        animate: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !animate || self.tab_spring.is_settled() {
             self.tab_spring.position = self.tab_spring.target;
             self.tab_spring.velocity = 0.0;
             self.tab_spring_last_tick = None;

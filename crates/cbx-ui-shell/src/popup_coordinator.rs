@@ -15,7 +15,7 @@ use crate::{
     FloatingStage, HOVER_OPEN_DEBOUNCE_MS, HOVER_SCRUB_COALESCE_MS, ShellAction, ShellController,
 };
 use cbx_config::t;
-use cbx_domain::{AppConfig, TrayAction, WindowBlurBehavior, WindowRole};
+use cbx_domain::{AppConfig, TrayAction, WindowBlurBehavior, WindowPopupPosition, WindowRole};
 use cbx_ipc::host::UiEvent;
 use cbx_platform_shared::{FullscreenChange, NativeWindowHandle};
 use cbx_shell_fsm::{
@@ -36,16 +36,34 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+pub(super) fn sync_tray_appearance(
+    platform: &cbx_platform::PlatformBundle,
+    cfg: &AppConfig,
+    appearance: gpui_kit::WindowAppearance,
+) {
+    let id = cbx_ui_primitives::resolve_theme_id(cfg, appearance);
+    let (tokens, _) = id.tokens().with_custom_colors(
+        id.is_dark(),
+        cfg.portable.custom_surface_hex.as_deref(),
+        cfg.portable.custom_accent_hex.as_deref(),
+    );
+    platform.desktop.sync_tray_style(
+        cfg.portable.tray_icon_style,
+        cfg.portable.tray_feedback,
+        tokens.into(),
+    );
+}
+
 impl ShellController {
     /// Reconciles `cfg.show_tray_icon` and runs bounded exponential-backoff recovery when startup
     /// tray registration failed while the OS desktop notification area was still initializing.
     pub(super) fn sync_tray_visibility_and_retry(
         &mut self,
-        show_tray_icon: bool,
+        cfg: &AppConfig,
         now: Instant,
         cx: &mut App,
     ) {
-        if !show_tray_icon {
+        if !cfg.portable.show_tray_icon {
             if self.ports.control.has_tray() {
                 self.close_tray_menu(cx);
                 self.ports.control.destroy_tray();
@@ -54,6 +72,7 @@ impl ShellController {
             return;
         }
 
+        sync_tray_appearance(&self.ports.platform, cfg, cx.window_appearance());
         if self.ports.control.has_tray() {
             self.tray_retry.reset();
             let ignore_armed = self.ports.capture().is_ignore_next_copy_armed();
@@ -255,16 +274,30 @@ impl ShellController {
         match action {
             TrayAction::ShowOrHide => {
                 self.close_tray_menu(cx);
-                let is_full_visible_and_active = !self.main_window_hidden
-                    && (self.focus.had_focus() || self.awaiting_initial_focus)
-                    && self
-                        .active_window
-                        .as_ref()
-                        .is_some_and(|(_, view)| view.read(cx).stage == FloatingStage::FullPanel);
-                if is_full_visible_and_active {
+                let opening = self.main_window_opening && !self.pending_open_standby;
+                // A resident panel can outlive its visible frames or be awaiting blur dismissal.
+                // A visible passive panel still toggles closed without keyboard focus.
+                let presented = !self.main_window_hidden
+                    && !self.focus.blur_pending()
+                    && self.active_window.as_ref().is_some_and(|(handle, view)| {
+                        let ws = view.read(cx);
+                        ws.stage == FloatingStage::FullPanel
+                            && !ws.shell_morph.is_some_and(|m| m.is_closing_to_idle())
+                            && handle
+                                .update(cx, |_, window, _| window.is_visible())
+                                .unwrap_or(false)
+                    });
+                if opening || presented {
                     self.dismiss_panel_explicitly(360, cx);
                 } else {
-                    self.show_panel(cx);
+                    let cfg = self.ports.config().snapshot_config();
+                    let cursor = if cfg.portable.popup_position == WindowPopupPosition::FollowCursor
+                    {
+                        self.ports.platform.display.cursor_screen_pos()
+                    } else {
+                        None
+                    };
+                    self.ensure_window(None, cursor, cx);
                 }
             }
             TrayAction::OpenMenu { x, y } => {

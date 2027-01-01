@@ -108,14 +108,13 @@ impl ShellController {
     pub(crate) fn sync_deadlines(&mut self, cx: &mut App) {
         let now = Instant::now();
         let cfg = self.ports.config().snapshot_config();
-        let show_tray = cfg.portable.show_tray_icon;
         if !cfg.portable.mouse_trigger_button.is_enabled() {
             self.mouse_hold_fsm.reset();
         }
         self.sync_fullscreen_watch(&cfg, cx);
         self.sync_pointer_watch();
         self.sync_pointer_motion_watch(cx);
-        self.sync_tray_visibility_and_retry(show_tray, now, cx);
+        self.sync_tray_visibility_and_retry(&cfg, now, cx);
         self.advance_idle_reclaim_state(now, cx);
         for kind in ShellDeadline::ALL {
             let due = self.deadline_due(kind, now, cx);
@@ -225,13 +224,8 @@ impl ShellController {
         match kind {
             ShellDeadline::IdleReclaim => self.advance_idle_reclaim_state(now, cx),
             ShellDeadline::TrayRetry => {
-                let show = self
-                    .ports
-                    .config()
-                    .snapshot_config()
-                    .portable
-                    .show_tray_icon;
-                self.sync_tray_visibility_and_retry(show, now, cx);
+                let cfg = self.ports.config().snapshot_config();
+                self.sync_tray_visibility_and_retry(&cfg, now, cx);
             }
             ShellDeadline::StartupTrim => {
                 if self.startup_trim_at.is_some_and(|due| now >= due) {

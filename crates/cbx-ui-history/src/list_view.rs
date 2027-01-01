@@ -550,6 +550,7 @@ impl HistoryPanel {
                 },
                 ui_scale,
                 ctx.palette,
+                ctx.vibrancy,
             );
             return if let Some(header) = category_header {
                 div()

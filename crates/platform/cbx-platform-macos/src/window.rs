@@ -807,6 +807,41 @@ mod macos_impl {
             }
         }
 
+        fn prepare_window_drag(&self) -> Option<Box<dyn FnOnce()>> {
+            struct MouseDown(*mut c_void);
+            impl Drop for MouseDown {
+                fn drop(&mut self) {
+                    // SAFETY: retained at press time and owned by this non-Send UI closure.
+                    unsafe { msg_void0(self.0, sel(c"release")) };
+                }
+            }
+            // SAFETY: called from the main window's AppKit mouseDown dispatch. Check both
+            // event kind and target before retaining, and revalidate on delayed handoff.
+            unsafe {
+                let win = resolve_role_window(WindowRole::Main)?;
+                let event = msg_ptr0(shared_application(), sel(c"currentEvent"));
+                if event.is_null()
+                    || msg_usize0(event, sel(c"type")) != super::NS_EVENT_TYPE_LEFT_MOUSE_DOWN
+                    || msg_ptr0(event, sel(c"window")) != win
+                {
+                    return None;
+                }
+                let down = MouseDown(msg_ptr0(event, sel(c"retain")));
+                Some(Box::new(move || {
+                    if resolve_role_window(WindowRole::Main) == Some(win)
+                        && msg_bool0(win, sel(c"isVisible"))
+                        && primary_mouse_button_is_held(
+                            cls(c"NSEvent"),
+                            sel(c"pressedMouseButtons"),
+                        )
+                    {
+                        msg_void1_ptr(win, sel(c"performWindowDragWithEvent:"), down.0);
+                    }
+                    drop(down);
+                }))
+            }
+        }
+
         fn begin_native_window_drag(&self) {
             let _pool = AutoreleasePool::new();
             // SAFETY: Verifies live main window visibility, primary mouse button state,
@@ -859,6 +894,29 @@ mod macos_impl {
                 encode_resize_edge(edge) as *mut c_void,
                 run_interactive_resize_session,
             );
+        }
+
+        fn prefers_native_window_drag(&self) -> bool {
+            true
+        }
+
+        fn supports_panel_blur(&self) -> bool {
+            true
+        }
+
+        fn clip_panel_blur(&self, radius: f32, margin: f32) -> bool {
+            let _pool = AutoreleasePool::new();
+            // SAFETY: only handle a live main window during a main-thread GPUI render.
+            unsafe {
+                let Some(win) = resolve_role_window(WindowRole::Main) else {
+                    return false;
+                };
+                crate::ffi::vibrancy::clip_main_window_blur(
+                    win,
+                    f64::from(radius),
+                    f64::from(margin),
+                )
+            }
         }
 
         fn main_window_visual_rect(&self) -> Option<ScreenRect> {

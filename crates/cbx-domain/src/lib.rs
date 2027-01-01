@@ -118,10 +118,10 @@ pub use render_snapshot::{
 pub use settings::{
     AppConfig, CapsuleExpandTrigger, HotkeyTriggerMode, ListItemStyle, LocalMachineConfig, Locale,
     OcrLanguageStrategy, PasteActionMode, PortablePreferences, ProductPolicy, RenderPreference,
-    RetentionPolicy, SavedCapsule, SavedCapsuleAnchor, SettingsTab, SoundCue, UpdateChannel,
-    VaultAuthOrigin, VaultAuthTicket, VaultLockReason, VaultPolicyChangeOutcome,
-    VaultTrustedUnlockOrigin, VaultUnlockPolicy, WebDavSyncCadence, WindowBlurBehavior,
-    WindowGeometryState, WindowPopupPosition,
+    RetentionPolicy, SavedCapsule, SavedCapsuleAnchor, SettingsTab, SoundCue, TrayFeedback,
+    TrayIconStyle, UpdateChannel, VaultAuthOrigin, VaultAuthTicket, VaultLockReason,
+    VaultPolicyChangeOutcome, VaultTrustedUnlockOrigin, VaultUnlockPolicy, WebDavSyncCadence,
+    WindowBlurBehavior, WindowGeometryState, WindowPopupPosition,
 };
 pub use shortcuts::{
     FOOTER_HINTS_DUAL, FOOTER_HINTS_SLIM, FooterHintSpec, PassivePanelKeyEvent, SHORTCUT_SPECS,
@@ -143,7 +143,7 @@ pub use sync_status::{
 pub use theme::{
     CATPPUCCIN_LATTE_TOKENS, CATPPUCCIN_MOCHA_TOKENS, DsRadius, DsType, LayoutSpec,
     MINIMAL_LIGHT_TOKENS, ONE_DARK_TOKENS, RgbColor, ThemeId, ThemeMode, ThemeSignature,
-    ThemeTokens,
+    ThemeTokens, TrayColors,
 };
 pub use tooling::{
     DEFAULT_COLOR_PICKER_GRID_RADIUS, ExplodedWordResult, ExplodedWordToken,

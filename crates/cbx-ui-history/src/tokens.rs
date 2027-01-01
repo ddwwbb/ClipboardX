@@ -10,7 +10,7 @@ mod view;
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Page {
     #[default]
-    Locked,
+    Unavailable,
     List,
     Add,
     Review,
@@ -29,12 +29,12 @@ pub(super) struct TokenPanel {
     store: Option<Box<dyn TokenStore>>,
     page: Page,
     fields: Option<Inputs>,
+    selected_account: Option<usize>,
     copied_account: Option<usize>,
     copied_at: Option<Instant>,
     more: Option<usize>,
     finding: bool,
     busy: bool,
-    initialized: bool,
     message: Option<&'static str>,
     message_number: i64,
     identity: Rc<()>,
@@ -74,6 +74,7 @@ impl TokenPanel {
         self.scanner.is_some()
     }
     fn change(&mut self, page: Page) {
+        self.selected_account = None;
         self.copied_account = None;
         self.more = None;
         self.finding = false;
@@ -101,14 +102,13 @@ impl TokenPanel {
                 "tokens.migration_secret"
             }
             TokenError::Unsupported => "tokens.unsupported",
-            TokenError::Locked => "tokens.locked_error",
-            TokenError::Storage => "tokens.storage",
+            TokenError::Locked | TokenError::Storage => "tokens.device_error",
             TokenError::TooLarge => "tokens.large",
             TokenError::Duplicate => "tokens.duplicate",
             TokenError::Incomplete => "tokens.incomplete",
             TokenError::NoQr => "tokens.no_qr",
             TokenError::Camera => "tokens.camera_error",
-            TokenError::Changed => "tokens.changed",
+            TokenError::Changed => "tokens.device_changed",
         });
     }
 }
@@ -142,11 +142,7 @@ impl HistoryPanel {
             self.tokens.error(TokenError::Storage);
             return;
         };
-        self.tokens.store = Some(if self.passphrase_tokens_selected {
-            (tools.store)()
-        } else {
-            (tools.device)()
-        });
+        self.tokens.store = Some((tools.device)());
         self.run_token(TokenCommand::Inspect, cx);
     }
 
@@ -198,8 +194,11 @@ impl HistoryPanel {
         let Some(mut store) = self.tokens.store.take() else {
             return;
         };
+        let selection = match cmd {
+            TokenCommand::Rename(i, _) | TokenCommand::Move(_, i) => Some(i),
+            _ => None,
+        };
         let next = match cmd {
-            TokenCommand::Inspect if self.passphrase_tokens_selected => Page::Locked,
             TokenCommand::Preview { .. } | TokenCommand::Images(_) => Page::Review,
             _ => Page::List,
         };
@@ -225,19 +224,19 @@ impl HistoryPanel {
                 }
                 let live = store.unlocked();
                 this.tokens.busy = false;
-                this.tokens.initialized = store.initialized();
                 this.tokens.store = Some(store);
                 match result {
-                    Ok(()) => this.tokens.change(if live { next } else { Page::Locked }),
+                    Ok(()) => {
+                        this.tokens
+                            .change(if live { next } else { Page::Unavailable });
+                        if live {
+                            this.tokens.selected_account = selection;
+                        }
+                    }
                     Err(error) => {
                         if !live || error == TokenError::Changed {
-                            this.tokens.change(Page::Locked);
+                            this.tokens.change(Page::Unavailable);
                             this.tokens.tick = None;
-                            if this.passphrase_tokens_selected
-                                && let Some(tools) = &this.ports.tokens
-                            {
-                                this.tokens.store = Some((tools.store)());
-                            }
                         }
                         if live
                             && this.tokens.page == Page::Review
@@ -250,18 +249,10 @@ impl HistoryPanel {
                         {
                             this.tokens.change(Page::Add);
                         }
-                        match (this.passphrase_tokens_selected, error) {
-                            (false, TokenError::Changed) => {
-                                this.tokens.message = Some("tokens.device_changed")
-                            }
-                            (false, TokenError::Locked | TokenError::Storage) => {
-                                this.tokens.message = Some("tokens.device_error")
-                            }
-                            _ => this.tokens.error(error),
-                        }
+                        this.tokens.error(error);
                     }
                 }
-                if live && this.tokens.tick.is_none() && this.tokens.page != Page::Locked {
+                if live && this.tokens.tick.is_none() && this.tokens.page != Page::Unavailable {
                     this.watch_tokens(cx);
                 }
                 cx.notify();
@@ -280,15 +271,6 @@ impl HistoryPanel {
         let first = Zeroizing::new(fields.first.read(cx).value().to_string());
         let second = Zeroizing::new(fields.second.read(cx).value().to_string());
         let cmd = match self.tokens.page {
-            Page::Locked if self.tokens.initialized => TokenCommand::Unlock(first),
-            Page::Locked => {
-                if first.chars().count() < 8 || first != second || first.trim().is_empty() {
-                    self.tokens.message = Some("tokens.pass_rule");
-                    cx.notify();
-                    return;
-                }
-                TokenCommand::Create(first)
-            }
             Page::Add => TokenCommand::Preview {
                 label: first.to_string(),
                 input: second,
@@ -318,15 +300,12 @@ impl HistoryPanel {
         }
         let page = self.tokens.page;
         let placeholder = match page {
-            Page::Locked => "tokens.pass",
             Page::List => "tokens.find",
             Page::Add => "tokens.label",
             _ => "tokens.rename",
         };
         let first = cx.new(|cx| {
-            InputState::new(window, cx)
-                .masked(page == Page::Locked)
-                .placeholder(cbx_config::t!(placeholder).into_owned())
+            InputState::new(window, cx).placeholder(cbx_config::t!(placeholder).into_owned())
         });
         if let Page::Edit(i) = page
             && let Some(store) = &self.tokens.store
@@ -337,14 +316,9 @@ impl HistoryPanel {
             });
         }
         let second = cx.new(|cx| {
-            InputState::new(window, cx).masked(true).placeholder(
-                cbx_config::t!(if page == Page::Locked {
-                    "tokens.repeat"
-                } else {
-                    "tokens.secret"
-                })
-                .into_owned(),
-            )
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder(cbx_config::t!("tokens.secret").into_owned())
         });
         let mut subscriptions = Vec::new();
         for field in [&first, &second] {
@@ -353,7 +327,8 @@ impl HistoryPanel {
                 {
                     this.submit_token(cx);
                 }
-                if this.tokens.page == Page::List {
+                if this.tokens.page == Page::List && matches!(event, InputEvent::Change) {
+                    this.tokens.finding = !field.read(cx).value().is_empty();
                     this.tokens.copied_account = None;
                     this.tokens.more = None;
                     this.tokens.message = None;
@@ -459,12 +434,10 @@ impl HistoryPanel {
         } else if self.tokens.finding {
             self.tokens.change(Page::List);
         } else if self.tokens.busy
-            || self.tokens.page == Page::Locked
-            || (self.tokens.page == Page::List && !self.passphrase_tokens_selected)
+            || self.tokens.page == Page::Unavailable
+            || self.tokens.page == Page::List
         {
             self.switch_filter_tab(FilterTab::All, cx);
-        } else if self.tokens.page == Page::List {
-            self.begin_tokens(cx);
         } else {
             if let Some(store) = &mut self.tokens.store {
                 store.discard_preview();

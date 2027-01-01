@@ -8,7 +8,6 @@ impl AppConfig {
     pub const FONT_SCALE_DEFAULT: u16 = 100;
     pub const FONT_SCALE_MAX: u16 = 160;
     pub const FONT_SCALE_STEP: u16 = 5;
-    pub const FONT_SCALE_PRESETS: &'static [u16] = &[85, 100, 115, 130, 145];
 
     pub const fn normalized_ui_scale_percent(&self) -> u16 {
         let raw = self.portable.ui_scale_percent;

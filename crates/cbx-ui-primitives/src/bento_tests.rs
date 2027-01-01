@@ -73,14 +73,18 @@ fn counterexample_settings_card_typography_rejects_blurry_small_bold_and_faint_s
     assert!(compact_seg.font_px >= 10.0 && compact_seg.line_px >= 13.5);
     assert!(full_seg.font_px >= 10.0 && full_seg.line_px >= 14.0);
 
-    // Explicit historical contrast counterexamples: muted text fell below WCAG AA 4.5:1
-    // on Minimal Light island and Catppuccin Latte surfaces, whereas tertiary passes.
+    // Keep the old failing colors as a fixed counterexample independent of the live theme.
+    assert!(
+        cbx_domain::RgbColor::from_hex(0x64748B)
+            .contrast_ratio(cbx_domain::RgbColor::from_hex(0xF5F7FB))
+            < SettingsTypography::MIN_SUBTITLE_CONTRAST
+    );
     let minimal_light = cbx_domain::ThemeId::MinimalLight.tokens();
     assert!(
         minimal_light
             .text_muted
             .contrast_ratio(minimal_light.bg_surface)
-            < SettingsTypography::MIN_SUBTITLE_CONTRAST
+            >= SettingsTypography::MIN_SUBTITLE_CONTRAST
     );
     let latte = cbx_domain::ThemeId::CatppuccinLatte.tokens();
     assert!(

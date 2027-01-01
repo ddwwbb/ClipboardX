@@ -1013,11 +1013,7 @@ impl ShellController {
                     .set_main_window_capture_protection(
                         latest_cfg.portable.hide_from_screen_capture,
                     );
-                self.sync_tray_visibility_and_retry(
-                    latest_cfg.portable.show_tray_icon,
-                    Instant::now(),
-                    cx,
-                );
+                self.sync_tray_visibility_and_retry(&latest_cfg, Instant::now(), cx);
                 self.sync_pin_stickers_theme(cx);
             }
             if let Some((handle, view)) = &self.active_window {

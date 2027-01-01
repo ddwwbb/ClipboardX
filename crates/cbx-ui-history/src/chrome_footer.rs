@@ -1,12 +1,10 @@
 //! Footer status/keycap bar and transient undoable Toast overlay rendering for [`HistoryPanel`].
-//!
-//! Moved verbatim from `history/chrome.rs`; behavior is unchanged.
 
 use std::time::Duration;
 
 use cbx_domain::{DsType, VaultUnlockPolicy};
 use cbx_ui_primitives::{
-    AppIcon, KeycapTone, ThemePalette, app_icon, damped_chrome_font_scale, fpx, keycap_pill,
+    AppIcon, KeycapTone, app_icon, damped_chrome_font_scale, fpx, keycap_pill,
     reset_blind_drag_click_guard, spx, was_blind_drag_consumed,
 };
 use gpui_kit::prelude::*;
@@ -15,7 +13,25 @@ use gpui_kit::{AnyElement, Context, FontWeight, MouseButton, div, px};
 use cbx_ui_core::platform_bridge::primary_modifier_is_command;
 
 use super::PanelChromeCtx;
-use crate::HistoryPanel;
+use crate::{HistoryPanel, ToastBanner};
+
+/// Returns opacity, downward displacement and whether another frame is needed.
+fn toast_motion(elapsed: Duration, ttl: Duration, animate: bool) -> (f32, f32, bool) {
+    const ENTER: Duration = Duration::from_millis(170);
+    let remaining = ttl.saturating_sub(elapsed);
+    if !animate {
+        return (1.0, 0.0, false);
+    }
+    if elapsed < ENTER {
+        let t = cbx_ui_primitives::ease_out_expo_cubic(elapsed.as_secs_f32() / ENTER.as_secs_f32());
+        return (0.35 + 0.65 * t, 7.0 * (1.0 - t), true);
+    }
+    if remaining <= ToastBanner::EXIT {
+        let t = 1.0 - remaining.as_secs_f32() / ToastBanner::EXIT.as_secs_f32();
+        return (1.0 - t * t, 4.0 * t * t, !remaining.is_zero());
+    }
+    (1.0, 0.0, false)
+}
 
 impl HistoryPanel {
     pub(crate) fn render_footer_bar(
@@ -150,7 +166,13 @@ impl HistoryPanel {
                                 DsType::CAPTION_LH,
                             )))
                             .font_weight(FontWeight::NORMAL)
-                            .text_color(palette.text_placeholder)
+                            .text_color(if is_paused {
+                                palette.accent_amber_ink
+                            } else if has_active_group_filter {
+                                palette.accent_blue_ink
+                            } else {
+                                palette.text_muted
+                            })
                             .child(left_status_text),
                     ),
             )
@@ -180,20 +202,22 @@ impl HistoryPanel {
 
     pub(crate) fn render_toast_banner(
         &self,
-        slim_visual: bool,
-        ui_scale: f32,
+        ctx: &PanelChromeCtx<'_>,
         body_px: f32,
-        palette: &ThemePalette,
+        window: &gpui_kit::Window,
         cx: &mut Context<'_, Self>,
     ) -> Option<AnyElement> {
         let banner = self.toast_banner.as_ref()?;
-        let ttl = if banner.undoable {
-            Duration::from_millis(4000)
-        } else {
-            Duration::from_millis(2800)
-        };
-        if banner.shown_at.elapsed() >= ttl {
+        let palette = ctx.palette;
+        let ui_scale = ctx.ui_scale;
+        let slim_visual = ctx.slim_visual;
+        let elapsed = banner.shown_at.elapsed();
+        if elapsed >= banner.ttl() {
             return None;
+        }
+        let (opacity, offset, moving) = toast_motion(elapsed, banner.ttl(), ctx.animate);
+        if moving {
+            window.request_animation_frame();
         }
         let undoable = banner.undoable;
         let toast_text = banner.message.clone();
@@ -288,7 +312,8 @@ impl HistoryPanel {
 
         let anchor_col = div()
             .absolute()
-            .bottom(px(spx(ui_scale, 34.0)))
+            .bottom(px(spx(ui_scale, 34.0) - offset * ui_scale))
+            .opacity(opacity)
             .left(px(body_px))
             .when(slim_visual, |d| d.right(px(body_px)))
             .when(!slim_visual, |d| {
@@ -300,5 +325,26 @@ impl HistoryPanel {
             .child(pill);
 
         Some(anchor_col.into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toast_only_requests_frames_during_entry_and_exit() {
+        let ms = Duration::from_millis;
+        for ttl in [ms(2800), ms(4000)] {
+            for elapsed in [ms(0), ms(90), ms(170), ms(800), ttl - ms(60)] {
+                assert_eq!(toast_motion(elapsed, ttl, false), (1.0, 0.0, false));
+            }
+            let (opacity, offset, moving) = toast_motion(ms(60), ttl, true);
+            assert!(moving && opacity > 0.35 && opacity < 1.0 && offset > 0.0);
+            assert_eq!(toast_motion(ms(170), ttl, true), (1.0, 0.0, false));
+            assert_eq!(toast_motion(ttl - ms(121), ttl, true), (1.0, 0.0, false));
+            assert_eq!(toast_motion(ttl - ms(60), ttl, true), (0.75, 1.0, true));
+            assert_eq!(toast_motion(ttl, ttl, true), (0.0, 4.0, false));
+        }
     }
 }

@@ -223,6 +223,18 @@ pub trait WinVTakeover: Send + Sync {
 /// Platform backend contract for single-instance locking, launch-at-startup, system tray,
 /// and OS shutdown/logoff flush hooks.
 pub trait DesktopBackend: Send + Sync {
+    /// Apply the status item's appearance and capture effect on the UI thread.
+    fn sync_tray_style(
+        &self,
+        _style: cbx_domain::TrayIconStyle,
+        _feedback: cbx_domain::TrayFeedback,
+        _colors: cbx_domain::TrayColors,
+    ) {
+    }
+
+    /// One visual acknowledgement for a successful capture. May run on the watcher thread.
+    fn pulse_tray_on_capture(&self) {}
+
     /// Subscribes to available desktop capability change hints without probing or prompting.
     /// Native callbacks should only forward the hint. A callback already in flight may finish
     /// after the subscription is released. Returns `None` if no source is available.

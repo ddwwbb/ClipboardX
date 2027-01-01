@@ -110,11 +110,13 @@ pub struct AppWorkspaceView {
     pub(super) active_theme_sig: ThemeSignature,
     pub(super) active_ui_scale_percent: u16,
     pub(super) rendered_palette: ThemePalette,
+    pub(super) applied_vibrancy: bool,
     pub(super) theme_transition: Option<ThemeTransition>,
 
     pub(super) page_transition: Option<PageTransition>,
     /// Reports own-window keyboard focus changes to the shell's input session.
     _activation_observer: Subscription,
+    _appearance_observer: Subscription,
     _display_observer: Subscription,
     /// Tells the shell that view or history state the focus policy reads may have changed.
     _focus_fact_observer: Subscription,
@@ -196,6 +198,24 @@ impl AppWorkspaceView {
                 focus_sink(ShellAction::OwnFocusChanged(focus_session.get(), active));
             });
         let entity = cx.weak_entity();
+        let appearance_observer = window.observe_window_appearance(move |window, cx| {
+            if let Some(workspace) = entity.upgrade() {
+                workspace.update(cx, |ws, cx| {
+                    let cfg = ws.ports.config().snapshot_config();
+                    if cfg.portable.show_tray_icon
+                        && cfg.portable.theme_mode == cbx_domain::ThemeMode::System
+                    {
+                        crate::popup_coordinator::sync_tray_appearance(
+                            &ws.platform,
+                            &cfg,
+                            window.appearance(),
+                        );
+                    }
+                    ws.sync_theme_transition(window, cx);
+                });
+            }
+        });
+        let entity = cx.weak_entity();
         let display_observer = cx.observe_displays(move |_, cx| {
             if let Some(workspace) = entity.upgrade() {
                 workspace.update(cx, |workspace, cx| {
@@ -262,9 +282,11 @@ impl AppWorkspaceView {
             active_theme_sig,
             active_ui_scale_percent: cfg.normalized_ui_scale_percent(),
             rendered_palette,
+            applied_vibrancy: false,
             theme_transition: None,
             page_transition: None,
             _activation_observer: activation_observer,
+            _appearance_observer: appearance_observer,
             _display_observer: display_observer,
             _focus_fact_observer: focus_fact_observer,
         }

@@ -35,9 +35,9 @@ use cbx_domain::{
     SettingsTab,
 };
 use cbx_ui_primitives::{
-    AppIcon, KitIcon, SettingsTypography, ThemePalette, app_icon, brand_app_icon,
-    inter_font_family, kit_icon, reset_blind_drag_click_guard, settings_close_button,
-    sync_component_theme, ui_font_family, was_blind_drag_consumed,
+    AppIcon, KitIcon, SettingsTypography, ThemePalette, app_icon, inter_font_family, kit_icon,
+    reset_blind_drag_click_guard, settings_close_button, sync_component_theme, themed_brand_mark,
+    ui_font_family, was_blind_drag_consumed,
 };
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
@@ -901,7 +901,7 @@ impl SettingsView {
                         palette.text_tertiary,
                     )),
             )
-            .child(brand_app_icon(spx(s, 20.0)))
+            .child(themed_brand_mark(spx(s, 20.0), palette.accent_blue))
             .child(
                 div()
                     .font_family(inter_font_family())

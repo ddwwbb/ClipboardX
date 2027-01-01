@@ -8,8 +8,8 @@ pub use cbx_shell_fsm::{
     CAPSULE_IDLE_HEIGHT, CAPSULE_IDLE_WIDTH, CAPSULE_TOP_HEIGHT, CAPSULE_TOP_WIDTH,
 };
 use cbx_ui_primitives::{
-    ThemePalette, brand_capsule_mark, inter_font_family, is_blind_dragging,
-    reset_blind_drag_click_guard, was_blind_drag_consumed,
+    ThemePalette, inter_font_family, is_blind_dragging, reset_blind_drag_click_guard,
+    themed_brand_mark, was_blind_drag_consumed,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -576,7 +576,7 @@ pub fn render_idle_mini_capsule(
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(brand_capsule_mark(icon_sz, palette.is_dark)),
+                .child(themed_brand_mark(icon_sz, palette.accent_blue)),
         )
         .when_some(queue_badge, |el, (badge_text, is_amber)| {
             let (badge_bg, badge_fg) = if is_amber {

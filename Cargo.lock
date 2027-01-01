@@ -1224,6 +1224,7 @@ dependencies = [
  "global-hotkey",
  "image",
  "proptest",
+ "resvg",
  "tracing",
  "tray-icon",
 ]

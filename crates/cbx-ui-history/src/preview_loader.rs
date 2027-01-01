@@ -27,46 +27,69 @@ use super::{
     ToastBanner,
 };
 
+impl ToastBanner {
+    pub(super) const EXIT: Duration = Duration::from_millis(120);
+
+    pub(super) fn ttl(&self) -> Duration {
+        Duration::from_millis(if self.undoable { 4000 } else { 2800 })
+    }
+}
+
 impl HistoryPanel {
-    /// Shows a standard transient toast message (`2.8s`).
     pub(super) fn show_toast(&mut self, msg: String, cx: &mut Context<'_, Self>) {
-        let now = Instant::now();
-        self.toast_banner = Some(ToastBanner {
-            message: msg,
-            shown_at: now,
-            undoable: false,
-        });
-        self.toast_clear_task = Some(cx.spawn(async move |weak, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(2850))
-                .await;
-            let _ = weak.update(cx, |panel, cx| {
-                if panel.toast_banner.as_ref().is_some_and(|b| {
-                    !b.undoable && b.shown_at.elapsed() >= Duration::from_millis(2750)
-                }) {
-                    panel.toast_banner = None;
-                    cx.notify();
-                }
-            });
-        }));
-        cx.notify();
+        self.present_toast(msg, false, cx);
     }
 
-    /// Shows a compact deletion Undo capsule (`4.0s` visual display while `Ctrl+Z` remains valid for `UNDO_TTL = 30s`).
+    /// The banner expires independently of the longer keyboard undo window.
     pub(super) fn show_undo_toast(&mut self, msg: String, cx: &mut Context<'_, Self>) {
-        let now = Instant::now();
-        self.toast_banner = Some(ToastBanner {
-            message: msg,
-            shown_at: now,
-            undoable: true,
-        });
+        self.present_toast(msg, true, cx);
+    }
+
+    fn present_toast(&mut self, message: String, undoable: bool, cx: &mut Context<'_, Self>) {
+        let shown_at = Instant::now();
+        let banner = ToastBanner {
+            message,
+            shown_at,
+            undoable,
+        };
+        let ttl = banner.ttl();
+        let animate = self
+            .ports
+            .config()
+            .snapshot_config()
+            .portable
+            .smooth_collapse_animation
+            && !cx.reduce_motion();
+        self.toast_banner = Some(banner);
         self.toast_clear_task = Some(cx.spawn(async move |weak, cx| {
-            let visual_ttl = Duration::from_millis(4000);
-            cx.background_executor().timer(visual_ttl).await;
+            // Sleep through the stationary part instead of repainting an idle history list.
+            if animate {
+                cx.background_executor()
+                    .timer((ttl - ToastBanner::EXIT).saturating_sub(shown_at.elapsed()))
+                    .await;
+                let still_visible = weak.update(cx, |panel, cx| {
+                    let current = panel
+                        .toast_banner
+                        .as_ref()
+                        .is_some_and(|b| b.shown_at == shown_at);
+                    if current {
+                        cx.notify();
+                    }
+                    current
+                });
+                if !matches!(still_visible, Ok(true)) {
+                    return;
+                }
+            }
+            cx.background_executor()
+                .timer(ttl.saturating_sub(shown_at.elapsed()))
+                .await;
             let _ = weak.update(cx, |panel, cx| {
-                if panel.toast_banner.as_ref().is_some_and(|b| {
-                    b.undoable && b.shown_at.elapsed() >= Duration::from_millis(3900)
-                }) {
+                if panel
+                    .toast_banner
+                    .as_ref()
+                    .is_some_and(|b| b.shown_at == shown_at)
+                {
                     panel.toast_banner = None;
                     cx.notify();
                 }

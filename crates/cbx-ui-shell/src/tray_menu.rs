@@ -6,8 +6,8 @@ use std::time::Instant;
 use cbx_domain::{LayoutSpec, TrayAction};
 pub use cbx_shell_fsm::{TRAY_MENU_HEIGHT, TRAY_MENU_WIDTH, tray_menu_scaled_size};
 use cbx_ui_primitives::{
-    AppIcon, MotionSpec, ThemePalette, app_icon, brand_app_icon, ease_out_expo_cubic, lerp_f32,
-    mono_font_family, spx, ui_font_family,
+    AppIcon, MotionSpec, ThemePalette, app_icon, ease_out_expo_cubic, lerp_f32, mono_font_family,
+    spx, themed_brand_mark, ui_font_family,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -121,7 +121,7 @@ impl TrayMenuView {
                     .flex()
                     .items_center()
                     .gap(px(spx(ui_scale, 6.0)))
-                    .child(brand_app_icon(spx(ui_scale, 18.0)))
+                    .child(themed_brand_mark(spx(ui_scale, 18.0), palette.accent_blue))
                     .child(
                         div()
                             .text_size(px(spx(ui_scale, 11.5)))

@@ -318,6 +318,76 @@ fn lite_policy_disables_in_app_updater_ui_and_runtime_operations(cx: &mut TestAp
     ignore = "GPUI debug selectors stripped in release"
 )]
 #[gpui_kit::test]
+fn paper_theme_rows_select_light_and_dark_independently(cx: &mut TestAppContext) {
+    let _serial_guard = acquire_headless_ui_test_lock();
+    let dir = IsolatedTestDir::new("lite_paper_themes");
+    let runtime = build_test_runtime(&dir).expect("bootstrap isolated runtime");
+    runtime.config().update_config(|c| {
+        c.window.is_compact_mode = false;
+        c.portable.smooth_collapse_animation = false;
+    });
+
+    cx.update(gpui_kit::init);
+    let ws_slot: Rc<RefCell<Option<gpui_kit::Entity<AppWorkspaceView>>>> =
+        Rc::new(RefCell::new(None));
+    let ws_capture = Rc::clone(&ws_slot);
+    let rt = Rc::clone(&runtime);
+    let handle = cx.open_window(size(px(860.0), px(640.0)), move |window, cx| {
+        let view = cx.new(|cx| AppWorkspaceView::new_standalone(rt, window, cx));
+        *ws_capture.borrow_mut() = Some(view.clone());
+        gpui_kit::base::Root::new(view, window, cx).bg(gpui_kit::transparent_black())
+    });
+    let workspace = ws_slot.borrow_mut().take().expect("mount workspace");
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+    redraw_headless(&mut vcx);
+    vcx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| {
+            ws.open_settings(Some(SettingsTab::AppearanceTheme), window, cx)
+        });
+        let _ = window.draw(cx);
+    });
+    vcx.run_until_parked();
+    redraw_headless(&mut vcx);
+    let mut right = [px(0.); 2];
+    for &id in cbx_domain::ThemeId::ALL {
+        let selector = id.display_name();
+        let bounds = vcx.debug_bounds(selector).expect("visible preset");
+        let row = usize::from(id.is_dark());
+        assert!(bounds.left() >= right[row] && bounds.right() <= px(860.));
+        assert!(bounds.size.width >= px(50.) && bounds.bottom() <= px(640.));
+        right[row] = bounds.right();
+    }
+    click_debug_selector(
+        &mut vcx,
+        cbx_domain::ThemeId::PineLight.display_name(),
+        Modifiers::none(),
+    );
+    redraw_headless(&mut vcx);
+    click_debug_selector(
+        &mut vcx,
+        cbx_domain::ThemeId::BerryDark.display_name(),
+        Modifiers::none(),
+    );
+    redraw_headless(&mut vcx);
+    let cfg = runtime.config().snapshot_config();
+    assert_eq!(cfg.portable.theme_mode, cbx_domain::ThemeMode::System);
+    assert_eq!(
+        cbx_ui_primitives::resolve_theme_id(&cfg, gpui_kit::WindowAppearance::Light),
+        cbx_domain::ThemeId::PineLight
+    );
+    assert_eq!(
+        cbx_ui_primitives::resolve_theme_id(&cfg, gpui_kit::WindowAppearance::Dark),
+        cbx_domain::ThemeId::BerryDark
+    );
+    runtime.shell().shutdown_gracefully();
+    runtime.history().shutdown();
+}
+
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "GPUI debug selectors stripped in release"
+)]
+#[gpui_kit::test]
 fn independent_font_scale_controls_and_shortcuts_adjust_without_resizing_window(
     cx: &mut TestAppContext,
 ) {
@@ -449,7 +519,7 @@ fn independent_font_scale_controls_and_shortcuts_adjust_without_resizing_window(
         100
     );
 
-    // 2. Settings -> Appearance exposes presets, +/-/Reset buttons, and live preview card.
+    // Settings keeps both steppers visible and previews the current body size.
     vcx.update(|window, cx| {
         workspace.update(cx, |ws, cx| {
             ws.open_settings(Some(SettingsTab::AppearanceTheme), window, cx);
@@ -461,12 +531,51 @@ fn independent_font_scale_controls_and_shortcuts_adjust_without_resizing_window(
 
     assert!(vcx.debug_bounds("font-scale-card").is_some());
     assert!(vcx.debug_bounds("font-scale-live-preview").is_some());
-    assert!(vcx.debug_bounds("ui-font-scale-seg-0").is_some());
-    assert!(vcx.debug_bounds("ui-font-scale-seg-4").is_some());
-    assert!(vcx.debug_bounds("font-scale-reset").is_none());
-
-    click_debug_selector(&mut vcx, "ui-font-scale-seg-3", Modifiers::none());
+    assert!(vcx.debug_bounds("ui-font-scale-seg-0").is_none());
+    assert!(vcx.debug_bounds("ui-font-scale-seg-4").is_none());
+    assert!(vcx.debug_bounds("ui-scale-preset-seg-0").is_none());
+    assert_eq!(
+        runtime
+            .config()
+            .snapshot_config()
+            .scaled_font_px(cbx_domain::DsType::BODY_PX),
+        12.
+    );
+    for controls in [
+        [
+            "font-scale-dec",
+            "font-scale-value",
+            "font-scale-inc",
+            "font-scale-reset",
+        ],
+        [
+            "ui-scale-dec",
+            "ui-scale-value",
+            "ui-scale-inc",
+            "ui-scale-reset",
+        ],
+    ] {
+        let mut right = px(0.);
+        for selector in controls {
+            let bounds = vcx.debug_bounds(selector).expect("stepper control");
+            assert!(bounds.left() >= right);
+            assert!(bounds.size.width > px(0.));
+            right = bounds.right();
+        }
+    }
+    click_debug_selector(&mut vcx, "font-scale-dec", Modifiers::none());
     redraw_headless(&mut vcx);
+    assert_eq!(
+        runtime
+            .config()
+            .snapshot_config()
+            .normalized_font_scale_percent(),
+        95
+    );
+    for _ in 0..7 {
+        click_debug_selector(&mut vcx, "font-scale-inc", Modifiers::none());
+        redraw_headless(&mut vcx);
+    }
     assert_eq!(
         runtime
             .config()
@@ -500,6 +609,36 @@ fn independent_font_scale_controls_and_shortcuts_adjust_without_resizing_window(
         initial_dual_w
     );
 
+    // Scroll the second card clear of the window's lower inset before testing its controls.
+    let position = vcx
+        .debug_bounds("font-scale-card")
+        .expect("font row")
+        .center();
+    vcx.update(|window, cx| {
+        window.dispatch_event(
+            gpui_kit::PlatformInput::Scroll(gpui_kit::ScrollEvent {
+                position,
+                delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-160.))),
+                ..Default::default()
+            }),
+            cx,
+        );
+    });
+    redraw_headless(&mut vcx);
+    for (button, percent) in [
+        ("ui-scale-dec", 95),
+        ("ui-scale-inc", 100),
+        ("ui-scale-inc", 105),
+        ("ui-scale-reset", 100),
+    ] {
+        assert!(vcx.debug_bounds(button).expect("scale button").bottom() < px(640.));
+        click_debug_selector(&mut vcx, button, Modifiers::none());
+        redraw_headless(&mut vcx);
+        let config = runtime.config().snapshot_config();
+        assert_eq!(config.normalized_ui_scale_percent(), percent);
+        assert_eq!(config.normalized_font_scale_percent(), 100);
+    }
+
     runtime.shell().shutdown_gracefully();
     runtime.history().shutdown();
 }
@@ -525,6 +664,9 @@ fn token_entry_is_separate_from_history_filters_in_both_layouts(cx: &mut TestApp
         });
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         redraw_headless(&mut vcx);
+        let original = vcx
+            .debug_bounds("tab-filter.tokens")
+            .expect("history token tab");
         for selector in ["tab-filter.tokens", "tab-filter.files"] {
             let files = vcx.debug_bounds("tab-filter.files").expect("Files");
             let token = vcx.debug_bounds("tab-filter.tokens").expect("Tokens");
@@ -534,6 +676,12 @@ fn token_entry_is_separate_from_history_filters_in_both_layouts(cx: &mut TestApp
             );
             assert!(token.right() <= px(width));
             assert_eq!(token.center().y, files.center().y);
+            assert_eq!(token.size.height, files.size.height);
+            assert!(
+                (token.size.width - files.size.width).abs() <= px(1.),
+                "{files:?} {token:?}"
+            );
+            assert_eq!(original, token, "switching tabs must not move the strip");
             click_debug_selector(&mut vcx, selector, Modifiers::none());
             vcx.run_until_parked();
             redraw_headless(&mut vcx);
@@ -542,6 +690,17 @@ fn token_entry_is_separate_from_history_filters_in_both_layouts(cx: &mut TestApp
                 selector == "tab-filter.tokens"
             );
             assert!(vcx.debug_bounds("token-pass").is_none());
+            if selector == "tab-filter.tokens" {
+                assert_eq!(vcx.debug_bounds("token-detail-pane").is_some(), !compact);
+                assert!(vcx.debug_bounds("btn-compact").is_some());
+                assert!(vcx.debug_bounds("token-find").is_some());
+                click_debug_selector(&mut vcx, "token-empty-add-0", Modifiers::none());
+                vcx.run_until_parked();
+                redraw_headless(&mut vcx);
+                assert!(vcx.debug_bounds("token-label").is_some());
+                assert_eq!(vcx.debug_bounds("tab-filter.tokens"), Some(original));
+                assert_eq!(vcx.debug_bounds("token-detail-pane").is_some(), !compact);
+            }
         }
         runtime.shell().shutdown_gracefully();
         runtime.history().shutdown();

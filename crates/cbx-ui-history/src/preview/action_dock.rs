@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use cbx_config::i18n::is_zh_locale;
 
-use cbx_domain::{ClipItem, ClipKind, DsRadius, DsType, LayoutSpec, SmartSubtype};
+use cbx_domain::{ClipItem, ClipKind, DsType, LayoutSpec, SmartSubtype};
 use cbx_ui_primitives::{
     AppIcon, COMPACT_TOOLTIP_SHOW_DELAY, KitIcon, ThemePalette, action_dock_secondary_btn,
     action_dock_soft_btn, app_icon, build_compact_tooltip, kit_icon, reset_blind_drag_click_guard,
@@ -219,11 +219,6 @@ fn adaptive_dock_icon_btn(
         palette.bg_subcard
     };
     let shadows = palette.segmented_pill_shadows();
-    let radius = if size_px < LayoutSpec::ACTION_DOCK_HEIGHT {
-        DsRadius::PILL
-    } else {
-        LayoutSpec::ACTION_DOCK_RADIUS
-    };
     let tip_label: SharedString = tooltip_text.into();
     let tip_palette = palette.clone();
     div()
@@ -231,9 +226,17 @@ fn adaptive_dock_icon_btn(
         .debug_selector(move || id.to_owned())
         .cursor_pointer()
         .size(px(spx(ui_scale, size_px)))
-        .rounded(px(spx(ui_scale, radius)))
+        .rounded_full()
         .bg(bg)
-        .when(is_elevated_neutral, |el| el.shadow(shadows))
+        .when(is_elevated_neutral, |el| {
+            el.border_1()
+                .border_color(if palette.is_dark {
+                    palette.text_primary.opacity(0.08)
+                } else {
+                    palette.divider_subtle.opacity(0.55)
+                })
+                .shadow(shadows)
+        })
         .hover(|s| s.opacity(0.88))
         .flex()
         .items_center()
@@ -266,19 +269,16 @@ fn adaptive_dock_primary_btn(
 ) -> AnyElement {
     let tip_label: SharedString = label.to_owned().into();
     let tip_palette = palette.clone();
-    let radius = if layout.control_height < LayoutSpec::ACTION_DOCK_HEIGHT {
-        DsRadius::PILL
-    } else {
-        LayoutSpec::ACTION_DOCK_RADIUS
-    };
+    let (cta_bg, cta_fg) = crate::shared_ui::high_contrast_cta_colors(palette);
     let mut btn = div()
         .id(id)
         .debug_selector(move || id.to_owned())
         .cursor_pointer()
         .h(px(spx(ui_scale, layout.control_height)))
-        .rounded(px(spx(ui_scale, radius)))
-        .bg(palette.accent_blue)
-        .hover(|s| s.opacity(0.92))
+        .rounded_full()
+        .bg(cta_bg)
+        .shadow(palette.segmented_pill_shadows())
+        .hover(|s| s.opacity(0.90))
         .flex()
         .items_center()
         .justify_center()
@@ -308,7 +308,7 @@ fn adaptive_dock_primary_btn(
             .child(app_icon(
                 AppIcon::Paste,
                 spx(ui_scale, primary_icon_px),
-                palette.accent_on_primary,
+                cta_fg,
             ));
     } else {
         let (text_px, line_h) = if layout.control_height <= 22.0 {
@@ -321,13 +321,13 @@ fn adaptive_dock_primary_btn(
             .gap(px(spx(ui_scale, 4.5)))
             .text_size(px(spx(ui_scale, text_px)))
             .line_height(px(spx(ui_scale, line_h)))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(palette.accent_on_primary)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(cta_fg)
             .when(layout.primary_show_icon, |el| {
                 el.child(app_icon(
                     AppIcon::Paste,
                     spx(ui_scale, primary_icon_px),
-                    palette.accent_on_primary,
+                    cta_fg,
                 ))
             })
             .child(label.to_owned());

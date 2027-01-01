@@ -15,6 +15,97 @@ use gpui_kit::{
 
 use cbx_ui_core::image_registry::CachedGpuImage;
 
+/// A single neutral wash keeps the backdrop visible without tinting the entire window.
+pub(super) fn panel_background(palette: &ThemePalette, vibrancy: bool) -> gpui_kit::Background {
+    let alpha = if !vibrancy {
+        1.0
+    } else if palette.is_dark {
+        0.32
+    } else {
+        0.26
+    };
+    palette.bg_window.opacity(alpha).into()
+}
+
+/// Keep the preview and token forms on the same surface. Leave the outer shadow to the shell.
+pub(super) fn content_surface(palette: &ThemePalette, vibrancy: bool) -> Hsla {
+    let alpha = if !vibrancy {
+        1.0
+    } else if palette.is_dark {
+        0.38
+    } else {
+        0.44
+    };
+    palette.bg_surface.opacity(alpha)
+}
+
+/// Crisp 1px perimeter hairline tailored for frosted light and obsidian dark window edges.
+pub(super) fn window_inner_hairline(palette: &ThemePalette) -> Hsla {
+    if palette.is_dark {
+        palette.text_primary.opacity(0.095)
+    } else {
+        palette.divider_subtle.opacity(0.68)
+    }
+}
+
+/// High-contrast solid pill colors for primary action buttons (`Paste` / `Copy`).
+pub(super) fn high_contrast_cta_colors(palette: &ThemePalette) -> (Hsla, Hsla) {
+    if palette.is_dark {
+        (palette.text_primary, palette.bg_window)
+    } else {
+        (palette.text_primary, palette.bg_subcard)
+    }
+}
+
+/// Raise the active segment without a second accent competing with the selected row.
+pub(super) fn active_nav_pill_colors(palette: &ThemePalette) -> (Hsla, Hsla, Hsla) {
+    let fill = if palette.is_dark {
+        palette.bg_selected
+    } else {
+        palette.bg_subcard
+    };
+    (
+        fill,
+        palette.text_primary.opacity(0.09),
+        palette.text_primary,
+    )
+}
+
+/// Two offset sheets give empty states the same silhouette at every UI scale.
+pub(super) fn empty_artwork(
+    icon: cbx_ui_primitives::KitIcon,
+    tint: Hsla,
+    ink: Hsla,
+    scale: f32,
+    palette: &ThemePalette,
+) -> Div {
+    let sheet = || {
+        div()
+            .absolute()
+            .size(px(spx(scale, 34.0)))
+            .rounded(px(spx(scale, 10.0)))
+    };
+    div()
+        .relative()
+        .flex_shrink_0()
+        .w(px(spx(scale, 44.0)))
+        .h(px(spx(scale, 44.0)))
+        .child(sheet().top_0().left_0().bg(ink.opacity(0.15)))
+        .child(
+            sheet()
+                .top(px(spx(scale, 5.0)))
+                .left(px(spx(scale, 6.0)))
+                .bg(cbx_ui_primitives::lerp_hsla(palette.bg_subcard, tint, 0.65))
+                .border_1()
+                .border_color(ink.opacity(0.20))
+                .shadow(palette.segmented_pill_shadows())
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(cbx_ui_primitives::kit_icon(icon, spx(scale, 18.0), ink)),
+        )
+}
+
 /// Placement of the content-type visual indicator on two-line list rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TwoLineTypeIndicator {

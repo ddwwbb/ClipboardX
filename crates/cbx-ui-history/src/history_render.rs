@@ -158,6 +158,8 @@ impl Render for HistoryPanel {
             vault_policy: cfg.local.vault_unlock_policy,
             vault_timeout_minutes: cfg.local.vault_timeout_minutes,
             is_paused: pre.is_paused,
+            search_focused: self.is_search_focused(window, cx),
+            animate: cfg.portable.smooth_collapse_animation && !cx.reduce_motion(),
             mask_sensitive: cfg.portable.mask_sensitive_preview,
             is_compact_single_line: cfg.portable.list_item_style
                 == ListItemStyle::CompactSingleLine,
@@ -168,13 +170,19 @@ impl Render for HistoryPanel {
                 .drawer_layout
                 .map_or(drawer.left_list_width, |l| l.left_w),
             body_gap: layout.body_gap,
+            pad_top: layout.pad_top,
+            pad_bottom: layout.pad_bottom,
+            body_px: layout.body_px,
+            outer_gap: layout.outer_gap,
+            vibrancy: cfg.portable.window_vibrancy,
         };
 
         if self.active_tab == FilterTab::Tokens {
             return self.render_tokens(&chrome, window, cx);
         }
         self.tokens = Default::default();
-        let strips = self.render_history_strips(&chrome, &layout, count_text, &mut right_pane, cx);
+        let strips =
+            self.render_history_strips(&chrome, &layout, count_text, &mut right_pane, window, cx);
         let overlays = self.render_history_overlays(&chrome, &layout, drawer.left_list_width, cx);
 
         let subform_focused = self.is_subform_focused(window, cx);
@@ -191,7 +199,12 @@ impl Render for HistoryPanel {
             .relative()
             .size_full()
             .rounded(px(cbx_domain::LayoutSpec::WINDOW_RADIUS))
-            .bg(palette.bg_window)
+            .bg(crate::shared_ui::panel_background(
+                &palette,
+                chrome.vibrancy,
+            ))
+            .border_1()
+            .border_color(crate::shared_ui::window_inner_hairline(&palette))
             .pt(px(layout.pad_top))
             .pb(px(layout.pad_bottom))
             .px(px(layout.body_px))
@@ -257,7 +270,11 @@ impl HistoryPanel {
         cx: &mut Context<'_, Self>,
     ) -> HistoryPreRenderState {
         self.images.flush_evicted_gpu_images(Some(window), cx);
-        self.step_tab_spring_frame(window, cx);
+        self.step_tab_spring_frame(
+            cfg.portable.smooth_collapse_animation && !cx.reduce_motion(),
+            window,
+            cx,
+        );
         self.sync_search_placeholder_for_tab(false, window, cx);
 
         if !slim_visual
@@ -490,6 +507,7 @@ impl HistoryPanel {
         layout: &HistoryLayoutMetrics,
         count_text: String,
         right_pane: &mut Option<AnyElement>,
+        window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> HistoryStrips {
         let palette = chrome.palette;
@@ -512,8 +530,7 @@ impl HistoryPanel {
             self.render_history_list(chrome, cx)
         };
         let footer_bar = self.render_footer_bar(chrome, count_text, cx);
-        let toast_banner =
-            self.render_toast_banner(slim_visual, ui_scale, layout.body_px, palette, cx);
+        let toast_banner = self.render_toast_banner(chrome, layout.body_px, window, cx);
         HistoryStrips {
             top_bar,
             filter_strip,

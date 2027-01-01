@@ -10,7 +10,8 @@ use cbx_ui_primitives::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, FontWeight, Hsla, MouseButton, Window, div, px,
+    Animation, AnimationExt, AnyElement, App, ClickEvent, Context, FontWeight, Hsla, MouseButton,
+    Window, div, px,
 };
 
 use cbx_ui_core::platform_bridge::primary_modifier_is_command;
@@ -147,6 +148,21 @@ impl HistoryPanel {
             .when_some(bottom.batch_manage, |card, row| card.child(row))
             .child(bottom.separator)
             .child(bottom.preferences);
+
+        let card = if cfg.portable.smooth_collapse_animation && !cx.reduce_motion() {
+            card.with_animation(
+                "toolbox-entrance",
+                Animation::new(std::time::Duration::from_millis(150))
+                    .with_easing(cbx_ui_primitives::ease_out_expo_cubic),
+                move |card, t| {
+                    card.opacity(0.40 + 0.60 * t)
+                        .top(px(spx(ui_scale, 40.0) - (1.0 - t) * spx(ui_scale, 5.0)))
+                },
+            )
+            .into_any_element()
+        } else {
+            card.into_any_element()
+        };
 
         Some(dismissible_popover_backdrop(
             "history-toolbox-popover-backdrop",

@@ -8,6 +8,14 @@ use cbx_platform_shared::{MacosBoundedReadOutcome, is_macos_nsstring_within_byte
 
 pub(crate) use super::objc_abi::ObjcBool;
 
+pub(crate) unsafe fn msg_set_frame(obj: *mut c_void, frame: CgRect) {
+    type SetFrameFn = unsafe extern "C" fn(*mut c_void, *mut c_void, CgRect);
+    // SAFETY: Matches `-[NSView setFrame:]` ABI on macOS ARM64/x86_64.
+    let f: SetFrameFn = unsafe { std::mem::transmute(objc_msgSend as *const c_void) };
+    // SAFETY: Caller guarantees a live NSView or CALayer on the main thread.
+    unsafe { f(obj, sel(c"setFrame:"), frame) };
+}
+
 const NS_UTF8_STRING_ENCODING: usize = 4;
 
 #[repr(C)]
@@ -894,4 +902,12 @@ pub(crate) unsafe fn slice_to_nsdata(bytes: &[u8]) -> Option<*mut c_void> {
         )
     };
     (!obj.is_null()).then_some(obj)
+}
+
+pub(crate) unsafe fn msg_void1_f64(obj: *mut c_void, s: *mut c_void, a1: f64) {
+    type VoidF64Fn = unsafe extern "C" fn(*mut c_void, *mut c_void, f64);
+    // SAFETY: Matches Objective-C `void` selector taking a single `CGFloat` (`f64`).
+    let f: VoidF64Fn = unsafe { std::mem::transmute(objc_msgSend as *const c_void) };
+    // SAFETY: Caller guarantees valid Objective-C receiver and selector.
+    unsafe { f(obj, s, a1) };
 }

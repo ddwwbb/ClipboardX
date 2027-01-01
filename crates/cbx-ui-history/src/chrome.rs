@@ -9,7 +9,7 @@ mod chrome_topbar;
 
 use std::rc::Rc;
 
-use cbx_domain::{DsRadius, DsType, FilterTab, VaultUnlockPolicy};
+use cbx_domain::{DsType, FilterTab, VaultUnlockPolicy};
 use cbx_ui_primitives::{
     AppIcon, ThemePalette, app_icon, damped_chrome_font_scale, fpx, inter_font_family,
     is_blind_dragging, reset_blind_drag_click_guard, spx, was_blind_drag_consumed,
@@ -37,6 +37,8 @@ pub(super) struct PanelChromeCtx<'a> {
     pub(super) vault_policy: VaultUnlockPolicy,
     pub(super) vault_timeout_minutes: u32,
     pub(super) is_paused: bool,
+    pub(super) search_focused: bool,
+    pub(super) animate: bool,
     pub(super) mask_sensitive: bool,
     pub(super) is_compact_single_line: bool,
     pub(super) has_update_badge: bool,
@@ -44,6 +46,22 @@ pub(super) struct PanelChromeCtx<'a> {
     pub(super) font_scale: f32,
     pub(super) left_list_width: f32,
     pub(super) body_gap: f32,
+    pub(super) pad_top: f32,
+    pub(super) pad_bottom: f32,
+    pub(super) body_px: f32,
+    pub(super) outer_gap: f32,
+    pub(super) vibrancy: bool,
+}
+
+/// The leading edge follows the spring, while the trailing edge lags by at most
+/// one third of a segment. Both edges remain inside the track during reversals.
+fn pill_bounds(position: f32, velocity: f32, count: usize) -> (f32, f32) {
+    let n = count.max(1) as f32;
+    let start = position.clamp(0.0, n - 1.0);
+    let trail = (velocity * 0.016).clamp(-0.33, 0.33);
+    let left = (start - trail.max(0.0)).max(0.0);
+    let right = (start + 1.0 - trail.min(0.0)).min(n);
+    (left / n, (right - left) / n)
 }
 
 impl HistoryPanel {
@@ -60,7 +78,7 @@ impl HistoryPanel {
         let has_update_badge = ctx.has_update_badge;
 
         let bar_h = spx(ui_scale, 26.0);
-        let ctrl_r = spx(ui_scale, DsRadius::CONTROL);
+        let ctrl_r = bar_h * 0.5;
 
         let primary_is_cmd = primary_modifier_is_command();
 
@@ -181,10 +199,9 @@ impl HistoryPanel {
         let ui_scale = ctx.ui_scale;
 
         let track_h = spx(ui_scale, 26.0);
-        let track_r = spx(ui_scale, DsRadius::ROW);
-        let track_pad = spx(ui_scale, 2.0);
-        let item_gap = spx(ui_scale, 1.0);
-        let pill_r = spx(ui_scale, DsRadius::PILL);
+        let track_pad = spx(ui_scale, 2.5);
+        let (active_pill_bg, active_pill_border, active_pill_ink) =
+            crate::shared_ui::active_nav_pill_colors(palette);
         let chrome_font = damped_chrome_font_scale(ctx.font_scale);
         let font_sz = fpx(ui_scale, chrome_font, DsType::CAPTION_PX);
         let line_h = fpx(ui_scale, chrome_font, DsType::CAPTION_LH);
@@ -194,23 +211,57 @@ impl HistoryPanel {
             [history @ .., FilterTab::Tokens] => (history, true),
             tabs => (tabs, false),
         };
-        let tab_count = history_tabs.len().max(1) as f32;
         let tokens_active = self.active_tab == FilterTab::Tokens;
-        let spring_moving = !tokens_active && !self.tab_spring.is_settled();
-        let spring_left_ratio =
-            (self.tab_spring.position / tab_count).clamp(0.0, 1.0 - 1.0 / tab_count);
-        let spring_w_ratio = 1.0 / tab_count;
+        let (left, width) = pill_bounds(
+            self.tab_spring.position,
+            self.tab_spring.velocity,
+            history_tabs.len(),
+        );
 
-        let tab_button = |tab: FilterTab| {
+        let selected_pill = |left, width| {
             div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(relative(left))
+                .w(relative(width))
+                .rounded_full()
+                .bg(active_pill_bg)
+                .border_1()
+                .border_color(active_pill_border)
+                .shadow(palette.segmented_pill_shadows())
+        };
+        let tab_button = |tab: FilterTab| {
+            let active = self.active_tab == tab;
+            let label = cbx_config::t!(tab.i18n_key()).to_string();
+            let ink = if active {
+                active_pill_ink
+            } else {
+                palette.text_secondary
+            };
+            let button = div()
                 .id(SharedString::from(format!("tab-{}", tab.i18n_key())))
                 .debug_selector(move || format!("tab-{}", tab.i18n_key()))
                 .cursor_pointer()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .rounded_full()
+                .overflow_hidden()
                 .flex()
                 .items_center()
                 .justify_center()
                 .text_size(px(font_sz))
                 .line_height(px(line_h))
+                .text_color(ink)
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .when(!active, |el| {
+                    el.hover(|s| s.bg(palette.text_muted.opacity(0.09)))
+                })
                 .on_mouse_down(MouseButton::Left, |_, _, _| reset_blind_drag_click_guard())
                 .on_mouse_up(
                     MouseButton::Left,
@@ -226,70 +277,37 @@ impl HistoryPanel {
                             this.focus_search_in_place(window, cx);
                         }
                     }),
+                );
+            // Keep narrow segments legible in locales with long labels.
+            if label.is_ascii() && label.len() > 5 {
+                let icon = match tab {
+                    FilterTab::Favorites => cbx_ui_primitives::KitIcon::Star,
+                    FilterTab::Accounts | FilterTab::Tokens => cbx_ui_primitives::KitIcon::KeyRound,
+                    _ => return button.child(div().truncate().child(label)),
+                };
+                attach_topbar_tooltip(
+                    button.child(cbx_ui_primitives::kit_icon(icon, spx(ui_scale, 13.0), ink)),
+                    TopbarTooltipSpec {
+                        label,
+                        shortcut: None,
+                    },
+                    ui_scale,
+                    palette,
                 )
+            } else {
+                button.child(div().truncate().child(label))
+            }
         };
-        let track = div()
+        let history = div()
+            .relative()
             .flex_1()
+            .flex_grow(history_tabs.len() as f32)
             .min_w_0()
             .h_full()
-            .rounded(px(track_r))
-            .bg(palette.bg_surface)
-            .p(px(track_pad))
-            .child(
-                div()
-                    .relative()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(item_gap))
-                    .when(spring_moving, |el| {
-                        el.child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .bottom_0()
-                                .left(relative(spring_left_ratio))
-                                .w(relative(spring_w_ratio))
-                                .rounded(px(pill_r))
-                                .bg(palette.bg_subcard)
-                                .shadow(palette.segmented_pill_shadows()),
-                        )
-                    })
-                    .children(history_tabs.iter().copied().map(|tab| {
-                        let active = self.active_tab == tab;
-                        let label = cbx_config::t!(tab.i18n_key()).to_string();
-                        let show_static_pill = active && !spring_moving;
-                        let pill_shadows = palette.segmented_pill_shadows();
-
-                        let active_ink =
-                            tab.semantic_tone().map_or(palette.accent_blue_ink, |tone| {
-                                palette.badge_tone_colors(tone).1
-                            });
-
-                        tab_button(tab)
-                            .flex_1()
-                            .h_full()
-                            .rounded(px(pill_r))
-                            .bg(if show_static_pill {
-                                palette.bg_subcard
-                            } else {
-                                gpui_kit::transparent_black()
-                            })
-                            .when(show_static_pill, |el| el.shadow(pill_shadows))
-                            .hover(|s| if active { s } else { s.bg(palette.bg_hover) })
-                            .font_weight(if active {
-                                FontWeight::MEDIUM
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(if active {
-                                active_ink
-                            } else {
-                                palette.text_muted
-                            })
-                            .child(label)
-                    })),
-            );
+            .flex()
+            .items_center()
+            .when(!tokens_active, |el| el.child(selected_pill(left, width)))
+            .children(history_tabs.iter().copied().map(&tab_button));
 
         div()
             .w_full()
@@ -297,27 +315,34 @@ impl HistoryPanel {
             .flex_shrink_0()
             .flex()
             .items_center()
-            .gap(px(spx(ui_scale, 6.0)))
-            .child(track)
+            .rounded_full()
+            .bg(palette.bg_recessed)
+            .border_1()
+            .border_color(if palette.is_dark {
+                palette.text_primary.opacity(0.07)
+            } else {
+                palette.divider_subtle.opacity(0.55)
+            })
+            .p(px(track_pad))
+            .child(history)
             .when(show_tokens, |row| {
-                let (bg, ink) = if tokens_active {
-                    (palette.accent_blue, palette.accent_on_primary)
-                } else {
-                    (palette.accent_blue_soft, palette.accent_blue_ink)
-                };
                 row.child(
-                    tab_button(FilterTab::Tokens)
+                    div()
                         .flex_shrink_0()
+                        .w(px(1.0))
+                        .mx(px(spx(ui_scale, 3.0)))
+                        .h(px(spx(ui_scale, 11.0)))
+                        .bg(palette.text_muted.opacity(0.25)),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
                         .h_full()
-                        .px(px(spx(ui_scale, 7.0)))
-                        .gap(px(spx(ui_scale, 3.0)))
-                        .rounded(px(track_r))
-                        .bg(bg)
-                        .text_color(ink)
-                        .font_weight(FontWeight::MEDIUM)
-                        .hover(|s| s.opacity(0.82))
-                        .child(app_icon(AppIcon::Key, spx(ui_scale, 12.0), ink))
-                        .child(cbx_config::t!("filter.tokens").into_owned()),
+                        .flex()
+                        .when(tokens_active, |el| el.child(selected_pill(0., 1.)))
+                        .child(tab_button(FilterTab::Tokens)),
                 )
             })
             .into_any_element()
@@ -629,6 +654,7 @@ fn recessed_topbar_btn(
             .rounded(px(metrics.radius_px))
             .bg(bg)
             .hover(|s| s.bg(palette.bg_control_secondary))
+            .active(|s| s.bg(palette.bg_selected))
             .flex()
             .items_center()
             .justify_center()
@@ -666,8 +692,8 @@ fn settings_topbar_icon_btn(
             .size(px(metrics.box_sz))
             .flex_shrink_0()
             .rounded(px(metrics.radius_px))
-            .bg(palette.bg_recessed)
             .hover(|s| s.bg(palette.bg_control_secondary))
+            .active(|s| s.bg(palette.bg_selected))
             .flex()
             .items_center()
             .justify_center()
@@ -740,4 +766,60 @@ fn queue_banner_pill_btn(
         })
         .child(label)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pill_bounds;
+
+    #[test]
+    fn filter_indicator_is_bounded_and_settles_exactly_on_each_segment() {
+        for count in 1..=9 {
+            for i in 0..count {
+                let (x, width) = pill_bounds(i as f32, 0.0, count);
+                assert_eq!(x, i as f32 / count as f32);
+                assert_eq!(width, 1.0 / count as f32);
+            }
+            for position in [-0.1, 0.0, 0.5, 2.3, 6.8, 9.1] {
+                for speed in [-90.0, -3.0, 0.0, 3.0, 90.0] {
+                    let (x, width) = pill_bounds(position, speed, count);
+                    assert!(x >= 0.0 && x + width <= 1.0 + f32::EPSILON);
+                    assert!((0.999..=1.331).contains(&(width * count as f32)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rapid_filter_switches_keep_momentum_and_reach_the_latest_tab() {
+        for fps in [60, 120] {
+            let mut spring =
+                cbx_ui_primitives::SpringState::new(0.0, 5.0, crate::FILTER_TAB_SPRING_CONFIG);
+            let dt = 1.0 / fps as f32;
+            for _ in 0..fps / 20 {
+                spring.step(dt);
+            }
+            let before = pill_bounds(spring.position, spring.velocity, 6);
+            assert!(spring.velocity > 0.0 && spring.position > 1.0);
+            spring.retarget(1.0);
+            assert_eq!(before, pill_bounds(spring.position, spring.velocity, 6));
+            for _ in 0..fps / 5 {
+                spring.step(dt);
+            }
+            assert!((spring.position - 1.0).abs() < 0.01);
+            for _ in 0..fps / 5 {
+                spring.step(dt);
+            }
+            assert!(spring.is_settled());
+        }
+    }
+
+    #[test]
+    fn filter_indicator_trails_the_direction_of_travel_and_reverses() {
+        let (x, w) = pill_bounds(2.0, 12.0, 6);
+        let (back, bw) = pill_bounds(2.0, -12.0, 6);
+        assert!(x < 2.0 / 6.0 && (x + w - 0.5).abs() < 1e-6);
+        assert_eq!(back, 2.0 / 6.0);
+        assert!(back + bw > 0.5);
+    }
 }

@@ -837,6 +837,133 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn second_tray_click_cancels_in_flight_summon(cx: &mut TestAppContext) {
+        let _guard = acquire_headless_ui_test_lock();
+        let (fake, _, ports) = build_fake_bundles(Vec::new());
+        cx.update(gpui_kit::init);
+        let shell = cx.update(|cx| ShellController::build_with_ports(ports, cx));
+        cx.update(|cx| {
+            let mut shell = shell.borrow_mut();
+            shell.handle_tray_action(cbx_domain::TrayAction::ShowOrHide, cx);
+            assert!(shell.main_window_opening);
+            shell.handle_tray_action(cbx_domain::TrayAction::ShowOrHide, cx);
+            assert!(shell.pending_open_standby);
+        });
+        cx.run_until_parked();
+        assert_eq!(fake.trace.sync_summons.get(), 1);
+        assert!(!shell.borrow().main_window_opening);
+    }
+
+    #[gpui_kit::test]
+    fn tray_toggle_dismisses_even_without_keyboard_focus(cx: &mut TestAppContext) {
+        let _guard = acquire_headless_ui_test_lock();
+        let (fake, _, ports) = build_fake_bundles(Vec::new());
+        cx.update(gpui_kit::init);
+        let shell = cx.update(|cx| ShellController::build_with_ports(ports, cx));
+        let toggle = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                shell
+                    .borrow_mut()
+                    .handle_tray_action(cbx_domain::TrayAction::ShowOrHide, cx);
+            })
+        };
+        toggle(cx);
+        cx.run_until_parked();
+        assert!(shell.borrow().active_window.is_some());
+        shell.borrow_mut().awaiting_initial_focus = false;
+        shell
+            .borrow_mut()
+            .focus
+            .step(Instant::now(), FocusInput::PanelHidden);
+        assert!(!shell.borrow().focus.had_focus());
+        toggle(cx);
+        cx.run_until_parked();
+        assert_eq!(fake.trace.sync_summons.get(), 1);
+        let controller = shell.borrow();
+        assert!(
+            controller.active_window.is_none()
+                || controller.main_window_hidden
+                || cx.update(|cx| {
+                    let ws = controller.active_window.as_ref().unwrap().1.read(cx);
+                    ws.test_is_mini_capsule_idle() || ws.test_is_closing_to_capsule_idle()
+                })
+        );
+    }
+
+    #[gpui_kit::test]
+    fn tray_reopens_before_blur_debounce_expires(cx: &mut TestAppContext) {
+        let _guard = acquire_headless_ui_test_lock();
+        let (fake, _, ports) = build_fake_bundles(Vec::new());
+        cx.update(gpui_kit::init);
+        let shell = cx.update(|cx| ShellController::build_with_ports(ports, cx));
+        let toggle = cbx_domain::TrayAction::ShowOrHide;
+        cx.update(|cx| shell.borrow_mut().handle_tray_action(toggle, cx));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let mut shell = shell.borrow_mut();
+            // Lose focus after both startup and summon suppression have elapsed.
+            let now = Instant::now() + Duration::from_secs(1);
+            shell.focus.step_batch(
+                now,
+                &[
+                    FocusInput::PanelOpened {
+                        mode: PanelFocusMode::ActiveInput,
+                        has_anchor: false,
+                        focused: true,
+                    },
+                    FocusInput::Foreground {
+                        own_process: true,
+                        anchor_in_front: false,
+                    },
+                ],
+            );
+            let lost_at = now + Duration::from_millis(10);
+            let effects = shell.focus.step_batch(
+                lost_at,
+                &[
+                    FocusInput::Foreground {
+                        own_process: false,
+                        anchor_in_front: false,
+                    },
+                    FocusInput::SurfaceActivation {
+                        surface: cbx_shell_fsm::FocusSurface::MainPanel,
+                        active: false,
+                    },
+                ],
+            );
+            let deadline = lost_at + Duration::from_millis(cbx_shell_fsm::BLUR_DEBOUNCE_MS);
+            assert!(effects.contains(&cbx_shell_fsm::FocusEffect::WakeAt(deadline)));
+            assert!(shell.focus.blur_pending());
+            assert!(shell.is_full_panel_visible(cx));
+            shell.handle_tray_action(toggle, cx);
+            assert!(shell.is_full_panel_visible(cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(fake.trace.sync_summons.get(), 2);
+    }
+
+    #[gpui_kit::test]
+    fn tray_reopens_when_platform_stops_presenting_the_resident_panel(cx: &mut TestAppContext) {
+        let _guard = acquire_headless_ui_test_lock();
+        let (fake, _, ports) = build_fake_bundles(Vec::new());
+        cx.update(gpui_kit::init);
+        let shell = cx.update(|cx| ShellController::build_with_ports(ports, cx));
+        let toggle = cbx_domain::TrayAction::ShowOrHide;
+        cx.update(|cx| shell.borrow_mut().handle_tray_action(toggle, cx));
+        cx.run_until_parked();
+        let handle = shell.borrow().active_window.as_ref().unwrap().0;
+        cx.simulate_window_visibility_change(handle, gpui_kit::WindowVisibility::Hidden);
+        cx.update(|cx| {
+            let mut shell = shell.borrow_mut();
+            assert!(shell.is_full_panel_visible(cx));
+            shell.handle_tray_action(toggle, cx);
+            assert!(shell.is_full_panel_visible(cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(fake.trace.sync_summons.get(), 2);
+    }
+
+    #[gpui_kit::test]
     fn each_resident_panel_show_announces_visibility_and_sync_once(cx: &mut TestAppContext) {
         let _guard = acquire_headless_ui_test_lock();
         let (fake, background, ports) = build_fake_bundles(Vec::new());

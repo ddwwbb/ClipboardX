@@ -43,11 +43,10 @@ pub use vault::{VaultAsyncAuthOutcome, VaultAuthService, VaultSessionPort};
 
 use std::sync::Arc;
 
-/// Independent device-key and passphrase stores. No access through ordinary history projections.
+/// Device-key token store and scanner. No access through ordinary history projections.
 #[derive(Clone)]
 pub struct TokenTools {
     pub device: Arc<dyn Fn() -> Box<dyn cbx_domain::authenticator::TokenStore> + Send + Sync>,
-    pub store: Arc<dyn Fn() -> Box<dyn cbx_domain::authenticator::TokenStore> + Send + Sync>,
     pub scanner: fn() -> Result<
         Box<dyn cbx_domain::authenticator::TokenScanner>,
         cbx_domain::authenticator::TokenError,

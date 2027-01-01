@@ -460,6 +460,7 @@ impl HistoryPanel {
                 mask_sensitive: cfg.portable.mask_sensitive_preview,
                 reveal_sensitive,
                 show_jump_to_timeline,
+                vibrancy: cfg.portable.window_vibrancy,
                 custom_bottom_dock,
             },
             palette,

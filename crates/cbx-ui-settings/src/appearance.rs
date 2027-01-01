@@ -1,20 +1,20 @@
-//! Appearance & Theme preferences page covering color mode strategy, four miniature theme
-//! preset cards, two-column custom `#HEX` surface/accent derivation with WCAG contrast guard,
-//! list item density style (`DefaultTwoLine` / `CompactSingleLine`), proportional global
-//! `UiScale`, and window motion toggles.
+//! Appearance, theme pairs, custom colors, typography and motion preferences.
 
-use cbx_domain::{AppConfig, LayoutSpec, ListItemStyle, RgbColor, ThemeId, ThemeMode};
+use cbx_domain::{
+    AppConfig, DsType, LayoutSpec, ListItemStyle, RgbColor, ThemeId, ThemeMode, TrayFeedback,
+    TrayIconStyle,
+};
 use cbx_ui_primitives::{
-    ThemePalette, fpx, hex_to_hsla, inter_font_family, mono_font_family, parse_hex_str_hsla,
-    reset_blind_drag_click_guard, ui_font_family, was_blind_drag_consumed,
+    ThemePalette, fpx, hex_to_hsla, mono_font_family, parse_hex_str_hsla,
+    reset_blind_drag_click_guard, themed_brand_mark, ui_font_family, was_blind_drag_consumed,
 };
 use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, FontWeight, MouseButton, SharedString, Window, div, px,
+    AnyElement, Context, Entity, FontWeight, MouseButton, SharedString, Window, div, px,
 };
 
-use cbx_ui_core::platform_bridge::{platform_meta_key_label, ui_weight_bold};
+use cbx_ui_core::platform_bridge::ui_weight_bold;
 
 use super::SettingsView;
 use super::shared::{
@@ -24,7 +24,13 @@ use super::shared::{
 };
 
 const CUSTOM_SURFACE_SWATCHES: &[&str] = &["#EFF2F7", "#F3F1EC", "#F4F6FA", "#14171D"];
-const CUSTOM_ACCENT_SWATCHES: &[&str] = &["#2563EB", "#16A34A", "#7C3AED", "#475569"];
+const CUSTOM_ACCENT_SWATCHES: &[&str] = &["#2965B5", "#147D64", "#E76D28", "#475569"];
+
+#[derive(Clone, Copy)]
+enum ScaleTarget {
+    Font,
+    Interface,
+}
 
 struct CustomColorCardSpec<'a> {
     key: &'static str,
@@ -197,17 +203,6 @@ impl SettingsView {
             ))
             .into_any_element();
 
-        let new_badge = tone_badge(
-            "NEW",
-            palette.bg_selected,
-            palette.accent_blue,
-            9.0,
-            FontWeight::SEMIBOLD,
-            s,
-        )
-        .font_family(inter_font_family())
-        .into_any_element();
-
         let row_style_spec = SegmentedTrackSpec {
             pill_pad_y: 3.5,
             pill_pad_x: 7.0,
@@ -215,7 +210,7 @@ impl SettingsView {
         };
         let list_style_card = bento_horizontal_card(
             &cbx_config::t!("settings.appearance.row_style_title"),
-            Some(new_badge),
+            None,
             Some(&cbx_config::t!("settings.appearance.row_style_sub")),
             self.config_enum_segmented(
                 "list-item-style-seg",
@@ -237,8 +232,8 @@ impl SettingsView {
             palette,
         );
 
-        let font_scale_card = self.render_font_scale_card(cfg, s, bold, palette, cx);
-        let ui_scale_card = self.render_ui_scale_card(cfg, s, bold, palette, cx);
+        let font_scale_card = self.render_scale_card(ScaleTarget::Font, cfg, palette, cx);
+        let ui_scale_card = self.render_scale_card(ScaleTarget::Interface, cfg, palette, cx);
 
         let motion_row = two_col_row(
             self.config_switch_card(
@@ -305,10 +300,87 @@ impl SettingsView {
             .child(font_scale_card)
             .child(ui_scale_card)
             .child(motion_row)
+            .when(self.cached_capabilities.supports_tray_styling(), |el| {
+                let segmented = || SegmentedTrackSpec {
+                    pill_pad_y: 3.5,
+                    pill_pad_x: 7.0,
+                    ..SegmentedTrackSpec::settings_compact(s)
+                };
+                el.child(bento_horizontal_card(
+                    &cbx_config::t!("settings.appearance.tray_style"),
+                    None,
+                    Some(&cbx_config::t!("settings.appearance.tray_style_sub")),
+                    self.config_enum_segmented(
+                        "tray-style",
+                        segmented(),
+                        bold,
+                        palette,
+                        cfg.portable.tray_icon_style,
+                        [
+                            (
+                                cbx_config::t!("settings.appearance.tray_native").into_owned(),
+                                TrayIconStyle::Native,
+                            ),
+                            (
+                                cbx_config::t!("settings.appearance.tray_official").into_owned(),
+                                TrayIconStyle::Official,
+                            ),
+                            (
+                                cbx_config::t!("settings.appearance.tray_color").into_owned(),
+                                TrayIconStyle::Color,
+                            ),
+                            (
+                                cbx_config::t!("settings.appearance.tray_theme").into_owned(),
+                                TrayIconStyle::Theme,
+                            ),
+                        ],
+                        |c, value| c.portable.tray_icon_style = value,
+                        cx,
+                    ),
+                    SettingsTypography::CARD_PAD_Y,
+                    12.0,
+                    11.0,
+                    s,
+                    palette,
+                ))
+                .child(bento_horizontal_card(
+                    &cbx_config::t!("settings.appearance.tray_effect"),
+                    None,
+                    Some(&cbx_config::t!("settings.appearance.tray_effect_sub")),
+                    self.config_enum_segmented(
+                        "tray-feedback",
+                        segmented(),
+                        bold,
+                        palette,
+                        cfg.portable.tray_feedback,
+                        [
+                            (
+                                cbx_config::t!("settings.appearance.tray_light").into_owned(),
+                                TrayFeedback::Light,
+                            ),
+                            (
+                                cbx_config::t!("settings.appearance.tray_bounce").into_owned(),
+                                TrayFeedback::Bounce,
+                            ),
+                            (
+                                cbx_config::t!("settings.appearance.tray_off").into_owned(),
+                                TrayFeedback::Off,
+                            ),
+                        ],
+                        |c, value| c.portable.tray_feedback = value,
+                        cx,
+                    ),
+                    SettingsTypography::CARD_PAD_Y,
+                    12.0,
+                    11.0,
+                    s,
+                    palette,
+                ))
+            })
             .into_any_element()
     }
 
-    /// Renders the theme mode selector card with four preset previews.
+    /// Renders the theme mode selector card with independent light and dark presets.
     fn render_appearance_preset_card(
         &self,
         cfg: &AppConfig,
@@ -339,7 +411,15 @@ impl SettingsView {
                 .gap(px(spx(s, 8.0)))
                 .child(title_subtitle_stack(
                     cbx_config::t!("settings.appearance.theme_mode").into_owned(),
-                    Some(cbx_config::t!("settings.appearance.mode_follow_os_sub").into_owned()),
+                    Some(
+                        if cfg.portable.custom_surface_hex.is_some()
+                            || cfg.portable.custom_accent_hex.is_some()
+                        {
+                            cbx_config::t!("settings.appearance.preset_override").into_owned()
+                        } else {
+                            cbx_config::t!("settings.appearance.mode_follow_os_sub").into_owned()
+                        },
+                    ),
                     SettingsTitleStyle::Card,
                     false,
                     s,
@@ -408,78 +488,152 @@ impl SettingsView {
                     cx,
                 )),
         )
-        .child(self.render_four_theme_preset_row(cfg, s, palette, cx))
+        .child(self.render_theme_presets(cfg, s, palette, cx))
         .into_any_element()
     }
 
-    fn render_four_theme_preset_row(
+    fn render_theme_presets(
         &self,
         cfg: &AppConfig,
         ui_scale: f32,
         palette: &ThemePalette,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
-        let presets = [
+        let s = ui_scale;
+        let mut grid = div().w_full().flex().flex_col().gap(px(spx(s, 6.)));
+        for (dark, label, selected) in [
             (
-                ThemeId::MinimalLight,
-                std::borrow::Cow::Borrowed("Main V2 Light"),
-                cbx_config::t!("settings.appearance.preset_light_default"),
+                false,
+                cbx_config::t!("settings.appearance.preset_light"),
+                cfg.portable.light_theme,
             ),
             (
-                ThemeId::CatppuccinLatte,
-                cbx_config::t!("settings.appearance.preset_latte_name"),
-                cbx_config::t!("settings.appearance.preset_light_alt"),
+                true,
+                cbx_config::t!("settings.appearance.preset_dark"),
+                cfg.portable.dark_theme,
             ),
-            (
-                ThemeId::ZedOneDark,
-                std::borrow::Cow::Borrowed("One Dark"),
-                cbx_config::t!("settings.appearance.preset_dark_default"),
-            ),
-            (
-                ThemeId::CatppuccinMocha,
-                cbx_config::t!("settings.appearance.preset_mocha_name"),
-                cbx_config::t!("settings.appearance.preset_dark_alt"),
-            ),
-        ];
-
-        div()
-            .w_full()
-            .flex()
-            .items_stretch()
-            .gap(px(spx(ui_scale, 8.0)))
-            .children(presets.into_iter().map(|(theme_id, name, role_tag)| {
-                let active = if theme_id.is_dark() {
-                    cfg.portable.dark_theme == theme_id
-                } else {
-                    cfg.portable.light_theme == theme_id
+        ] {
+            let mut row = div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(spx(s, 5.)))
+                .child(
+                    div()
+                        .w(px(spx(s, 29.)))
+                        .flex_shrink_0()
+                        .text_size(px(spx(s, 10.5)))
+                        .text_color(palette.text_secondary)
+                        .child(label.into_owned()),
+                );
+            for &id in ThemeId::ALL.iter().filter(|id| id.is_dark() == dark) {
+                let name = match id {
+                    ThemeId::MinimalLight => {
+                        cbx_config::t!("settings.appearance.preset_atelier_light")
+                    }
+                    ThemeId::ZedOneDark => {
+                        cbx_config::t!("settings.appearance.preset_atelier_dark")
+                    }
+                    ThemeId::CatppuccinLatte => {
+                        cbx_config::t!("settings.appearance.preset_latte_name")
+                    }
+                    ThemeId::CatppuccinMocha => {
+                        cbx_config::t!("settings.appearance.preset_mocha_name")
+                    }
+                    ThemeId::TerracottaLight | ThemeId::TerracottaDark => {
+                        cbx_config::t!("settings.appearance.preset_terracotta")
+                    }
+                    ThemeId::PineLight | ThemeId::PineDark => {
+                        cbx_config::t!("settings.appearance.preset_pine")
+                    }
+                    ThemeId::IndigoLight | ThemeId::IndigoDark => {
+                        cbx_config::t!("settings.appearance.preset_indigo")
+                    }
+                    ThemeId::BerryLight | ThemeId::BerryDark => {
+                        cbx_config::t!("settings.appearance.preset_berry")
+                    }
                 };
-                let rt = self.ports.clone();
-                miniature_theme_card(
-                    theme_id,
-                    &name,
-                    &role_tag,
-                    active,
-                    ui_scale,
-                    palette,
-                    cx.listener(move |_, _, _, cx| {
-                        rt.config().update_config(|c| {
-                            if theme_id.is_dark() {
-                                c.portable.dark_theme = theme_id;
-                                if c.portable.theme_mode == ThemeMode::AlwaysLight {
-                                    c.portable.theme_mode = ThemeMode::AlwaysDark;
-                                }
-                            } else {
-                                c.portable.light_theme = theme_id;
-                                if c.portable.theme_mode == ThemeMode::AlwaysDark {
-                                    c.portable.theme_mode = ThemeMode::AlwaysLight;
-                                }
+                let active = id == selected;
+                let tokens = id.tokens();
+                let accent = hex_to_hsla(tokens.accent_blue, 1.);
+                let ink = hex_to_hsla(tokens.text_primary, 1.);
+                row = row.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "theme-card-{}",
+                            id.display_name()
+                        )))
+                        .debug_selector(move || id.display_name().into())
+                        .cursor_pointer()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .h(px(spx(s, 47.)))
+                        .rounded(px(spx(s, 8.)))
+                        .bg(hex_to_hsla(tokens.bg_window, 1.))
+                        .border(px(spx(s, 1.5)))
+                        .border_color(if active {
+                            accent
+                        } else {
+                            palette.divider_subtle
+                        })
+                        .hover(move |el| el.border_color(accent))
+                        .on_mouse_down(MouseButton::Left, |_, _, _| reset_blind_drag_click_guard())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if was_blind_drag_consumed() {
+                                return;
                             }
-                        });
-                        cx.notify();
-                    }),
-                )
-            }))
-            .into_any_element()
+                            this.ports.config().update_config(|c| {
+                                if dark {
+                                    c.portable.dark_theme = id;
+                                    if c.portable.theme_mode == ThemeMode::AlwaysLight {
+                                        c.portable.theme_mode = ThemeMode::AlwaysDark;
+                                    }
+                                } else {
+                                    c.portable.light_theme = id;
+                                    if c.portable.theme_mode == ThemeMode::AlwaysDark {
+                                        c.portable.theme_mode = ThemeMode::AlwaysLight;
+                                    }
+                                }
+                            });
+                            cx.notify();
+                        }))
+                        .child(themed_brand_mark(spx(s, 23.), accent))
+                        .child(
+                            div()
+                                .w_full()
+                                .text_center()
+                                .truncate()
+                                .text_size(px(spx(s, 10.5)))
+                                .line_height(px(spx(s, 14.)))
+                                .font_weight(if active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(ink)
+                                .child(name.into_owned()),
+                        )
+                        .when(active, |el| {
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .top(px(spx(s, 4.)))
+                                    .right(px(spx(s, 4.)))
+                                    .size(px(spx(s, 6.)))
+                                    .rounded_full()
+                                    .bg(accent),
+                            )
+                        }),
+                );
+            }
+            grid = grid.child(row);
+        }
+        grid.into_any_element()
     }
 
     fn render_custom_color_card(
@@ -625,507 +779,159 @@ impl SettingsView {
         .into_any_element()
     }
 
-    fn render_ui_scale_card(
+    fn render_scale_card(
         &self,
+        target: ScaleTarget,
         cfg: &AppConfig,
-        ui_scale: f32,
-        bold_weight: FontWeight,
         palette: &ThemePalette,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
-        let cur_pct = cfg.normalized_ui_scale_percent();
-        let scale_spec = SegmentedTrackSpec {
-            pill_pad_y: 3.5,
-            pill_pad_x: 6.5,
-            ..SegmentedTrackSpec::settings_compact(ui_scale)
+        let s = cfg.ui_scale_factor();
+        let (id, title, current, min, max, step, default) = match target {
+            ScaleTarget::Font => (
+                "font-scale",
+                cbx_config::t!("settings.appearance.font_scale"),
+                cfg.normalized_font_scale_percent(),
+                AppConfig::FONT_SCALE_MIN,
+                AppConfig::FONT_SCALE_MAX,
+                AppConfig::FONT_SCALE_STEP,
+                AppConfig::FONT_SCALE_DEFAULT,
+            ),
+            ScaleTarget::Interface => (
+                "ui-scale",
+                cbx_config::t!("settings.appearance.ui_scale_label"),
+                cfg.normalized_ui_scale_percent(),
+                AppConfig::UI_SCALE_MIN,
+                AppConfig::UI_SCALE_MAX,
+                AppConfig::UI_SCALE_STEP,
+                AppConfig::UI_SCALE_DEFAULT,
+            ),
         };
-        let is_custom_pct = !AppConfig::UI_SCALE_PRESETS.contains(&cur_pct);
-        let rt_dec = self.ports.clone();
-        let rt_inc = self.ports.clone();
-
+        // Report the independent text size before global zoom, as in the history list.
+        let value = match target {
+            ScaleTarget::Font => {
+                format!("{} px", fpx(1., cfg.font_scale_factor(), DsType::BODY_PX))
+            }
+            ScaleTarget::Interface => format!("{current}%"),
+        };
+        let button = |suffix: &str, label: &str, delta: i16, disabled: bool| {
+            let reset = delta == 0;
+            card_action_btn(
+                format!("{id}-{suffix}"),
+                label,
+                25.,
+                8.,
+                if reset {
+                    SettingsTypography::HINT_PX
+                } else {
+                    DsType::BODY_PX
+                },
+                palette.bg_control_secondary,
+                if reset {
+                    palette.accent_blue_ink
+                } else {
+                    palette.text_primary
+                },
+                FontWeight::MEDIUM,
+                disabled,
+                false,
+                s,
+                cx.listener(move |this, _, _, cx| {
+                    this.ports.config().update_config(|c| match target {
+                        ScaleTarget::Font => {
+                            let next = if reset {
+                                default
+                            } else {
+                                AppConfig::step_font_scale(c.normalized_font_scale_percent(), delta)
+                            };
+                            c.set_font_scale_percent(next);
+                        }
+                        ScaleTarget::Interface => {
+                            let next = if reset {
+                                default
+                            } else {
+                                AppConfig::step_ui_scale(c.normalized_ui_scale_percent(), delta)
+                            };
+                            c.apply_ui_scale_percent(next);
+                        }
+                    });
+                    cx.notify();
+                }),
+            )
+        };
         let controls = div()
             .flex()
+            .flex_shrink_0()
             .items_center()
-            .gap(px(spx(ui_scale, 5.0)))
+            .gap(px(spx(s, 4.)))
+            .child(button("dec", "−", -(step as i16), current <= min))
             .child(
-                self.config_enum_segmented(
-                    "ui-scale-preset-seg",
-                    scale_spec,
-                    bold_weight,
-                    palette,
-                    cur_pct,
-                    AppConfig::UI_SCALE_PRESETS
-                        .iter()
-                        .copied()
-                        .map(|pct| (format!("{pct}%"), pct)),
-                    |c, pct| c.apply_ui_scale_percent(pct),
-                    cx,
-                ),
+                div()
+                    .debug_selector(move || format!("{id}-value"))
+                    .w(px(spx(s, 58.)))
+                    .text_center()
+                    .whitespace_nowrap()
+                    .font_family(mono_font_family())
+                    .text_size(px(spx(s, SettingsTypography::CONTROL_LABEL_PX)))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(palette.text_primary)
+                    .child(value),
             )
-            .when(is_custom_pct, |el| {
-                el.child(
-                    div()
-                        .h(px(spx(ui_scale, 23.0)))
-                        .px(px(spx(ui_scale, 6.5)))
-                        .rounded(px(spx(ui_scale, 6.0)))
-                        .bg(palette.bg_selected)
-                        .flex()
-                        .items_center()
-                        .font_family(mono_font_family())
-                        .text_size(px(spx(ui_scale, SettingsTypography::HINT_PX)))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(palette.accent_blue)
-                        .child(format!("{cur_pct}%")),
-                )
-            })
-            .child(card_action_btn(
-                "ui-scale-dec",
-                "−",
-                23.0,
-                7.0,
-                10.0,
-                palette.bg_control_secondary,
-                palette.text_secondary,
-                bold_weight,
-                cur_pct <= AppConfig::UI_SCALE_MIN,
-                false,
-                ui_scale,
-                cx.listener(move |_, _, _, cx| {
-                    rt_dec.config().update_config(|c| {
-                        let next = AppConfig::step_ui_scale(
-                            c.normalized_ui_scale_percent(),
-                            -(AppConfig::UI_SCALE_STEP as i16),
-                        );
-                        c.apply_ui_scale_percent(next);
-                    });
-                    cx.notify();
-                }),
-            ))
-            .child(card_action_btn(
-                "ui-scale-inc",
-                "+",
-                23.0,
-                7.0,
-                10.0,
-                palette.bg_control_secondary,
-                palette.text_secondary,
-                bold_weight,
-                cur_pct >= AppConfig::UI_SCALE_MAX,
-                false,
-                ui_scale,
-                cx.listener(move |_, _, _, cx| {
-                    rt_inc.config().update_config(|c| {
-                        let next = AppConfig::step_ui_scale(
-                            c.normalized_ui_scale_percent(),
-                            AppConfig::UI_SCALE_STEP as i16,
-                        );
-                        c.apply_ui_scale_percent(next);
-                    });
-                    cx.notify();
-                }),
-            ))
-            .into_any_element();
-
-        bento_horizontal_card(
-            &cbx_config::t!("settings.appearance.ui_scale_label"),
-            None,
-            Some(&cbx_config::t!("settings.appearance.ui_scale_sub")),
-            controls,
-            SettingsTypography::CARD_PAD_Y,
-            12.0,
-            12.0,
-            ui_scale,
-            palette,
-        )
-    }
-
-    fn render_font_scale_card(
-        &self,
-        cfg: &AppConfig,
-        ui_scale: f32,
-        bold_weight: FontWeight,
-        palette: &ThemePalette,
-        cx: &mut Context<'_, Self>,
-    ) -> AnyElement {
-        let cur_pct = cfg.normalized_font_scale_percent();
-        let font_factor = cfg.font_scale_factor();
-        let meta = platform_meta_key_label();
-        let shortcut_hint = format!("{meta}- / {meta}+ / {meta}0");
-        let preset_spec = SegmentedTrackSpec {
-            pill_pad_y: 3.5,
-            pill_pad_x: 6.5,
-            ..SegmentedTrackSpec::settings_compact(ui_scale)
+            .child(button("inc", "+", step as i16, current >= max))
+            .child(button(
+                "reset",
+                &cbx_config::t!("settings.appearance.scale_reset"),
+                0,
+                current == default,
+            ));
+        let subtitle = match target {
+            ScaleTarget::Font => div()
+                .debug_selector(|| "font-scale-live-preview".into())
+                .font_family(ui_font_family())
+                .text_size(px(cfg.scaled_font_px(DsType::BODY_PX)))
+                .line_height(px(cfg.scaled_font_px(DsType::BODY_LH)))
+                .child(cbx_config::t!("settings.appearance.font_scale_sub").into_owned()),
+            ScaleTarget::Interface => div()
+                .text_size(px(spx(s, SettingsTypography::CARD_SUBTITLE_PX)))
+                .line_height(px(spx(s, SettingsTypography::CARD_SUBTITLE_LH)))
+                .child(cbx_config::t!("settings.appearance.ui_scale_sub").into_owned()),
         };
-        let is_custom_pct = !AppConfig::FONT_SCALE_PRESETS.contains(&cur_pct);
-        let is_default_pct = cur_pct == AppConfig::FONT_SCALE_DEFAULT;
-        let rt_dec = self.ports.clone();
-        let rt_inc = self.ports.clone();
-        let rt_reset = self.ports.clone();
-
-        let controls = div()
-            .flex()
-            .items_center()
-            .gap(px(spx(ui_scale, 5.0)))
-            .child(
-                self.config_enum_segmented(
-                    "ui-font-scale-seg",
-                    preset_spec,
-                    bold_weight,
-                    palette,
-                    cur_pct,
-                    AppConfig::FONT_SCALE_PRESETS
-                        .iter()
-                        .copied()
-                        .map(|pct| (format!("{pct}%"), pct)),
-                    |c, pct| c.set_font_scale_percent(pct),
-                    cx,
-                ),
-            )
-            .when(is_custom_pct, |el| {
-                el.child(
-                    div()
-                        .h(px(spx(ui_scale, 23.0)))
-                        .px(px(spx(ui_scale, 6.5)))
-                        .rounded(px(spx(ui_scale, 6.0)))
-                        .bg(palette.bg_selected)
-                        .flex()
-                        .items_center()
-                        .font_family(mono_font_family())
-                        .text_size(px(spx(ui_scale, SettingsTypography::HINT_PX)))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(palette.accent_blue)
-                        .child(format!("{cur_pct}%")),
-                )
-            })
-            .child(card_action_btn(
-                "font-scale-dec",
-                "−",
-                23.0,
-                7.0,
-                10.0,
-                palette.bg_control_secondary,
-                palette.text_secondary,
-                bold_weight,
-                cur_pct <= AppConfig::FONT_SCALE_MIN,
-                false,
-                ui_scale,
-                cx.listener(move |_, _, _, cx| {
-                    rt_dec.config().update_config(|c| {
-                        let next = AppConfig::step_font_scale(
-                            c.normalized_font_scale_percent(),
-                            -(AppConfig::FONT_SCALE_STEP as i16),
-                        );
-                        c.set_font_scale_percent(next);
-                    });
-                    cx.notify();
-                }),
-            ))
-            .child(card_action_btn(
-                "font-scale-inc",
-                "+",
-                23.0,
-                7.0,
-                10.0,
-                palette.bg_control_secondary,
-                palette.text_secondary,
-                bold_weight,
-                cur_pct >= AppConfig::FONT_SCALE_MAX,
-                false,
-                ui_scale,
-                cx.listener(move |_, _, _, cx| {
-                    rt_inc.config().update_config(|c| {
-                        let next = AppConfig::step_font_scale(
-                            c.normalized_font_scale_percent(),
-                            AppConfig::FONT_SCALE_STEP as i16,
-                        );
-                        c.set_font_scale_percent(next);
-                    });
-                    cx.notify();
-                }),
-            ))
-            .when(!is_default_pct, |el| {
-                el.child(card_action_btn(
-                    "font-scale-reset",
-                    &cbx_config::t!("settings.appearance.font_scale_reset"),
-                    23.0,
-                    7.0,
-                    SettingsTypography::HINT_PX,
-                    palette.bg_control_secondary,
-                    palette.text_muted,
-                    FontWeight::MEDIUM,
-                    false,
-                    false,
-                    ui_scale,
-                    cx.listener(move |_, _, _, cx| {
-                        rt_reset.config().update_config(|c| {
-                            c.set_font_scale_percent(AppConfig::FONT_SCALE_DEFAULT);
-                        });
-                        cx.notify();
-                    }),
-                ))
-            });
-
-        let sample_body_px = fpx(ui_scale, font_factor, 11.5);
-        let sample_body_lh = fpx(ui_scale, font_factor, 15.5);
-        let sample_code_px = fpx(ui_scale, font_factor, 10.5);
-        let sample_code_lh = fpx(ui_scale, font_factor, 14.5);
-
         bento_subcard(
             SettingsTypography::CARD_PAD_Y,
-            12.0,
-            8.0,
+            12.,
+            8.,
             LayoutSpec::SETTINGS_CARD_RADIUS,
-            ui_scale,
+            s,
             palette,
         )
-        .debug_selector(|| "font-scale-card".to_owned())
+        .debug_selector(move || format!("{id}-card"))
         .child(
             div()
                 .w_full()
                 .flex()
                 .items_center()
-                .justify_between()
-                .gap(px(spx(ui_scale, 10.0)))
+                .gap(px(spx(s, 10.)))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .gap(px(spx(ui_scale, SettingsTypography::TITLE_SUBTITLE_GAP)))
+                        .gap(px(spx(s, SettingsTypography::TITLE_SUBTITLE_GAP)))
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap(px(spx(ui_scale, 6.0)))
-                                .child(
-                                    div()
-                                        .text_size(px(spx(
-                                            ui_scale,
-                                            SettingsTypography::CARD_TITLE_PX,
-                                        )))
-                                        .line_height(px(spx(
-                                            ui_scale,
-                                            SettingsTypography::CARD_TITLE_LH,
-                                        )))
-                                        .font_weight(SettingsTypography::CARD_TITLE_WEIGHT)
-                                        .text_color(palette.text_primary)
-                                        .truncate()
-                                        .child(
-                                            cbx_config::t!("settings.appearance.font_scale")
-                                                .into_owned(),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .px(px(spx(ui_scale, 5.5)))
-                                        .py(px(spx(ui_scale, 1.5)))
-                                        .rounded(px(spx(ui_scale, 4.5)))
-                                        .bg(palette.bg_surface)
-                                        .font_family(mono_font_family())
-                                        .text_size(px(spx(ui_scale, SettingsTypography::BADGE_PX)))
-                                        .line_height(px(spx(
-                                            ui_scale,
-                                            SettingsTypography::BADGE_LH,
-                                        )))
-                                        .text_color(palette.text_muted)
-                                        .child(shortcut_hint),
-                                ),
+                                .text_size(px(spx(s, SettingsTypography::CARD_TITLE_PX)))
+                                .line_height(px(spx(s, SettingsTypography::CARD_TITLE_LH)))
+                                .font_weight(SettingsTypography::CARD_TITLE_WEIGHT)
+                                .text_color(palette.text_primary)
+                                .child(title.into_owned()),
                         )
-                        .child(
-                            div()
-                                .text_size(px(spx(ui_scale, SettingsTypography::CARD_SUBTITLE_PX)))
-                                .line_height(px(spx(
-                                    ui_scale,
-                                    SettingsTypography::CARD_SUBTITLE_LH,
-                                )))
-                                .text_color(palette.text_tertiary)
-                                .truncate()
-                                .child(
-                                    cbx_config::t!("settings.appearance.font_scale_sub")
-                                        .into_owned(),
-                                ),
-                        ),
+                        .child(subtitle.text_color(palette.text_secondary)),
                 )
                 .child(controls),
         )
-        .child(
-            div()
-                .debug_selector(|| "font-scale-live-preview".to_owned())
-                .w_full()
-                .rounded(px(spx(ui_scale, 7.0)))
-                .bg(palette.bg_surface)
-                .px(px(spx(ui_scale, 10.0)))
-                .py(px(spx(ui_scale, 7.0)))
-                .flex()
-                .flex_col()
-                .gap(px(spx(ui_scale, 3.5)))
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(spx(ui_scale, 8.0)))
-                        .child(
-                            div()
-                                .text_size(px(spx(ui_scale, SettingsTypography::BADGE_PX)))
-                                .line_height(px(spx(ui_scale, SettingsTypography::BADGE_LH)))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(palette.text_muted)
-                                .child(
-                                    cbx_config::t!("settings.appearance.font_scale_preview_label")
-                                        .into_owned(),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .font_family(mono_font_family())
-                                .text_size(px(spx(ui_scale, SettingsTypography::BADGE_PX)))
-                                .line_height(px(spx(ui_scale, SettingsTypography::BADGE_LH)))
-                                .text_color(palette.accent_blue)
-                                .child(format!("{cur_pct}% · {sample_body_px:.1}px")),
-                        ),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .font_family(ui_font_family())
-                        .text_size(px(sample_body_px))
-                        .line_height(px(sample_body_lh))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(palette.text_primary)
-                        .truncate()
-                        .child(
-                            cbx_config::t!("settings.appearance.font_scale_preview_sample")
-                                .into_owned(),
-                        ),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .font_family(mono_font_family())
-                        .text_size(px(sample_code_px))
-                        .line_height(px(sample_code_lh))
-                        .text_color(palette.text_secondary)
-                        .truncate()
-                        .child(format!(
-                            "font_scale = {cur_pct}% // body {sample_body_px:.1}px · code {sample_code_px:.1}px"
-                        )),
-                ),
-        )
         .into_any_element()
     }
-}
-
-fn miniature_theme_card(
-    id: ThemeId,
-    title: &str,
-    role_tag: &str,
-    active: bool,
-    ui_scale: f32,
-    palette: &ThemePalette,
-    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    let tokens = id.tokens();
-    let s = ui_scale;
-    div()
-        .id(SharedString::from(format!(
-            "theme-card-{}",
-            id.display_name()
-        )))
-        .cursor_pointer()
-        .flex_1()
-        .min_w_0()
-        .rounded(px(spx(s, 9.0)))
-        .bg(if active {
-            palette.accent_blue_soft
-        } else {
-            palette.bg_surface
-        })
-        .hover(|st| if active { st } else { st.bg(palette.bg_hover) })
-        .p(px(spx(s, 7.0)))
-        .flex()
-        .flex_col()
-        .gap(px(spx(s, 5.0)))
-        .on_mouse_down(MouseButton::Left, |_, _, _| {
-            reset_blind_drag_click_guard();
-        })
-        .on_click(move |ev, win, cx| {
-            if !was_blind_drag_consumed() {
-                on_click(ev, win, cx);
-            }
-        })
-        .child(
-            div()
-                .w_full()
-                .h(px(spx(s, 36.0)))
-                .rounded(px(spx(s, 6.0)))
-                .bg(hex_to_hsla(tokens.bg_window, 1.0))
-                .p(px(spx(s, 4.0)))
-                .flex()
-                .items_stretch()
-                .gap(px(spx(s, 4.0)))
-                .child(
-                    div()
-                        .w(px(spx(s, 26.0)))
-                        .flex_shrink_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(spx(s, 3.0)))
-                        .child(
-                            div()
-                                .w_full()
-                                .h(px(spx(s, 9.0)))
-                                .rounded(px(spx(s, 2.5)))
-                                .bg(hex_to_hsla(tokens.accent_blue, 1.0)),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .h(px(spx(s, 9.0)))
-                                .rounded(px(spx(s, 2.5)))
-                                .bg(hex_to_hsla(tokens.bg_subcard, 1.0)),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .h_full()
-                        .rounded(px(spx(s, 4.0)))
-                        .bg(hex_to_hsla(tokens.bg_surface, 1.0)),
-                ),
-        )
-        .child(
-            div()
-                .text_size(px(spx(s, 10.5)))
-                .line_height(px(spx(s, 14.5)))
-                .font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
-                .text_color(if active {
-                    palette.accent_blue
-                } else {
-                    palette.text_primary
-                })
-                .truncate()
-                .child(title.to_owned()),
-        )
-        .child(
-            div()
-                .text_size(px(spx(s, SettingsTypography::BADGE_PX)))
-                .line_height(px(spx(s, SettingsTypography::BADGE_LH)))
-                .text_color(if active {
-                    palette.accent_blue
-                } else {
-                    palette.text_tertiary
-                })
-                .truncate()
-                .child(role_tag.to_owned()),
-        )
-        .into_any_element()
 }
 
 #[cfg(test)]

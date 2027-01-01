@@ -10,7 +10,7 @@ use gpui_kit::{Modifiers, VisualTestContext, size};
     ignore = "debug selectors are stripped in release"
 )]
 #[gpui_kit::test]
-fn token_preview_requires_confirmation_and_hiding_locks_before_reopen(
+fn empty_add_requires_confirmation_and_reopens_without_a_passphrase(
     cx: &mut gpui_kit::TestAppContext,
 ) {
     token_flow(cx, false);
@@ -25,7 +25,7 @@ fn device_tokens_need_no_passphrase_and_survive_panel_reopen(cx: &mut gpui_kit::
     token_flow(cx, true);
 }
 
-fn token_flow(cx: &mut gpui_kit::TestAppContext, device: bool) {
+fn token_flow(cx: &mut gpui_kit::TestAppContext, quick_add: bool) {
     let _lock = acquire_headless_ui_test_lock();
     cx.update(gpui_kit::init);
     let dir = IsolatedTestDir::new("token-ui");
@@ -82,26 +82,35 @@ fn token_flow(cx: &mut gpui_kit::TestAppContext, device: bool) {
         "local mode must not prompt for a passphrase"
     );
     assert!(vcx.debug_bounds("token-device-notice").is_some());
-    if !device {
-        click(&mut vcx, "token-protected-0");
-        assert!(vcx.debug_bounds("token-repeat").is_some());
-        click(&mut vcx, "token-pass");
-        vcx.simulate_input("a");
-        vcx.run_until_parked();
-        vcx.read(|cx| {
-            let h = panel.read(cx);
-            assert!(
-                h.tokens
-                    .fields
-                    .as_ref()
-                    .is_some_and(|f| !f.first.read(cx).value().is_empty())
-            );
-            assert!(h.search_input.read(cx).value().is_empty());
-        });
-        fill(&mut vcx, "example-pass", "example-pass");
-        click(&mut vcx, "token-submit-0");
+    for key in [
+        "token-lock-0",
+        "token-protected-0",
+        "token-pass",
+        "token-repeat",
+    ] {
+        assert!(vcx.debug_bounds(key).is_none(), "unexpected {key}");
     }
-    click(&mut vcx, "token-add-0");
+    click(
+        &mut vcx,
+        if quick_add {
+            "token-add-0"
+        } else {
+            "token-empty-add-0"
+        },
+    );
+    click(&mut vcx, "token-label");
+    vcx.simulate_input("a");
+    vcx.run_until_parked();
+    vcx.read(|cx| {
+        let h = panel.read(cx);
+        assert!(
+            h.tokens
+                .fields
+                .as_ref()
+                .is_some_and(|f| !f.first.read(cx).value().is_empty())
+        );
+        assert!(h.search_input.read(cx).value().is_empty());
+    });
     assert!(vcx.debug_bounds("token-camera-0").is_some());
     assert!(vcx.debug_bounds("token-image-0").is_some());
     fill(&mut vcx, "Example", "JBSWY3DPEHPK3PXP");
@@ -151,7 +160,7 @@ fn token_flow(cx: &mut gpui_kit::TestAppContext, device: bool) {
     vcx.update(|window, cx| panel.update(cx, |h, cx| h.reclaim_light_idle_caches(window, cx)));
     vcx.run_until_parked();
     redraw_headless(&mut vcx);
-    if device {
+    {
         assert!(vcx.debug_bounds("token-code-0").is_some());
         click(&mut vcx, "tab-filter.files");
         click(&mut vcx, "tab-filter.tokens");
@@ -165,19 +174,9 @@ fn token_flow(cx: &mut gpui_kit::TestAppContext, device: bool) {
             runtime.data_dir().join("authenticator.local.enc").is_file(),
             "confirmed tokens must survive application exit"
         );
-        click(&mut vcx, "token-protected-0");
-        assert!(vcx.debug_bounds("token-code-0").is_none());
-        assert!(vcx.debug_bounds("token-repeat").is_some());
-        click(&mut vcx, "token-device-0");
-    } else {
-        assert!(vcx.debug_bounds("token-code-0").is_none());
-        assert!(vcx.debug_bounds("token-pass").is_some());
-        assert!(vcx.debug_bounds("token-repeat").is_none());
-        fill(&mut vcx, "example-pass", "");
-        click(&mut vcx, "token-submit-0");
-        assert!(vcx.debug_bounds("token-code-0").is_some());
+        assert!(vcx.debug_bounds("token-protected-0").is_none());
+        assert!(vcx.debug_bounds("token-pass").is_none());
     }
-    assert!(vcx.debug_bounds("token-code-0").is_some());
     click(&mut vcx, "token-account-0");
     assert_eq!(pasted.get(), 0);
     let pos = vcx
@@ -200,28 +199,8 @@ fn token_flow(cx: &mut gpui_kit::TestAppContext, device: bool) {
     vcx.run_until_parked();
     redraw_headless(&mut vcx);
     assert_eq!(pasted.get(), 1);
-    if !device {
-        assert!(vcx.debug_bounds("token-code-0").is_none());
-    }
     click(&mut vcx, "tab-filter.files");
-    if !device {
-        let before = std::fs::read(&encrypted_path).expect("isolated encrypted tokens");
-        click(&mut vcx, "tab-filter.tokens");
-        assert!(vcx.debug_bounds("token-pass").is_some());
-        click(&mut vcx, "token-device-0");
-        assert!(vcx.debug_bounds("token-code-0").is_none());
-        click(&mut vcx, "token-add-0");
-        fill(&mut vcx, "Local", "JBSWY3DPEHPK3PXP");
-        click(&mut vcx, "token-submit-0");
-        click(&mut vcx, "token-submit-0");
-        assert!(vcx.debug_bounds("token-code-0").is_some());
-        assert_eq!(
-            before,
-            std::fs::read(&encrypted_path).expect("original file")
-        );
-        click(&mut vcx, "tab-filter.files");
-    }
-    if device {
+    if quick_add {
         click(&mut vcx, "tab-filter.tokens");
         for suffix in ['A', 'B', 'C', 'D', 'E', 'F'] {
             click(&mut vcx, "token-add-0");
@@ -233,6 +212,65 @@ fn token_flow(cx: &mut gpui_kit::TestAppContext, device: bool) {
             click(&mut vcx, "token-submit-0");
             click(&mut vcx, "token-submit-0");
         }
+        let slim = vcx.read(|cx| panel.read(cx).is_slim);
+        vcx.simulate_resize(size(px(800.), px(580.)));
+        vcx.update(|_, cx| {
+            panel.update(cx, |h, cx| {
+                h.is_slim = false;
+                cx.notify();
+            })
+        });
+        vcx.run_until_parked();
+        redraw_headless(&mut vcx);
+        assert!(vcx.debug_bounds("token-code-0").is_some());
+        assert!(vcx.debug_bounds("token-code-1").is_none());
+        click(&mut vcx, "token-row-1");
+        assert!(vcx.debug_bounds("token-code-0").is_none());
+        let search = vcx
+            .debug_bounds("token-find")
+            .expect("always visible account search");
+        let pane = vcx.debug_bounds("token-detail-pane").expect("right column");
+        let heading = vcx
+            .debug_bounds("token-detail-account")
+            .expect("account name");
+        let progress = vcx.debug_bounds("token-progress").expect("expiry bar");
+        let copy = vcx.debug_bounds("token-copy-1").expect("copy code");
+        let account = vcx.debug_bounds("token-row-1").expect("selected account");
+        let detail = vcx.debug_bounds("token-code-1").expect("selected code");
+        assert!(account.right() < detail.left());
+        assert_eq!(search.right(), account.right());
+        assert!(heading.bottom() <= detail.top());
+        assert!(detail.bottom() <= progress.top());
+        assert!(progress.bottom() <= copy.top());
+        for element in [heading, detail, progress, copy] {
+            assert!(pane.contains(&element.center()));
+            assert!((pane.center().x - element.center().x).abs() <= px(1.));
+        }
+        vcx.read(|cx| assert!(panel.read(cx).tokens.copied_account.is_none()));
+        click(&mut vcx, "token-copy-1");
+        vcx.read(|cx| assert_eq!(panel.read(cx).tokens.copied_account, Some(1)));
+        assert!(runtime.history().render_snapshot().clips.is_empty());
+        click(&mut vcx, "token-search-0");
+        fill(&mut vcx, "no-such-account", "");
+        vcx.run_until_parked();
+        redraw_headless(&mut vcx);
+        assert!(vcx.debug_bounds("token-code-1").is_none());
+        assert!(vcx.debug_bounds("token-copy-1").is_none());
+        click(&mut vcx, "token-search-0");
+        click(&mut vcx, "token-row-1");
+        click(&mut vcx, "token-down-1");
+        assert!(vcx.debug_bounds("token-code-2").is_some());
+        click(&mut vcx, "token-up-2");
+        assert!(vcx.debug_bounds("token-code-1").is_some());
+        vcx.simulate_resize(size(px(480.), px(580.)));
+        vcx.update(|_, cx| {
+            panel.update(cx, |h, cx| {
+                h.is_slim = slim;
+                cx.notify();
+            })
+        });
+        vcx.run_until_parked();
+        redraw_headless(&mut vcx);
         let first = vcx.debug_bounds("token-row-0").expect("first row");
         let last = vcx.debug_bounds("token-row-6").expect("seventh row");
         assert!(last.bottom() - first.top() <= px(7. * 48.));

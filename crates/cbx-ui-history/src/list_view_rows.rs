@@ -1,7 +1,5 @@
 //! Row rendering for clipboard and vault lists: shared row shell wrapper, two-line rows, compact
 //! single-line rows, and the empty-state placeholder.
-//!
-//! Moved verbatim from `history/list_view.rs`; behavior is unchanged.
 
 use super::list_row_widgets::{
     RowMicroBtnStyle, derived_badge_pill, highlighted_styled_text, render_batch_checkbox,
@@ -62,6 +60,19 @@ pub(super) fn wrap_clip_row_shell(
         palette,
     )
     .relative()
+    .when(props.is_active, |el| {
+        // The row shell already paints selection. A narrow marker distinguishes keyboard focus.
+        el.child(
+            div()
+                .absolute()
+                .left(px(spx(props.ui_scale, 3.0)))
+                .top(px(spx(props.ui_scale, 8.0)))
+                .bottom(px(spx(props.ui_scale, 8.0)))
+                .w(px(spx(props.ui_scale, 2.0)))
+                .rounded_full()
+                .bg(palette.accent_blue),
+        )
+    })
     .when(props.is_multi_selected && !props.is_active, |el| {
         el.bg(palette.accent_blue_soft)
     })
@@ -194,7 +205,11 @@ pub(super) fn render_clip_row(
         .when(is_mono_title, |el| el.font_family(mono_font_family()))
         .text_size(px(fpx(ui_scale, font_scale, title_px)))
         .line_height(px(fpx(ui_scale, font_scale, title_lh)))
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(if props.is_active {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
         .text_color(palette.text_primary)
         .truncate()
         .child(highlighted_styled_text(display_title, title_highlights));
@@ -804,12 +819,20 @@ pub(super) fn render_list_empty_state(
     state: ListEmptyState<'_>,
     ui_scale: f32,
     palette: &ThemePalette,
+    vibrancy: bool,
 ) -> AnyElement {
+    let surface_bg = palette.bg_surface.opacity(if !vibrancy {
+        1.0
+    } else if palette.is_dark {
+        0.34
+    } else {
+        0.30
+    });
     if state.waiting_for_rows {
         return div()
             .size_full()
             .rounded(px(spx(ui_scale, 10.0)))
-            .bg(palette.bg_surface)
+            .bg(surface_bg)
             .flex()
             .items_center()
             .justify_center()
@@ -821,6 +844,13 @@ pub(super) fn render_list_empty_state(
             .into_any_element();
     }
     let (badge, tone, title, hint) = classify_list_empty_state(&state);
+    let icon = match badge {
+        "ERR" | "/RE/" => KitIcon::TriangleAlert,
+        "KEY" => KitIcon::KeyRound,
+        "II" => KitIcon::Pause,
+        _ if state.has_active_filter => KitIcon::Search,
+        _ => KitIcon::Inbox,
+    };
     let (badge_bg, badge_fg) = match tone {
         ListEmptyTone::Red => (palette.accent_red_soft, palette.accent_red),
         ListEmptyTone::Amber => (palette.accent_amber_soft, palette.accent_amber_ink),
@@ -830,27 +860,16 @@ pub(super) fn render_list_empty_state(
     div()
         .size_full()
         .rounded(px(spx(ui_scale, 10.0)))
-        .bg(palette.bg_surface)
-        .px(px(spx(ui_scale, 20.0)))
+        .bg(surface_bg)
+        .px(px(spx(ui_scale, 14.0)))
         .flex()
         .flex_col()
         .items_center()
         .justify_center()
         .gap(px(spx(ui_scale, 6.0)))
-        .child(
-            div()
-                .size(px(spx(ui_scale, 34.0)))
-                .rounded(px(spx(ui_scale, 10.0)))
-                .bg(badge_bg)
-                .flex()
-                .items_center()
-                .justify_center()
-                .font_family(mono_font_family())
-                .text_size(px(spx(ui_scale, 11.0)))
-                .font_weight(FontWeight::BOLD)
-                .text_color(badge_fg)
-                .child(badge),
-        )
+        .child(crate::shared_ui::empty_artwork(
+            icon, badge_bg, badge_fg, ui_scale, palette,
+        ))
         .child(
             div()
                 .text_size(px(spx(ui_scale, 12.5)))
@@ -864,6 +883,8 @@ pub(super) fn render_list_empty_state(
                 .line_height(px(spx(ui_scale, 15.0)))
                 .text_color(palette.text_muted)
                 .text_center()
+                .max_w_full()
+                .truncate()
                 .child(hint),
         )
         .into_any_element()
