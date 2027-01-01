@@ -17,19 +17,19 @@ const COLOR: &Raster = include_bytes!(concat!(env!("OUT_DIR"), "/tray-color.weig
 const MONO: &[u8; 44 * 44] = include_bytes!(concat!(env!("OUT_DIR"), "/tray-mono.alpha"));
 const NATIVE_X: &[u8; 44 * 44] = include_bytes!(concat!(env!("OUT_DIR"), "/tray-native-x.alpha"));
 
-/// Unified high-contrast Sky & Ivory brand inks shared across App Icon and menu bar Color style.
+/// Unified Sky & Amber brand inks shared across App Icon and menu bar Color style.
 /// Channel order matches `build.rs`: `[cover, fold, clasp, reverse]`.
 const SKY_IVORY: [RgbColor; 4] = [
-    RgbColor::from_hex(0x2B8CE0),
-    RgbColor::from_hex(0x28A36E),
+    RgbColor::from_hex(0x39A0F5),
+    RgbColor::from_hex(0x1A5FB4),
     RgbColor::from_hex(0xF27238),
     RgbColor::from_hex(0xFBF7EE),
 ];
 const SKY_IVORY_RIM: RgbColor = RgbColor::from_hex(0x1B4366);
-const GLOW_COLOR_X: RgbColor = RgbColor::from_hex(0xFF702E);
-const GLOW_MONO_X: RgbColor = RgbColor::from_hex(0x22DE8F);
-const GLOW_DURATION_SECS: f32 = 0.80;
-const GLOW_STEP_NS: i64 = 33_000_000;
+const GLOW_AMBER_TOP: RgbColor = RgbColor::from_hex(0xFFA23A);
+const GLOW_AMBER_BOT: RgbColor = RgbColor::from_hex(0xF2652E);
+const SPIN_DURATION_SECS: f32 = 0.58;
+const SPIN_STEP_NS: i64 = 16_000_000;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 enum Icon {
@@ -154,15 +154,70 @@ pub(crate) fn sync(style: TrayIconStyle, feedback: TrayFeedback, colors: TrayCol
     apply_icon();
 }
 
-fn breath_curve(t: f32) -> f32 {
-    // Fast attack + gentle cosine exhale peaking at t = 0.24 so the X flashes crisply then relaxes.
+fn spin_and_glow(t: f32) -> (f32, f32, f32) {
+    // 0.58s X -> + -> X choreography:
+    // 0.00..0.22: snappy ease-out-back to 45 deg (kisses ~47.6 deg) with full amber attack
+    // 0.22..0.50: brief hold at + (45 deg, 1.04x) so the added sign reads crisply
+    // 0.50..1.00: smooth cosine exhale back to X (0 deg, 1.00x) and resting ink
     let x = t.clamp(0.0, 1.0);
-    if x < 0.24 {
-        let u = x / 0.24;
-        1.0 - (1.0 - u) * (1.0 - u) * (1.0 - u)
+    if x < 0.22 {
+        let u = x / 0.22;
+        let v = u - 1.0;
+        let c1 = 1.25;
+        let c3 = c1 + 1.0;
+        let spin = 1.0 + c3 * v * v * v + c1 * v * v;
+        let glow = 1.0 - (1.0 - u) * (1.0 - u) * (1.0 - u);
+        (spin * std::f32::consts::FRAC_PI_4, 1.0 + 0.04 * glow, glow)
+    } else if x < 0.50 {
+        (std::f32::consts::FRAC_PI_4, 1.04, 1.0)
     } else {
-        let u = (x - 0.24) / 0.76;
-        0.5 * (1.0 + (u * std::f32::consts::PI).cos())
+        let u = (x - 0.50) / 0.50;
+        let ease = 0.5 * (1.0 + (u * std::f32::consts::PI).cos());
+        (ease * std::f32::consts::FRAC_PI_4, 1.0 + 0.04 * ease, ease)
+    }
+}
+
+fn capsule_cov(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32, radius: f32) -> f32 {
+    let abx = bx - ax;
+    let aby = by - ay;
+    let denom = abx * abx + aby * aby;
+    let u = if denom > 0.0 {
+        (((px - ax) * abx + (py - ay) * aby) / denom).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let cx = ax + abx * u;
+    let cy = ay + aby * u;
+    let dist = (px - cx).hypot(py - cy) - radius;
+    (0.5 - dist).clamp(0.0, 1.0)
+}
+
+#[derive(Clone, Copy)]
+struct ArmPose {
+    cx: f32,
+    cy: f32,
+    diag: f32,
+    radius: f32,
+    cos_a: f32,
+    sin_a: f32,
+}
+
+impl ArmPose {
+    fn sample(self, x: usize, y: usize) -> (f32, f32) {
+        let (mut back, mut front) = (0.0f32, 0.0f32);
+        for sy in [0.25f32, 0.75] {
+            for sx in [0.25f32, 0.75] {
+                let dx = x as f32 + sx - self.cx;
+                let dy = y as f32 + sy - self.cy;
+                // Transform sample into the rotating mark's local frame.
+                let lx = dx * self.cos_a + dy * self.sin_a;
+                let ly = -dx * self.sin_a + dy * self.cos_a;
+                let d = self.diag;
+                back += capsule_cov(lx, ly, -d, -d, d, d, self.radius);
+                front += capsule_cov(lx, ly, -d, d, d, -d, self.radius);
+            }
+        }
+        (back * 0.25, front * 0.25)
     }
 }
 
@@ -184,40 +239,97 @@ fn mix_rgb(a: RgbColor, b: RgbColor, t: f32) -> RgbColor {
     }
 }
 
-/// Renders one frame of the center-X color-shift glow directly into the 44x44 status image,
-/// eliminating corner-dot drift and button-padding offset on every icon style.
-fn glow_frame(icon: Icon, strength: f32, dark_bar: bool) -> (Raster, bool) {
+fn write_premul(pixel: &mut [u8; 4], rgb: [f32; 3], alpha: f32) {
+    let a_u8 = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+    for (out, value) in pixel.iter_mut().zip(rgb) {
+        *out = (value * 255.0).round().clamp(0.0, f32::from(a_u8)) as u8;
+    }
+    pixel[3] = a_u8;
+}
+
+/// Renders one analytical anti-aliased frame of the X -> + -> X rotation and amber breathing glow
+/// directly into the 44x44 status image, keeping the card and clasp stationary with zero ghosting.
+fn glow_frame(
+    icon: Icon,
+    angle_rad: f32,
+    scale: f32,
+    strength: f32,
+    dark_bar: bool,
+) -> (Raster, bool) {
     let s = strength.clamp(0.0, 1.0);
-    if s <= 0.004 {
+    if s <= 0.004 && angle_rad.abs() <= 0.001 && (scale - 1.0).abs() <= 0.001 {
         return icon.image();
     }
+    let (sin_a, cos_a) = angle_rad.sin_cos();
     let mut pixels = [0u8; 44 * 44 * 4];
     match icon {
         Icon::Color => {
-            let (base, _) = Icon::Color.image();
-            for (pixel, (base_px, cov)) in pixels
+            let mut silhouette = [0.0f32; 44 * 44];
+            for (slot, cov) in silhouette.iter_mut().zip(COLOR.as_chunks::<4>().0) {
+                *slot = f32::from(cov[3].max(cov[2])) / 255.0;
+            }
+            let pose = ArmPose {
+                cx: 22.0,
+                cy: 26.0,
+                diag: 6.60 * scale,
+                radius: 2.15 * scale,
+                cos_a,
+                sin_a,
+            };
+            for (i, (pixel, cov)) in pixels
                 .as_chunks_mut::<4>()
                 .0
                 .iter_mut()
-                .zip(base.as_chunks::<4>().0.iter().zip(COLOR.as_chunks::<4>().0))
+                .zip(COLOR.as_chunks::<4>().0)
+                .enumerate()
             {
-                let x_cov = f32::from(cov[0].max(cov[1])) / 255.0;
-                if x_cov <= 0.0 {
-                    *pixel = *base_px;
-                    continue;
+                let x = i % 44;
+                let y = i / 44;
+                let mut neighbor = 0.0f32;
+                for (nx, ny) in [
+                    (x.saturating_sub(1), y),
+                    ((x + 1).min(43), y),
+                    (x, y.saturating_sub(1)),
+                    (x, (y + 1).min(43)),
+                ] {
+                    neighbor = neighbor.max(silhouette[ny * 44 + nx]);
                 }
-                let mut rgb = [
-                    f32::from(base_px[0]) / 255.0,
-                    f32::from(base_px[1]) / 255.0,
-                    f32::from(base_px[2]) / 255.0,
-                ];
-                let mut alpha = f32::from(base_px[3]) / 255.0;
-                over_pixel(&mut rgb, &mut alpha, GLOW_COLOR_X, x_cov * s);
-                let a_u8 = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
-                for (out, value) in pixel.iter_mut().zip(rgb) {
-                    *out = (value * 255.0).round().clamp(0.0, f32::from(a_u8)) as u8;
+                let mut rgb = [0.0f32; 3];
+                let mut alpha = 0.0f32;
+                let rim = (neighbor - silhouette[i]).clamp(0.0, 1.0) * 0.28;
+                if rim > 0.0 {
+                    over_pixel(&mut rgb, &mut alpha, SKY_IVORY_RIM, rim);
                 }
-                pixel[3] = a_u8;
+                let card_cov = f32::from(cov[3]) / 255.0;
+                if card_cov > 0.0 {
+                    over_pixel(&mut rgb, &mut alpha, SKY_IVORY[3], card_cov);
+                }
+                let (back_cov, front_cov) = pose.sample(x, y);
+                let grad_t = (((x as f32 + 0.5 - pose.cx) + (y as f32 + 0.5 - pose.cy)) / 24.0
+                    + 0.5)
+                    .clamp(0.0, 1.0);
+                let amber = mix_rgb(GLOW_AMBER_TOP, GLOW_AMBER_BOT, grad_t);
+                if back_cov > 0.0 {
+                    over_pixel(
+                        &mut rgb,
+                        &mut alpha,
+                        mix_rgb(SKY_IVORY[1], amber, s),
+                        back_cov,
+                    );
+                }
+                if front_cov > 0.0 {
+                    over_pixel(
+                        &mut rgb,
+                        &mut alpha,
+                        mix_rgb(SKY_IVORY[0], amber, s),
+                        front_cov,
+                    );
+                }
+                let clasp_cov = f32::from(cov[2]) / 255.0;
+                if clasp_cov > 0.0 {
+                    over_pixel(&mut rgb, &mut alpha, SKY_IVORY[2], clasp_cov);
+                }
+                write_premul(pixel, rgb, alpha);
             }
             (pixels, false)
         }
@@ -227,61 +339,85 @@ fn glow_frame(icon: Icon, strength: f32, dark_bar: bool) -> (Raster, bool) {
             } else {
                 RgbColor::from_hex(0x1C1E24)
             };
-            let x_ink = mix_rgb(bar_ink, GLOW_MONO_X, s);
-            for (pixel, (mask_px, &x_alpha)) in pixels
+            let pose = ArmPose {
+                cx: 22.0,
+                cy: 25.8,
+                diag: 5.0 * scale,
+                radius: 1.85 * scale,
+                cos_a,
+                sin_a,
+            };
+            for (i, (pixel, (mask_px, &x_alpha))) in pixels
                 .as_chunks_mut::<4>()
                 .0
                 .iter_mut()
                 .zip(MASK.as_chunks::<4>().0.iter().zip(NATIVE_X))
+                .enumerate()
             {
-                let total_a = f32::from(mask_px[3]) / 255.0;
-                if total_a <= 0.0 {
-                    continue;
+                let x = i % 44;
+                let y = i / 44;
+                let mut rgb = [0.0f32; 3];
+                let mut alpha = 0.0f32;
+                let body_cov = f32::from(mask_px[3].saturating_sub(x_alpha)) / 255.0;
+                if body_cov > 0.0 {
+                    over_pixel(&mut rgb, &mut alpha, bar_ink, body_cov);
                 }
-                let x_ratio = (f32::from(x_alpha) / 255.0 / total_a).clamp(0.0, 1.0);
-                let ink = mix_rgb(bar_ink, x_ink, x_ratio);
-                let a_u8 = mask_px[3];
-                pixel[0] = (f32::from(ink.r) * total_a)
-                    .round()
-                    .clamp(0.0, f32::from(a_u8)) as u8;
-                pixel[1] = (f32::from(ink.g) * total_a)
-                    .round()
-                    .clamp(0.0, f32::from(a_u8)) as u8;
-                pixel[2] = (f32::from(ink.b) * total_a)
-                    .round()
-                    .clamp(0.0, f32::from(a_u8)) as u8;
-                pixel[3] = a_u8;
+                let (back_cov, front_cov) = pose.sample(x, y);
+                let mark_cov = back_cov.max(front_cov);
+                if mark_cov > 0.0 {
+                    let grad_t = (((x as f32 + 0.5 - pose.cx) + (y as f32 + 0.5 - pose.cy)) / 18.0
+                        + 0.5)
+                        .clamp(0.0, 1.0);
+                    let amber = mix_rgb(GLOW_AMBER_TOP, GLOW_AMBER_BOT, grad_t);
+                    over_pixel(&mut rgb, &mut alpha, mix_rgb(bar_ink, amber, s), mark_cov);
+                }
+                write_premul(pixel, rgb, alpha);
             }
             (pixels, false)
         }
         Icon::Theme(accent) => {
-            // Light up the hollow X cutout inside the solid clipboard silhouette.
             let body_ink = if dark_bar {
                 accent.mix(RgbColor::from_hex(0xFFFFFF), 0.30)
             } else {
                 accent
             };
-            for (pixel, (&body_a, cov)) in pixels
+            let pose = ArmPose {
+                cx: 22.0,
+                cy: 26.0,
+                diag: 6.60 * scale,
+                radius: 2.15 * scale,
+                cos_a,
+                sin_a,
+            };
+            for (i, (pixel, (&body_a, cov))) in pixels
                 .as_chunks_mut::<4>()
                 .0
                 .iter_mut()
                 .zip(MONO.iter().zip(COLOR.as_chunks::<4>().0))
+                .enumerate()
             {
+                let x = i % 44;
+                let y = i / 44;
+                // Fill the baked hollow X cutout below the clasp gap so rotating + leaves no ghost.
+                let solid_a = if y >= 13 { body_a.max(cov[3]) } else { body_a };
+                let (back_cov, front_cov) = pose.sample(x, y);
+                let mark_cov = back_cov.max(front_cov);
                 let mut rgb = [0.0f32; 3];
                 let mut alpha = 0.0f32;
-                let b_cov = f32::from(body_a) / 255.0;
+                let b_cov =
+                    (f32::from(solid_a) / 255.0 * (1.0 - mark_cov * (1.0 - s))).clamp(0.0, 1.0);
                 if b_cov > 0.0 {
                     over_pixel(&mut rgb, &mut alpha, body_ink, b_cov);
                 }
-                let x_cov = f32::from(cov[0].max(cov[1])) / 255.0 * s;
-                if x_cov > 0.0 {
-                    over_pixel(&mut rgb, &mut alpha, GLOW_MONO_X, x_cov);
+                let glow_cov = mark_cov * s;
+                if glow_cov > 0.0 {
+                    let grad_t = (((x as f32 + 0.5 - pose.cx) + (y as f32 + 0.5 - pose.cy)) / 24.0
+                        + 0.5)
+                        .clamp(0.0, 1.0);
+                    let amber = mix_rgb(GLOW_AMBER_TOP, GLOW_AMBER_BOT, grad_t);
+                    over_pixel(&mut rgb, &mut alpha, amber, glow_cov);
                 }
-                let a_u8 = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
-                for (out, value) in pixel.iter_mut().zip(rgb) {
-                    *out = (value * 255.0).round().clamp(0.0, f32::from(a_u8)) as u8;
-                }
-                pixel[3] = a_u8;
+                write_premul(pixel, rgb, alpha);
             }
             (pixels, false)
         }
@@ -436,7 +572,7 @@ unsafe extern "C" fn step_glow(ctx: Obj) {
         return;
     };
     let elapsed = start.elapsed().as_secs_f32();
-    let t = elapsed / GLOW_DURATION_SECS;
+    let t = elapsed / SPIN_DURATION_SECS;
     if t >= 1.0 {
         let (base, template) = icon.image();
         let _ = install_status_image(&tray, &base, template);
@@ -465,9 +601,10 @@ unsafe extern "C" fn step_glow(ctx: Obj) {
             msg_void1_ptr(button, sel(c"setContentTintColor:"), null_mut());
         }
     });
-    let (pixels, template) = glow_frame(icon, breath_curve(t), dark_bar);
+    let (angle, scale, glow) = spin_and_glow(t);
+    let (pixels, template) = glow_frame(icon, angle, scale, glow, dark_bar);
     let _ = install_status_image(&tray, &pixels, template);
-    dispatch_main_after(GLOW_STEP_NS, pulse_id as usize as Obj, step_glow);
+    dispatch_main_after(SPIN_STEP_NS, pulse_id as usize as Obj, step_glow);
 }
 
 unsafe extern "C" fn animate(_: Obj) {
@@ -580,15 +717,20 @@ mod tests {
     }
 
     #[test]
-    fn center_x_glow_shifts_only_center_pixels_and_returns_cleanly() {
-        assert_eq!(breath_curve(0.0), 0.0);
-        assert_eq!(breath_curve(1.0), 0.0);
-        assert!((breath_curve(0.24) - 1.0).abs() < 0.01);
+    fn x_to_plus_spin_stays_inside_card_glows_amber_and_returns_cleanly() {
+        assert_eq!(spin_and_glow(0.0), (0.0, 1.0, 0.0));
+        assert_eq!(spin_and_glow(1.0), (0.0, 1.0, 0.0));
+        let (hold_angle, hold_scale, hold_glow) = spin_and_glow(0.35);
+        assert!((hold_angle - std::f32::consts::FRAC_PI_4).abs() < 0.001);
+        assert!((hold_scale - 1.04).abs() < 0.001);
+        assert_eq!(hold_glow, 1.0);
+        // Overshoot kisses past 45 deg gently before settling.
+        assert!(spin_and_glow(0.16).0 > std::f32::consts::FRAC_PI_4);
         let accent = cbx_domain::MINIMAL_LIGHT_TOKENS.accent_blue;
         for icon in [Icon::Native, Icon::Color, Icon::Theme(accent)] {
-            assert_eq!(glow_frame(icon, 0.0, false), icon.image());
+            assert_eq!(glow_frame(icon, 0.0, 1.0, 0.0, false), icon.image());
             for dark in [false, true] {
-                let (peak, template) = glow_frame(icon, 1.0, dark);
+                let (peak, template) = glow_frame(icon, hold_angle, hold_scale, hold_glow, dark);
                 assert!(!template);
                 assert_ne!(peak, icon.image().0);
                 assert_eq!(peak[3], 0);
@@ -600,13 +742,24 @@ mod tests {
                 );
             }
         }
-        // Center X pixel shifts hue on Color and fills emerald on Native & Theme.
+        // Rotating + stays strictly inside the Color clipboard card (left edge x=8, right x=36).
+        let (color_plus, _) = glow_frame(Icon::Color, hold_angle, hold_scale, hold_glow, false);
+        assert_eq!(color_plus[(26 * 44 + 4) * 4 + 3], 0);
+        // Outer arm tips at (+, 45 deg) stay amber inside the card and do not bleed outside x=7/37.
+        assert!(color_plus[(26 * 44 + 10) * 4] > color_plus[(26 * 44 + 10) * 4 + 2]);
+        // Center pixel shifts to warm amber (R > G > B) on all three styles.
         let center = (26 * 44 + 22) * 4;
-        assert_ne!(
-            glow_frame(Icon::Color, 1.0, false).0[center],
-            Icon::Color.image().0[center]
-        );
-        assert!(glow_frame(Icon::Theme(accent), 1.0, false).0[center + 3] > 200);
-        assert!(glow_frame(Icon::Native, 1.0, true).0[center + 1] > 180);
+        for icon in [Icon::Native, Icon::Color, Icon::Theme(accent)] {
+            let px = glow_frame(icon, hold_angle, hold_scale, hold_glow, true).0;
+            assert!(
+                px[center] > px[center + 1] && px[center + 1] > px[center + 2],
+                "expected warm amber R > G > B at center for {icon:?}, got {:?}",
+                &px[center..center + 4]
+            );
+        }
+        // At 45 deg (+), Native arm endpoints stay clear of inner outline walls (x=10 stays pure bar_ink).
+        let (native_plus, _) = glow_frame(Icon::Native, hold_angle, hold_scale, hold_glow, true);
+        let left_wall = (26 * 44 + 10) * 4;
+        assert_eq!(native_plus[left_wall..left_wall + 3], [0xF5, 0xF4, 0xF1]);
     }
 }
