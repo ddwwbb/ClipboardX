@@ -72,6 +72,10 @@ Windows 便携 ZIP 和 macOS 应用 ZIP 在构建机上必须回读唯一的主�
 
 ---
 
+### Lite 独立桌面发行
+
+`ddwwbb/ClipboardX` 的 `lite/v0.8.26` 分支推送后由 [Lite 工作流](../../.github/workflows/lite-release.yml) 并行运行原三端 CI 和两个原生桌面构建。仅在全部通过且提交仍为分支顶端时，才以 `lite-v<包版本>-r<工作流序号>` 创建独立的 GitHub Release。发布前校验 macOS ARM64 的 DMG、ZIP 和 Windows x64 的安装程序、便携 ZIP，校验构建记录并输出 SHA256SUMS.txt。Lite 关闭应用内更新，发行包仅用于手动安装。macOS 使用本地签名，Windows 无 Authenticode 签名。保留原 `v*` 标签的正式更新清单和签名流程。
+
 ## 4. 社区 PR 安全熔断（Harm-First）与致谢规则
 
 ### 安全熔断（先查危害，再跑代码）
