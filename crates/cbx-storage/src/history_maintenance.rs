@@ -95,6 +95,11 @@ impl HistoryStore {
             })?;
 
         if busy == 0 {
+            if let Err(err) =
+                conn.execute_batch("INSERT INTO clip_items_fts(clip_items_fts) VALUES('optimize');")
+            {
+                tracing::warn!(error = %err, "FTS5 optimize during reclaim_disk_space failed");
+            }
             let auto_vacuum: i64 = conn
                 .query_row("PRAGMA auto_vacuum;", [], |row| row.get(0))
                 .unwrap_or(0);
@@ -109,7 +114,12 @@ impl HistoryStore {
                 || (freelist_before >= 128 && freelist_before.saturating_mul(5) >= page_count);
             let mut vacuumed = false;
             if needs_full_vacuum {
-                let _ = conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;");
+                if let Err(err) = conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;") {
+                    tracing::warn!(
+                        error = %err,
+                        "setting auto_vacuum = INCREMENTAL before VACUUM failed"
+                    );
+                }
                 match conn.execute_batch("VACUUM;") {
                     Ok(()) => vacuumed = true,
                     Err(err) => {
@@ -127,7 +137,26 @@ impl HistoryStore {
                 let mut prev = freelist_before;
                 for _ in 0..64 {
                     if let Ok(mut stmt) = conn.prepare("PRAGMA incremental_vacuum(256);") {
-                        let _ = stmt.query_map([], |_| Ok(())).map(|rows| for _ in rows {});
+                        match stmt.query_map([], |_| Ok(())) {
+                            Ok(rows) => {
+                                for row in rows {
+                                    if let Err(err) = row {
+                                        tracing::warn!(
+                                            error = %err,
+                                            "stepping incremental_vacuum row failed"
+                                        );
+                                        break;
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                tracing::warn!(
+                                    error = %err,
+                                    "executing incremental_vacuum(256) failed"
+                                );
+                                break;
+                            }
+                        }
                     }
                     let after: i64 = conn
                         .query_row("PRAGMA freelist_count;", [], |row| row.get(0))
@@ -139,13 +168,11 @@ impl HistoryStore {
                 }
             }
 
-            if (vacuumed || freelist_before > 0)
-                && let Ok((b2, l2, c2)) = conn.query_row::<(i64, i64, i64), _, _>(
-                    "PRAGMA wal_checkpoint(TRUNCATE);",
-                    [],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )
-            {
+            if let Ok((b2, l2, c2)) = conn.query_row::<(i64, i64, i64), _, _>(
+                "PRAGMA wal_checkpoint(TRUNCATE);",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            ) {
                 busy = b2;
                 log_frames = l2;
                 checkpointed_frames = c2;

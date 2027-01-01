@@ -149,4 +149,10 @@ impl CoreEngineActor {
             e.set_derived_text(id, derived_text.as_deref())
         })
     }
+
+    pub fn maintain_storage_when_idle(&self, local_only: bool) {
+        if let Err(err) = self.exec_val(move |e| e.maintain_storage_when_idle(local_only)) {
+            tracing::warn!(error = %err, "idle storage maintenance dispatch failed");
+        }
+    }
 }

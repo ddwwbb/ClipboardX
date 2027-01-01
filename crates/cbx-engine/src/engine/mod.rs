@@ -547,34 +547,6 @@ impl CoreEngine {
         self.vault.checkpoint_wal_passive();
     }
 
-    pub fn reclaim_disk_space(&self) -> Result<cbx_domain::DiskReclaimOutcome, ClipboardXError> {
-        let local_only = !self.config.local.webdav_sync_enabled
-            && self.config.local.webdav_endpoint_url.trim().is_empty();
-        if local_only {
-            let _ = self.store.purge_local_tombstones_and_oplog(7);
-        }
-        Ok(self.store.reclaim_disk_space()?)
-    }
-
-    /// Periodic background storage maintenance: purges aged local tombstones/oplog when WebDAV
-    /// sync is unconfigured, and runs full disk reclamation only while the UI panel is hidden and
-    /// SQLite freelist fragmentation is substantial (`>= 256` pages and `>= 25%` of total pages).
-    pub fn maintain_storage_when_idle(&self, local_only: bool) {
-        if local_only {
-            let _ = self.store.purge_local_tombstones_and_oplog(7);
-        }
-        if !self.ui_visible
-            && let Ok((pages, freelist)) = self.store.sqlite_page_stats()
-            && freelist >= 256
-            && freelist.saturating_mul(4) >= pages
-        {
-            let _ = self.store.reclaim_disk_space();
-            self.vault.checkpoint_wal_passive();
-            return;
-        }
-        self.checkpoint_wal_passive();
-    }
-
     pub fn cas_thumb_bytes(&self) -> u64 {
         self.store
             .clips()

@@ -255,7 +255,11 @@ pub(crate) fn build_clip_record(
             };
             built
         }
-        ClipboardPayload::RichText { plain, html, rtf } => {
+        ClipboardPayload::RichText {
+            plain,
+            mut html,
+            mut rtf,
+        } => {
             let plain = if plain.trim().is_empty() {
                 if let Some(ref raw_html) = html {
                     run_isolated_parser("ingest_html_visible_text", || {
@@ -271,10 +275,73 @@ pub(crate) fn build_clip_record(
             if plain.trim().is_empty() && html.is_none() && rtf.is_none() {
                 return Ok(None);
             }
-            let serialized = json!({ "plain": plain, "html": html, "rtf": rtf }).to_string();
-            let byte_size = serialized.len() as u64;
-            if max_item_bytes.is_some_and(|cap| byte_size > cap) {
-                return Ok(None);
+            let mut serialized = json!({ "plain": plain, "html": html, "rtf": rtf }).to_string();
+            let mut byte_size = serialized.len() as u64;
+            if let Some(cap) = max_item_bytes
+                && byte_size > cap
+            {
+                let original_bytes = byte_size;
+                // Progressively shed oversized rich markup (largest format first) so long
+                // documents with bloated HTML/RTF still enter history instead of silently
+                // disappearing.
+                while byte_size > cap && (html.is_some() || rtf.is_some()) {
+                    let html_len = html.as_ref().map_or(0, String::len);
+                    let rtf_len = rtf.as_ref().map_or(0, String::len);
+                    if rtf_len >= html_len && rtf.is_some() {
+                        rtf = None;
+                    } else {
+                        html = None;
+                    }
+                    serialized = json!({ "plain": plain, "html": html, "rtf": rtf }).to_string();
+                    byte_size = serialized.len() as u64;
+                }
+                if html.is_none() && rtf.is_none() {
+                    if plain.trim().is_empty() || (plain.len() as u64) > cap {
+                        tracing::warn!(
+                            original_bytes,
+                            plain_bytes = plain.len(),
+                            max_item_bytes = cap,
+                            "skipped oversized rich-text clipboard payload"
+                        );
+                        return Ok(None);
+                    }
+                    tracing::info!(
+                        original_bytes,
+                        plain_bytes = plain.len(),
+                        max_item_bytes = cap,
+                        "rich-text payload exceeded max_item_bytes; downgraded to plain text"
+                    );
+                    let Some(built) = build_text_clip_record(
+                        blobs,
+                        plain,
+                        Vec::new(),
+                        source_app_name,
+                        source_app_id,
+                        source_window_title,
+                        timestamp_ms,
+                        max_item_bytes,
+                        mask_sensitive_title,
+                    )?
+                    else {
+                        return Ok(None);
+                    };
+                    return Ok(Some(BuiltClipRecord {
+                        record: NewClipRecord {
+                            preview_text: sanitize_preview_text(&built.0.preview_text),
+                            ..built.0
+                        },
+                        plain_sha256: built.1,
+                        exact_plain_for_merge: built.2,
+                    }));
+                }
+                tracing::info!(
+                    original_bytes,
+                    retained_bytes = byte_size,
+                    kept_html = html.is_some(),
+                    kept_rtf = rtf.is_some(),
+                    max_item_bytes = cap,
+                    "trimmed oversized rich-text markup to fit within max_item_bytes"
+                );
             }
 
             let plain_sha = (!plain.is_empty()).then(|| sha256_hex(plain.as_bytes()));
@@ -500,7 +567,14 @@ fn build_text_clip_record(
         return Ok(None);
     }
     let byte_size = plain.len() as u64;
-    if max_item_bytes.is_some_and(|cap| byte_size > cap) {
+    if let Some(cap) = max_item_bytes
+        && byte_size > cap
+    {
+        tracing::warn!(
+            byte_size,
+            max_item_bytes = cap,
+            "skipped oversized plain-text clipboard payload"
+        );
         return Ok(None);
     }
 
@@ -674,6 +748,108 @@ mod tests {
             blobs.get_bytes(rtf_fmt.blob_hash.as_deref().ok_or("expected rtf blob")?)?,
             large_rtf.as_bytes()
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_richtext_sheds_bloated_markup_and_falls_back_to_plain_text() -> TestResult {
+        let dir = std::env::temp_dir().join(format!(
+            "cbx_record_builder_fallback_{}_{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        let blobs = cbx_storage::BlobStore::new(dir.join("blobs"))?;
+
+        let plain = "Long document body ".repeat(100);
+        let small_html = format!("<p>{plain}</p>");
+        let bloated_rtf = format!("{{\\rtf1 {}}}", "x".repeat(50_000));
+
+        // 1. Shed only the bloated RTF when plain + HTML fits under the byte cap.
+        let kept_html = build_clip_record(
+            &blobs,
+            ClipBuildRequest {
+                payload: ClipboardPayload::RichText {
+                    plain: plain.clone(),
+                    html: Some(small_html.clone()),
+                    rtf: Some(bloated_rtf.clone()),
+                },
+                native_formats: Vec::new(),
+                source_app_name: Some("Word".to_owned()),
+                source_app_id: None,
+                source_window_title: None,
+                timestamp_ms: 12_346,
+                max_item_bytes: Some((plain.len() + small_html.len() + 256) as u64),
+                mask_sensitive_title: false,
+                optimize_images: false,
+            },
+        )?
+        .ok_or("expected trimmed richtext record")?;
+        assert_eq!(kept_html.record.kind, ClipKind::RichText);
+        assert!(
+            kept_html
+                .record
+                .formats
+                .iter()
+                .any(|f| f.format_name == CANONICAL_MIME_TEXT_HTML)
+        );
+        assert!(
+            !kept_html
+                .record
+                .formats
+                .iter()
+                .any(|f| f.format_name == CANONICAL_MIME_TEXT_RTF)
+        );
+
+        // 2. Shed both HTML and RTF and downgrade cleanly to ClipKind::Text when only plain fits.
+        let downgraded = build_clip_record(
+            &blobs,
+            ClipBuildRequest {
+                payload: ClipboardPayload::RichText {
+                    plain: plain.clone(),
+                    html: Some(format!("<p>{}</p>", "h".repeat(40_000))),
+                    rtf: Some(bloated_rtf),
+                },
+                native_formats: Vec::new(),
+                source_app_name: Some("Word".to_owned()),
+                source_app_id: None,
+                source_window_title: None,
+                timestamp_ms: 12_347,
+                max_item_bytes: Some((plain.len() + 16) as u64),
+                mask_sensitive_title: false,
+                optimize_images: false,
+            },
+        )?
+        .ok_or("expected plain-text fallback record")?;
+        assert_eq!(downgraded.record.kind, ClipKind::Text);
+        assert_eq!(downgraded.record.byte_size, plain.len() as u64);
+        assert_eq!(downgraded.record.formats.len(), 1);
+        assert_eq!(
+            downgraded.record.formats[0].format_name,
+            CANONICAL_MIME_TEXT_PLAIN
+        );
+
+        // 3. Reject when even plain text alone exceeds max_item_bytes.
+        let rejected = build_clip_record(
+            &blobs,
+            ClipBuildRequest {
+                payload: ClipboardPayload::RichText {
+                    plain: plain.clone(),
+                    html: Some(small_html),
+                    rtf: None,
+                },
+                native_formats: Vec::new(),
+                source_app_name: Some("Word".to_owned()),
+                source_app_id: None,
+                source_window_title: None,
+                timestamp_ms: 12_348,
+                max_item_bytes: Some((plain.len() / 2) as u64),
+                mask_sensitive_title: false,
+                optimize_images: false,
+            },
+        )?;
+        assert!(rejected.is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())

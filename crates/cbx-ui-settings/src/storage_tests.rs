@@ -248,5 +248,32 @@ fn lite_storage_and_archive_copy_omits_vault_while_preserving_full_and_webdav() 
             webdav.contains("WebDAV") && (webdav.contains("账号") || webdav.contains("account")),
             "WebDAV account copy in {locale} must stay intact: {webdav}"
         );
+
+        let desc_lite = cbx_config::i18n::translate_in_locale(
+            locale,
+            clear_unpinned_desc_key(ProductPolicy::LITE),
+        );
+        let desc_full = cbx_config::i18n::translate_in_locale(
+            locale,
+            clear_unpinned_desc_key(ProductPolicy::FULL),
+        );
+        assert!(
+            forbidden.iter().all(|word| !desc_lite.contains(word)),
+            "lite clear-unpinned confirm desc in {locale} leaked vault copy: {desc_lite}"
+        );
+        assert!(
+            forbidden.iter().any(|word| desc_full.contains(word)),
+            "full clear-unpinned confirm desc in {locale} should mention vault: {desc_full}"
+        );
     }
+
+    let (title, msg, confirm_label) =
+        format_clear_unpinned_confirmation_dialog(ProductPolicy::LITE);
+    assert!(!title.trim().is_empty());
+    assert!(!msg.trim().is_empty());
+    assert!(!confirm_label.trim().is_empty());
+    assert!(
+        forbidden.iter().all(|word| !msg.contains(word)),
+        "lite confirmation dialog leaked vault copy: {msg}"
+    );
 }

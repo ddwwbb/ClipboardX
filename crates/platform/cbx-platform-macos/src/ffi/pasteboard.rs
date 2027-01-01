@@ -229,7 +229,8 @@ impl Drop for MacosPasteboardChangeTimer {
 
 static GENERAL_PASTEBOARD_LOCK: Mutex<()> = Mutex::new(());
 
-const MAIN_QUEUE_PASTEBOARD_HANDOFF_TIMEOUT: Duration = Duration::from_millis(250);
+const MAIN_QUEUE_PASTEBOARD_HANDOFF_TIMEOUT: Duration = Duration::from_millis(1500);
+const NATIVE_RAW_COLLECT_TIME_BUDGET: Duration = Duration::from_millis(300);
 const NS_BITMAP_IMAGE_FILE_TYPE_PNG: usize = 4;
 const MAX_MACOS_FILE_PATH_BYTES: usize = 32_768;
 
@@ -542,6 +543,7 @@ unsafe fn snapshot_pasteboard_main_thread(
     // SAFETY: Snapshots raw pasteboard pointers/bytes on the AppKit main thread inside a
     // fresh autorelease pool; UTF-16/lossy text decoding runs after returning to the worker.
     unsafe {
+        let snapshot_started = std::time::Instant::now();
         let pb = msg_ptr0(cls(c"NSPasteboard"), sel(c"generalPasteboard"));
         if pb.is_null() {
             return Err(RawMainThreadReadError::Unavailable);
@@ -656,6 +658,14 @@ unsafe fn snapshot_pasteboard_main_thread(
         if plan.collect_native_raw {
             let length_sel = sel(c"length");
             for fmt in &formats {
+                if snapshot_started.elapsed() >= NATIVE_RAW_COLLECT_TIME_BUDGET {
+                    tracing::info!(
+                        elapsed_ms = snapshot_started.elapsed().as_millis() as u64,
+                        collected_bytes = collector.total_bytes(),
+                        "stopped collecting secondary macOS native pasteboard formats after time budget"
+                    );
+                    break;
+                }
                 let remaining = collector.remaining_budget_bytes();
                 if remaining == 0 || !collector.can_accept_name(fmt) {
                     continue;
@@ -710,7 +720,7 @@ pub(crate) fn read_pasteboard_raw(
     max_image_bytes: usize,
     collect_native_raw: bool,
 ) -> MacosPasteboardReadResult {
-    let outcome = run_pasteboard_transaction(move || {
+    let outcome = match run_pasteboard_transaction(move || {
         // SAFETY: Snapshots raw pasteboard pointers/bytes on the AppKit main thread inside a
         // fresh autorelease pool; UTF-16/lossy text decoding runs after returning to the worker.
         unsafe {
@@ -722,8 +732,16 @@ pub(crate) fn read_pasteboard_raw(
                 collect_native_raw,
             )
         }
-    })
-    .unwrap_or(Err(RawMainThreadReadError::Unavailable));
+    }) {
+        Some(res) => res,
+        None => {
+            tracing::warn!(
+                timeout_ms = MAIN_QUEUE_PASTEBOARD_HANDOFF_TIMEOUT.as_millis() as u64,
+                "NSPasteboard main-thread snapshot timed out"
+            );
+            Err(RawMainThreadReadError::Unavailable)
+        }
+    };
 
     match outcome {
         Err(RawMainThreadReadError::Unavailable) => MacosPasteboardReadResult::Unavailable,

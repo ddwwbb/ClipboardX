@@ -324,7 +324,7 @@ impl SettingsView {
         )
     }
 
-    /// Renders the clear-unpinned button with its async background clear callback.
+    /// Renders the clear-unpinned button with a native confirmation dialog before clearing.
     pub(super) fn render_clear_unpinned_button(
         &self,
         bold_weight: FontWeight,
@@ -333,6 +333,7 @@ impl SettingsView {
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
         let rt_clear = self.ports.clone();
+        let product_policy = self.product_policy;
         card_action_btn(
             "settings-clear-unpinned",
             &t!("settings.storage.clear_unpinned_btn"),
@@ -348,9 +349,33 @@ impl SettingsView {
             cx.listener(move |_, _, _, cx| {
                 let rt_bg = rt_clear.clone();
                 let engine = rt_bg.maintenance();
+                let system = rt_bg.desktop();
+                let (title, message, confirm_label) =
+                    format_clear_unpinned_confirmation_dialog(product_policy);
                 let modal_guard = rt_bg.shell().enter_modal_dialog();
                 cx.spawn(async move |this, cx| {
                     let _modal_guard = modal_guard;
+                    let confirmed = cx
+                        .background_executor()
+                        .spawn(async move {
+                            system.show_native_confirm_dialog(&title, &message, &confirm_label)
+                        })
+                        .await;
+                    match confirmed {
+                        Ok(true) => {}
+                        Ok(false) => return,
+                        Err(err) => {
+                            let _ = this.update(cx, |view, cx| {
+                                let msg = t!(
+                                    "settings.storage.clear_unpinned_err",
+                                    error = err.to_string()
+                                )
+                                .into_owned();
+                                view.set_storage_feedback(msg, true, true, cx);
+                            });
+                            return;
+                        }
+                    }
                     let result = cx
                         .background_executor()
                         .spawn(async move { engine.clear_unprotected() })
@@ -983,6 +1008,24 @@ fn retention_title_key(policy: ProductPolicy) -> &'static str {
     } else {
         "settings.storage.retention_title_lite"
     }
+}
+
+fn clear_unpinned_desc_key(policy: ProductPolicy) -> &'static str {
+    if policy.password_vault_enabled {
+        "organize.clear_unpinned_desc"
+    } else {
+        "organize.clear_unpinned_desc_lite"
+    }
+}
+
+pub(super) fn format_clear_unpinned_confirmation_dialog(
+    policy: ProductPolicy,
+) -> (String, String, String) {
+    (
+        t!("organize.clear_unpinned_title").into_owned(),
+        t!(clear_unpinned_desc_key(policy)).into_owned(),
+        t!("organize.confirm_clear_btn").into_owned(),
+    )
 }
 
 pub(super) fn cbx_pass_placeholder_key(policy: ProductPolicy) -> &'static str {

@@ -912,4 +912,62 @@ mod tests {
 
         Ok(())
     }
+
+    #[test]
+    fn manual_reclaim_purges_recent_tombstones_only_when_webdav_is_unconfigured() -> TestResult {
+        let (dir_local, mut local_engine) = make_engine("reclaim_local_now")?;
+        for idx in 0..3 {
+            let _ = local_engine.ingest_event(text_event(
+                &format!("local-reclaim-item-{idx}"),
+                Some("Notes"),
+                1_760_000_000_000 + idx * 1_000,
+            ))?;
+        }
+        assert_eq!(local_engine.clear_unprotected()?, 3);
+        let outcome = local_engine.reclaim_disk_space()?;
+        assert!(!outcome.wal_checkpoint_busy);
+
+        let local_conn = rusqlite::Connection::open(dir_local.path().join("history.db"))?;
+        let local_tombstones: i64 = local_conn.query_row(
+            "SELECT COUNT(*) FROM clip_items WHERE lifecycle_state = 'tombstone'",
+            [],
+            |r| r.get(0),
+        )?;
+        let local_oplog: i64 =
+            local_conn.query_row("SELECT COUNT(*) FROM sync_oplog", [], |r| r.get(0))?;
+        assert_eq!(
+            local_tombstones, 0,
+            "manual reclaim in local-only mode must immediately purge recent tombstones"
+        );
+        assert_eq!(
+            local_oplog, 1,
+            "manual reclaim must preserve the latest sync_oplog row as monotonic seq/HLC anchor"
+        );
+
+        let (dir_sync, mut sync_engine) = make_engine("reclaim_webdav_preserve")?;
+        let mut sync_cfg = sync_engine.config().clone();
+        sync_cfg.local.webdav_endpoint_url = "https://dav.example.com/cbx".to_owned();
+        sync_engine.update_config(sync_cfg)?;
+        for idx in 0..2 {
+            let _ = sync_engine.ingest_event(text_event(
+                &format!("sync-reclaim-item-{idx}"),
+                Some("Notes"),
+                1_760_000_100_000 + idx * 1_000,
+            ))?;
+        }
+        assert_eq!(sync_engine.clear_unprotected()?, 2);
+        let _ = sync_engine.reclaim_disk_space()?;
+
+        let sync_conn = rusqlite::Connection::open(dir_sync.path().join("history.db"))?;
+        let sync_tombstones: i64 = sync_conn.query_row(
+            "SELECT COUNT(*) FROM clip_items WHERE lifecycle_state = 'tombstone'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(
+            sync_tombstones, 2,
+            "manual reclaim must preserve tombstones when WebDAV sync is configured"
+        );
+        Ok(())
+    }
 }

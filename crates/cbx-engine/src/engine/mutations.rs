@@ -640,6 +640,39 @@ impl CoreEngine {
         Ok(purged)
     }
 
+    pub fn reclaim_disk_space(&self) -> Result<cbx_domain::DiskReclaimOutcome, ClipboardXError> {
+        let local_only = !self.config.local.webdav_sync_enabled
+            && self.config.local.webdav_endpoint_url.trim().is_empty();
+        if local_only && let Err(err) = self.store.purge_local_tombstones_and_oplog(0) {
+            tracing::warn!(
+                error = %err,
+                "local tombstone/oplog purge before manual disk reclaim failed"
+            );
+        }
+        Ok(self.store.reclaim_disk_space()?)
+    }
+
+    /// Periodic background storage maintenance: purges aged local tombstones/oplog when WebDAV
+    /// sync is unconfigured, and runs full disk reclamation only while the UI panel is hidden and
+    /// SQLite freelist fragmentation is substantial (`>= 256` pages and `>= 25%` of total pages).
+    pub fn maintain_storage_when_idle(&self, local_only: bool) {
+        if local_only && let Err(err) = self.store.purge_local_tombstones_and_oplog(7) {
+            tracing::warn!(error = %err, "idle local tombstone/oplog purge failed");
+        }
+        if !self.ui_visible
+            && let Ok((pages, freelist)) = self.store.sqlite_page_stats()
+            && freelist >= 256
+            && freelist.saturating_mul(4) >= pages
+        {
+            if let Err(err) = self.store.reclaim_disk_space() {
+                tracing::warn!(error = %err, "idle disk space reclamation failed");
+            }
+            self.vault.checkpoint_wal_passive();
+            return;
+        }
+        self.checkpoint_wal_passive();
+    }
+
     pub fn export_cbx(
         &self,
         path: &Path,
