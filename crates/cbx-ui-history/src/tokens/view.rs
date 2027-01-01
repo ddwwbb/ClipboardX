@@ -1,7 +1,8 @@
 //! Token forms share the filter track but never bind the history search input.
 use super::*;
-use cbx_ui_primitives::{input_shield, mono_font_family};
-use gpui_kit::component::progress::ProgressCircle;
+use cbx_ui_primitives::{
+    AppIcon, KitIcon, app_icon, build_compact_tooltip, input_shield, kit_icon, mono_font_family,
+};
 use gpui_kit::{AnyElement, FontWeight, component::input::Input};
 
 fn caption(key: &str) -> String {
@@ -39,8 +40,8 @@ enum Action {
     Scan,
     Images,
     Submit,
-    Account(usize),
-    Copy(usize),
+    More(usize),
+    Search,
     Paste(usize),
     Edit(usize),
     Delete(usize),
@@ -54,6 +55,9 @@ impl HistoryPanel {
         if self.active_tab != FilterTab::Tokens || self.tokens.busy {
             return;
         }
+        let previous = self.tokens.more.take();
+        self.tokens.copied_account = None;
+        self.tokens.message = None;
         match action {
             Action::Lock => self.begin_tokens(cx),
             Action::Device | Action::Protected => {
@@ -67,7 +71,9 @@ impl HistoryPanel {
             Action::Scan => self.scan_token(cx),
             Action::Images => self.pick_token_images(cx),
             Action::Submit => self.submit_token(cx),
-            Action::Account(i) | Action::Copy(i) => self.copy_token(i, false, cx),
+            Action::More(i) => self.tokens.more = (previous != Some(i)).then_some(i),
+            Action::Search if self.tokens.finding => self.tokens.change(Page::List),
+            Action::Search => self.tokens.finding = true,
             Action::Paste(i) => self.copy_token(i, true, cx),
             Action::Edit(i) => self.tokens.change(Page::Edit(i)),
             Action::Delete(i) => self.tokens.change(Page::Delete(i)),
@@ -86,53 +92,89 @@ impl HistoryPanel {
         let p = chrome.palette;
         let page = self.tokens.page;
         let guard = self.tokens.identity.clone();
+        let scale = chrome.ui_scale;
         let button = |id: &'static str, index: usize, text: String, action: Action| {
             let identity = guard.clone();
             let primary = matches!(action, Action::Submit | Action::Add | Action::Scan);
             let danger = matches!(action, Action::Remove(_) | Action::Delete(_));
-            div()
+            let icon = match action {
+                Action::Search if self.tokens.finding => Some(KitIcon::Close),
+                Action::Search => Some(KitIcon::Search),
+                Action::More(i) if self.tokens.more == Some(i) => Some(KitIcon::Close),
+                Action::More(_) => Some(KitIcon::Ellipsis),
+                Action::Add => Some(KitIcon::Plus),
+                Action::Protected if page == Page::List => Some(KitIcon::KeyRound),
+                Action::Lock => Some(KitIcon::KeyRound),
+                Action::Paste(_) => Some(KitIcon::CornerDownLeft),
+                Action::Pin(_) => Some(KitIcon::Pin),
+                Action::Edit(_) => Some(KitIcon::Pencil),
+                Action::Move(i, j) => Some(if i > j {
+                    KitIcon::ArrowUp
+                } else {
+                    KitIcon::ArrowDown
+                }),
+                _ => None,
+            };
+            let base = div()
                 .id((id, index))
                 .debug_selector(move || format!("{id}-{index}"))
-                .when(id == "token-account", |el| el.truncate().w_full())
                 .cursor_pointer()
                 .flex_shrink_0()
-                .px(px(10.))
-                .py(px(6.))
-                .rounded(px(8.))
-                .bg(if id == "token-account" {
-                    p.bg_subcard
-                } else if primary {
-                    p.accent_blue_soft
-                } else {
-                    p.bg_control_secondary
-                })
-                .text_color(if danger {
-                    p.accent_amber_ink
-                } else if primary {
-                    p.accent_blue_ink
-                } else {
-                    p.text_primary
-                })
+                .rounded(px(7.))
                 .hover(|s| s.bg(p.bg_hover))
-                .child(text)
                 .on_click(
-                    cx.listener(move |this, event: &gpui_kit::ClickEvent, _, cx| {
+                    cx.listener(move |this, _: &gpui_kit::ClickEvent, window, cx| {
                         if this.tokens.page == page && Rc::ptr_eq(&identity, &this.tokens.identity)
                         {
-                            let previous = this.tokens.copied_account.take();
-                            if let Action::Account(i) = action {
-                                let paste = event.click_count() == 2 && previous == Some(i);
-                                this.copy_token(i, paste, cx);
-                                if !paste && this.tokens.message == Some("tokens.copied") {
-                                    this.tokens.copied_account = Some(i);
+                            this.token_action(action, cx);
+                            if matches!(action, Action::Search) {
+                                if let Some(f) = &this.tokens.fields {
+                                    focus_text_input(&f.first, None, window, cx);
+                                } else {
+                                    this.focus_panel_host(window, cx);
                                 }
-                            } else {
-                                this.token_action(action, cx);
                             }
                         }
                     }),
-                )
-                .into_any_element()
+                );
+            if let Some(icon) = icon {
+                let palette = p.clone();
+                base.flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(spx(scale, 28.)))
+                    .when(primary, |el| el.bg(p.accent_blue_soft))
+                    .tooltip(move |_, cx| {
+                        build_compact_tooltip(text.clone(), None, scale, palette.clone(), cx)
+                    })
+                    .child(kit_icon(
+                        icon,
+                        spx(scale, 16.),
+                        if primary {
+                            p.accent_blue_ink
+                        } else {
+                            p.text_secondary
+                        },
+                    ))
+                    .into_any_element()
+            } else {
+                base.px(px(10.))
+                    .py(px(6.))
+                    .bg(if primary {
+                        p.accent_blue_soft
+                    } else {
+                        p.bg_control_secondary
+                    })
+                    .text_color(if danger {
+                        p.accent_amber_ink
+                    } else if primary {
+                        p.accent_blue_ink
+                    } else {
+                        p.text_primary
+                    })
+                    .child(text)
+                    .into_any_element()
+            }
         };
         let bar = || {
             div()
@@ -155,6 +197,9 @@ impl HistoryPanel {
             .p(px(14.))
             .rounded(px(14.))
             .bg(p.bg_surface);
+        if page == Page::List {
+            body = body.p(px(0.)).gap(px(0.)).bg(p.bg_window).overflow_hidden();
+        }
         if self.tokens.busy {
             return body.child(caption("tokens.busy")).into_any_element();
         }
@@ -313,34 +358,103 @@ impl HistoryPanel {
                 };
                 let rows = store.rows(time);
                 let filter = fields.first.read(cx).value().trim().to_lowercase();
-                body = body.child(
-                    bar()
-                        .justify_between()
-                        .child(if self.passphrase_tokens_selected {
-                            button("token-lock", 0, caption("tokens.lock"), Action::Lock)
-                        } else {
-                            button(
-                                "token-protected",
-                                0,
-                                caption("tokens.protected"),
-                                Action::Protected,
-                            )
-                        })
-                        .when(self.tokens.message == Some("tokens.copied"), |el| {
-                            el.child(
-                                div()
-                                    .debug_selector(|| "tokens.copied".into())
-                                    .text_color(p.accent_green_ink)
-                                    .child(caption("tokens.copied")),
-                            )
-                        })
-                        .child(button("token-add", 0, caption("tokens.add"), Action::Add)),
-                );
-                if rows.is_empty() {
-                    body = body.child(hint(caption("tokens.empty")));
+                let mut header = div()
+                    .flex()
+                    .w_full()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(5.))
+                    .pb(px(6.));
+                if self.tokens.finding {
+                    header = header.child(div().flex_1().min_w_0().child(field(
+                        "token-find",
+                        &fields.first,
+                        p,
+                    )));
                 } else {
-                    body = body.child(field("token-find", &fields.first, p));
+                    let palette = p.clone();
+                    let title = div()
+                        .id("token-heading")
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(7.))
+                        .when(!self.passphrase_tokens_selected, |el| {
+                            el.debug_selector(|| "token-device-notice".into()).tooltip(
+                                move |_, cx| {
+                                    build_compact_tooltip(
+                                        caption("tokens.device_notice"),
+                                        None,
+                                        scale,
+                                        palette.clone(),
+                                        cx,
+                                    )
+                                },
+                            )
+                        })
+                        .child(app_icon(
+                            if self.passphrase_tokens_selected {
+                                AppIcon::Lock
+                            } else {
+                                AppIcon::Key
+                            },
+                            spx(scale, 16.),
+                            p.accent_blue_ink,
+                        ))
+                        .child(
+                            div()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(spx(scale, 15.)))
+                                .child(caption("tokens.title")),
+                        )
+                        .child(div().flex_shrink_0().text_color(p.text_muted).child(
+                            if rows.len() == 1 {
+                                caption("tokens.single")
+                            } else {
+                                cbx_config::t!("tokens.count", count = rows.len()).into_owned()
+                            },
+                        ));
+                    header = header.child(title);
                 }
+                if !rows.is_empty() {
+                    header = header.child(button(
+                        "token-search",
+                        0,
+                        caption(if self.tokens.finding {
+                            "tokens.cancel"
+                        } else {
+                            "tokens.find"
+                        }),
+                        Action::Search,
+                    ));
+                }
+                header = header
+                    .child(if self.passphrase_tokens_selected {
+                        button("token-lock", 0, caption("tokens.lock"), Action::Lock)
+                    } else {
+                        button(
+                            "token-protected",
+                            0,
+                            caption("tokens.protected"),
+                            Action::Protected,
+                        )
+                    })
+                    .child(button("token-add", 0, caption("tokens.add"), Action::Add));
+                body = body.child(header);
+                if rows.is_empty() {
+                    return body.child(hint(caption("tokens.empty"))).into_any_element();
+                }
+                let mut list = div()
+                    .id("token-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .rounded(px(9.))
+                    .bg(p.bg_surface);
                 let mut shown = 0;
                 for row in &rows {
                     if !row.label.to_lowercase().contains(&filter) {
@@ -348,97 +462,152 @@ impl HistoryPanel {
                     }
                     shown += 1;
                     let i = row.index;
-                    let mut controls = bar()
-                        .child(button(
-                            "token-copy",
-                            i,
-                            caption("tokens.copy"),
-                            Action::Copy(i),
-                        ))
-                        .child(button(
-                            "token-paste",
-                            i,
-                            caption("tokens.paste"),
-                            Action::Paste(i),
-                        ))
-                        .child(button(
-                            "token-pin",
-                            i,
-                            caption(if row.pinned {
-                                "tokens.unpin"
-                            } else {
-                                "tokens.pin"
-                            }),
-                            Action::Pin(i),
-                        ))
-                        .child(button(
-                            "token-edit",
-                            i,
-                            caption("tokens.edit"),
-                            Action::Edit(i),
-                        ));
-                    if filter.is_empty() {
-                        for (j, id, key) in [
-                            (i.checked_sub(1), "token-up", "tokens.up"),
-                            (Some(i + 1), "token-down", "tokens.down"),
-                        ] {
-                            if let Some(j) = j
-                                && rows.get(j).is_some_and(|other| row.pinned == other.pinned)
-                            {
-                                controls =
-                                    controls.child(button(id, i, caption(key), Action::Move(i, j)));
-                            }
-                        }
-                    }
-                    let code = div()
-                        .font_family(mono_font_family())
-                        .text_size(px(spx(chrome.ui_scale, 23.) * chrome.font_scale))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(button(
-                            "token-code",
-                            i,
-                            row.digits.to_string(),
-                            Action::Account(i),
-                        ));
-                    let ring_color = if row.seconds <= 5 {
-                        p.accent_amber
-                    } else {
-                        p.accent_blue
-                    };
-                    let remaining = div()
+                    let expanded = self.tokens.more == Some(i);
+                    let copied = self.tokens.copied_account == Some(i)
+                        && self.tokens.message == Some("tokens.copied");
+                    let mut line = div()
+                        .id(("token-row", i))
+                        .debug_selector(move || format!("token-row-{i}"))
+                        .flex()
+                        .items_center()
+                        .flex_shrink_0()
+                        .w_full()
+                        .pl(px(10.))
+                        .pr(px(3.))
+                        .h(px(spx(scale, 39.).max(spx(scale, 26.) * chrome.font_scale)))
+                        .border_b_1()
+                        .border_color(p.divider_subtle)
+                        .when(expanded, |el| el.bg(p.bg_recessed))
+                        .when(copied, |el| el.bg(p.accent_blue_soft))
+                        .hover(|el| el.bg(p.bg_hover));
+                    let identity = guard.clone();
+                    let name = div()
+                        .debug_selector(move || format!("token-account-{i}"))
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .text_size(px(spx(scale, 13.) * chrome.font_scale))
+                        .child(row.label.clone());
+                    let mut target = div()
+                        .id(("token-target", i))
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
                         .flex()
                         .items_center()
                         .gap(px(7.))
-                        .child(
-                            ProgressCircle::new(("token-countdown", i))
-                                .color(ring_color)
-                                .value(100. * row.seconds as f32 / row.period as f32),
+                        .cursor_pointer()
+                        .on_click(
+                            cx.listener(move |this, event: &gpui_kit::ClickEvent, _, cx| {
+                                if this.tokens.page != Page::List
+                                    || !Rc::ptr_eq(&identity, &this.tokens.identity)
+                                {
+                                    return;
+                                }
+                                this.tokens.more = None;
+                                let previous = this.tokens.copied_account.take();
+                                let paste = event.click_count() == 2 && previous == Some(i);
+                                this.copy_token(i, paste, cx);
+                            }),
                         )
-                        .text_color(if row.seconds <= 5 {
-                            p.accent_amber_ink
-                        } else {
-                            p.accent_blue_ink
+                        .when(row.pinned, |el| {
+                            el.child(kit_icon(KitIcon::Pin, spx(scale, 12.), p.accent_blue_ink))
                         })
-                        .child(cbx_config::t!("tokens.seconds", count = row.seconds).into_owned());
-                    body = body.child(
-                        div()
-                            .flex_shrink_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(9.))
-                            .p(px(12.))
-                            .rounded(px(11.))
-                            .bg(p.bg_subcard)
-                            .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(
-                                button("token-account", i, row.label.clone(), Action::Account(i)),
+                        .child(name);
+                    if expanded {
+                        line = line
+                            .child(target)
+                            .child(button(
+                                "token-paste",
+                                i,
+                                caption("tokens.paste"),
+                                Action::Paste(i),
                             ))
-                            .child(bar().justify_between().child(code).child(remaining))
-                            .child(controls),
-                    );
+                            .child(button(
+                                "token-pin",
+                                i,
+                                caption(if row.pinned {
+                                    "tokens.unpin"
+                                } else {
+                                    "tokens.pin"
+                                }),
+                                Action::Pin(i),
+                            ))
+                            .child(button(
+                                "token-edit",
+                                i,
+                                caption("tokens.edit"),
+                                Action::Edit(i),
+                            ));
+                        if filter.is_empty() {
+                            for (j, id, key) in [
+                                (i.checked_sub(1), "token-up", "tokens.up"),
+                                (Some(i + 1), "token-down", "tokens.down"),
+                            ] {
+                                if let Some(j) = j
+                                    && rows.get(j).is_some_and(|other| row.pinned == other.pinned)
+                                {
+                                    line =
+                                        line.child(button(id, i, caption(key), Action::Move(i, j)));
+                                }
+                            }
+                        }
+                    } else {
+                        if copied {
+                            target = target.child(
+                                div()
+                                    .debug_selector(|| "tokens.copied".into())
+                                    .child(kit_icon(
+                                        KitIcon::Check,
+                                        spx(scale, 15.),
+                                        p.accent_green_ink,
+                                    )),
+                            );
+                        }
+                        let code = div()
+                            .debug_selector(move || format!("token-code-{i}"))
+                            .flex_shrink_0()
+                            .font_family(mono_font_family())
+                            .text_size(px(spx(scale, 16.) * chrome.font_scale))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if copied {
+                                p.accent_green_ink
+                            } else {
+                                p.text_primary
+                            })
+                            .child(row.digits.to_string());
+                        let remaining = div()
+                            .debug_selector(move || format!("token-seconds-{i}"))
+                            .flex_shrink_0()
+                            .w(px(spx(scale, if row.seconds >= 100 { 46. } else { 30. })))
+                            .text_right()
+                            .text_size(px(spx(scale, 12.)))
+                            .text_color(if row.seconds <= 5 {
+                                p.accent_amber_ink
+                            } else {
+                                p.text_muted
+                            })
+                            .child(
+                                cbx_config::t!("tokens.seconds", count = row.seconds).into_owned(),
+                            );
+                        line = line.child(target.child(code).child(remaining));
+                    }
+                    list = list.child(line.child(button(
+                        "token-more",
+                        i,
+                        caption(if expanded {
+                            "tokens.cancel"
+                        } else {
+                            "tokens.more"
+                        }),
+                        Action::More(i),
+                    )));
                 }
-                if shown == 0 && !rows.is_empty() {
-                    body = body.child(hint(caption("tokens.no_match")));
-                }
+                body = body.child(if shown == 0 {
+                    hint(caption("tokens.no_match")).into_any_element()
+                } else {
+                    list.into_any_element()
+                });
             }
         }
         body.into_any_element()
@@ -486,20 +655,22 @@ impl HistoryPanel {
             .text_size(px(spx(chrome.ui_scale, 13.)))
             .text_color(p.text_primary)
             .child(self.render_filter_strip(chrome, cx))
-            .child(
-                div()
-                    .text_size(px(spx(chrome.ui_scale, 17.)))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(caption("tokens.title")),
-            )
-            .when(!self.passphrase_tokens_selected, |root| {
+            .when(self.tokens.page != Page::List, |root| {
                 root.child(
                     div()
-                        .debug_selector(|| "token-device-notice".into())
-                        .flex_shrink_0()
-                        .text_color(p.accent_amber_ink)
-                        .child(caption("tokens.device_notice")),
+                        .text_size(px(spx(chrome.ui_scale, 17.)))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(caption("tokens.title")),
                 )
+                .when(!self.passphrase_tokens_selected, |el| {
+                    el.child(
+                        div()
+                            .debug_selector(|| "token-device-notice".into())
+                            .flex_shrink_0()
+                            .text_color(p.text_secondary)
+                            .child(caption("tokens.device_notice")),
+                    )
+                })
             })
             .child(content)
             .into_any_element()

@@ -119,6 +119,32 @@ fn token_flow(cx: &mut gpui_kit::TestAppContext, device: bool) {
     });
     click(&mut vcx, "token-submit-0");
     assert!(vcx.debug_bounds("token-code-0").is_some());
+    assert!(vcx.debug_bounds("token-copy-0").is_none());
+    assert!(vcx.debug_bounds("token-edit-0").is_none());
+    let row = vcx
+        .debug_bounds("token-row-0")
+        .expect("compact account row");
+    assert!(row.size.height <= px(48.));
+    for id in [
+        "token-account-0",
+        "token-code-0",
+        "token-seconds-0",
+        "token-more-0",
+    ] {
+        assert!(row.contains(&vcx.debug_bounds(id).expect("same row").center()));
+    }
+    click(&mut vcx, "token-more-0");
+    assert!(vcx.debug_bounds("token-edit-0").is_some());
+    assert!(vcx.debug_bounds("tokens.copied").is_none());
+    click(&mut vcx, "token-more-0");
+    assert!(vcx.debug_bounds("token-edit-0").is_none());
+    click(&mut vcx, "token-search-0");
+    assert!(vcx.debug_bounds("token-find").is_some());
+    fill(&mut vcx, "no-such-account", "");
+    vcx.run_until_parked();
+    redraw_headless(&mut vcx);
+    assert!(vcx.debug_bounds("token-code-0").is_none());
+    click(&mut vcx, "token-search-0");
     click(&mut vcx, "token-code-0");
     assert!(vcx.debug_bounds("tokens.copied").is_some());
     assert!(runtime.history().render_snapshot().clips.is_empty());
@@ -193,6 +219,39 @@ fn token_flow(cx: &mut gpui_kit::TestAppContext, device: bool) {
             before,
             std::fs::read(&encrypted_path).expect("original file")
         );
+        click(&mut vcx, "tab-filter.files");
+    }
+    if device {
+        click(&mut vcx, "tab-filter.tokens");
+        for suffix in ['A', 'B', 'C', 'D', 'E', 'F'] {
+            click(&mut vcx, "token-add-0");
+            fill(
+                &mut vcx,
+                "Example long account name that should truncate before the digits",
+                &format!("JBSWY3DPEHPK3PX{suffix}"),
+            );
+            click(&mut vcx, "token-submit-0");
+            click(&mut vcx, "token-submit-0");
+        }
+        let first = vcx.debug_bounds("token-row-0").expect("first row");
+        let last = vcx.debug_bounds("token-row-6").expect("seventh row");
+        assert!(last.bottom() - first.top() <= px(7. * 48.));
+        assert!(last.bottom() <= px(580.));
+        let name = vcx.debug_bounds("token-account-1").expect("account");
+        let code = vcx.debug_bounds("token-code-1").expect("visible code");
+        assert!(name.right() <= code.left());
+        click(&mut vcx, "token-more-1");
+        for id in [
+            "token-edit-1",
+            "token-up-1",
+            "token-down-1",
+            "token-pin-1",
+            "token-paste-1",
+        ] {
+            assert!(vcx.debug_bounds(id).is_some());
+        }
+        click(&mut vcx, "token-pin-1");
+        assert!(vcx.debug_bounds("token-edit-1").is_none());
         click(&mut vcx, "tab-filter.files");
     }
     vcx.read(|cx| assert!(panel.read(cx).tokens.store.is_none()));

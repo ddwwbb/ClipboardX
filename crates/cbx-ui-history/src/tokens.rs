@@ -30,6 +30,9 @@ pub(super) struct TokenPanel {
     page: Page,
     fields: Option<Inputs>,
     copied_account: Option<usize>,
+    copied_at: Option<Instant>,
+    more: Option<usize>,
+    finding: bool,
     busy: bool,
     initialized: bool,
     message: Option<&'static str>,
@@ -72,6 +75,9 @@ impl TokenPanel {
     }
     fn change(&mut self, page: Page) {
         self.copied_account = None;
+        self.more = None;
+        self.finding = false;
+        self.copied_at = None;
         self.page = page;
         self.fields = None;
         self.message = None;
@@ -144,6 +150,17 @@ impl HistoryPanel {
                         {
                             this.begin_tokens(cx);
                             return false;
+                        }
+                        if this
+                            .tokens
+                            .copied_at
+                            .is_some_and(|at| at.elapsed() >= Duration::from_millis(1400))
+                        {
+                            this.tokens.copied_at = None;
+                            this.tokens.copied_account = None;
+                            if this.tokens.message == Some("tokens.copied") {
+                                this.tokens.message = None;
+                            }
                         }
                         cx.notify();
                         true
@@ -320,6 +337,7 @@ impl HistoryPanel {
                 }
                 if this.tokens.page == Page::List {
                     this.tokens.copied_account = None;
+                    this.tokens.more = None;
                     this.tokens.message = None;
                     cx.notify();
                 }
@@ -418,6 +436,10 @@ impl HistoryPanel {
     pub(super) fn escape_tokens(&mut self, cx: &mut Context<'_, Self>) -> bool {
         if let Some(stop) = self.tokens.scanner.take() {
             stop.store(true, Ordering::Release);
+        } else if self.tokens.more.take().is_some() {
+            self.tokens.copied_account = None;
+        } else if self.tokens.finding {
+            self.tokens.change(Page::List);
         } else if self.tokens.busy
             || self.tokens.page == Page::Locked
             || (self.tokens.page == Page::List && !self.passphrase_tokens_selected)
@@ -458,6 +480,8 @@ impl HistoryPanel {
             self.tokens = Default::default();
             (self.on_request)(PanelRequest::AfterPaste);
         } else {
+            self.tokens.copied_account = Some(i);
+            self.tokens.copied_at = Some(Instant::now());
             self.tokens.message = Some("tokens.copied");
         }
         cx.notify();
