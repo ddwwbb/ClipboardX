@@ -377,6 +377,36 @@ impl Drop for MacosWatcherSubscription {
 }
 
 impl ClipboardBackend for MacosClipboardBackend {
+    #[cfg(target_os = "macos")]
+    fn write_owned_confidential_text(
+        &self,
+        text: &str,
+        expected: Option<u64>,
+        suppressor: &SelfWriteSuppressor,
+    ) -> Result<cbx_platform_shared::ClipboardWriteReceipt, PlatformError> {
+        if expected.is_some() {
+            return Err(PlatformError::unsupported(
+                "macOS cannot conditionally replace credentials",
+            ));
+        }
+        appkit::write_owned_confidential_text(text, suppressor)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn finish_confidential_write(
+        &self,
+        receipt: cbx_platform_shared::ClipboardWriteReceipt,
+        restore: Option<&ClipboardWriteBatch>,
+        suppressor: &SelfWriteSuppressor,
+    ) -> Result<bool, PlatformError> {
+        if restore.is_some() {
+            return Err(PlatformError::unsupported(
+                "macOS cannot conditionally restore credentials",
+            ));
+        }
+        appkit::clear_owned_confidential_text(receipt, suppressor)
+    }
+
     fn sequence_number(&self) -> Option<u64> {
         #[cfg(target_os = "macos")]
         {
@@ -645,6 +675,42 @@ mod tests {
     use cbx_platform_shared::MACOS_CONFIDENTIAL_PASTEBOARD_TYPES;
 
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn confidential_code_on_private_board_only_clears_the_owned_revision()
+    -> Result<(), PlatformError> {
+        let backend = MacosClipboardBackend::new();
+        let guard = SelfWriteSuppressor::new();
+        let first = backend.write_owned_confidential_text("123456", None, &guard)?;
+        appkit::check_private_board(Some(("123456", true)))?;
+        assert!(guard.should_ignore_sequence(Some(first.sequence)));
+        assert!(
+            backend
+                .write_owned_confidential_text("111111", Some(first.sequence), &guard)
+                .is_err()
+        );
+        let second = backend.write_owned_confidential_text("12345678", None, &guard)?;
+        assert_ne!(first, second);
+        assert!(!backend.finish_confidential_write(first, None, &guard)?);
+        assert!(!backend.finish_confidential_write(
+            cbx_platform_shared::ClipboardWriteReceipt {
+                owner: first.owner,
+                ..second
+            },
+            None,
+            &guard,
+        )?);
+        appkit::check_private_board(Some(("12345678", true)))?;
+        appkit::replace_private_board()?;
+        assert!(!backend.finish_confidential_write(second, None, &guard)?);
+        appkit::check_private_board(Some(("later", false)))?;
+        let second = backend.write_owned_confidential_text("12345678", None, &guard)?;
+        assert!(backend.finish_confidential_write(second, None, &guard)?);
+        assert!(!backend.finish_confidential_write(second, None, &guard)?);
+        appkit::check_private_board(None)?;
+        Ok(())
+    }
 
     #[test]
     fn watcher_deadline_is_interrupted_by_shutdown() {

@@ -27,10 +27,12 @@ use super::objc::{
 };
 pub(crate) use super::pasteboard::{
     MacosPasteboardChangeTimer, MacosPasteboardReadResult, clear_general_pasteboard,
-    convert_tiff_to_png_with_dims, general_pasteboard_change_count,
+    clear_owned_confidential_text, convert_tiff_to_png_with_dims, general_pasteboard_change_count,
     query_general_pasteboard_access_behavior, read_general_pasteboard_types, read_pasteboard_raw,
-    write_pasteboard_batch, write_pasteboard_payload,
+    write_owned_confidential_text, write_pasteboard_batch, write_pasteboard_payload,
 };
+#[cfg(test)]
+pub(crate) use super::pasteboard::{check_private_board, replace_private_board};
 
 #[repr(C)]
 struct DispatchQueueOpaque {

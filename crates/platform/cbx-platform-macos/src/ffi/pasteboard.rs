@@ -6,6 +6,11 @@
 //! sanitization, UTF-16 decoding, and `NSBitmapImageRep` TIFF-to-PNG transcoding off the main
 //! thread.
 
+mod confidential;
+#[cfg(test)]
+pub(crate) use confidential::{check_private_board, replace_private_board};
+pub(crate) use confidential::{clear_owned_confidential_text, write_owned_confidential_text};
+
 use std::any::Any;
 use std::collections::HashMap;
 use std::ffi::c_void;
