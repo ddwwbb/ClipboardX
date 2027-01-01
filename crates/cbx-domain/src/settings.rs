@@ -786,7 +786,7 @@ impl WindowGeometryState {
 pub enum TrayIconStyle {
     #[default]
     Native,
-    Official,
+    #[serde(alias = "official")]
     Color,
     Theme,
 }

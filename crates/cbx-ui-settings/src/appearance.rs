@@ -322,10 +322,6 @@ impl SettingsView {
                                 TrayIconStyle::Native,
                             ),
                             (
-                                cbx_config::t!("settings.appearance.tray_official").into_owned(),
-                                TrayIconStyle::Official,
-                            ),
-                            (
                                 cbx_config::t!("settings.appearance.tray_color").into_owned(),
                                 TrayIconStyle::Color,
                             ),

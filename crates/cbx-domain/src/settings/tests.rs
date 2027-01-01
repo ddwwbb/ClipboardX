@@ -7,7 +7,6 @@ fn tray_preferences_load_legacy_defaults_and_round_trip_independently() {
     assert_eq!(cfg.portable.tray_feedback, TrayFeedback::Light);
     for style in [
         TrayIconStyle::Native,
-        TrayIconStyle::Official,
         TrayIconStyle::Color,
         TrayIconStyle::Theme,
     ] {
@@ -19,6 +18,11 @@ fn tray_preferences_load_legacy_defaults_and_round_trip_independently() {
             assert_eq!(loaded.portable.tray_feedback, feedback);
         }
     }
+    let legacy_official: AppConfig = toml::from_str("tray_icon_style = \"official\"").unwrap();
+    assert_eq!(
+        legacy_official.portable.tray_icon_style,
+        TrayIconStyle::Color
+    );
 }
 
 #[test]

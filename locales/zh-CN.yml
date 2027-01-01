@@ -570,7 +570,6 @@ settings:
     smooth_fade_label: "界面动效"
     tray_style: "菜单栏图标"
     tray_native: "系统原生"
-    tray_official: "官方彩色"
     tray_color: "彩色透明"
     tray_theme: "主题单色"
     tray_effect: "收录动效"

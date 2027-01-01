@@ -570,7 +570,6 @@ settings:
     smooth_fade_label: "Interface animations"
     tray_style: "Menu bar icon"
     tray_native: "Native"
-    tray_official: "Plated"
     tray_color: "Color"
     tray_theme: "Ink"
     tray_effect: "Capture effect"
