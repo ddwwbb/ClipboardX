@@ -264,6 +264,9 @@ fn minimized_start_keeps_workspace_unmounted_until_explicit_summon(cx: &mut Test
     let runtime = build_test_runtime(&dir).expect("bootstrap isolated runtime");
     runtime.config().update_config(|config| {
         config.portable.blur_behavior = cbx_domain::WindowBlurBehavior::DockRightCapsule;
+        // This fixture requires an explicit summon. The default hover trigger can reopen history.
+        config.portable.capsule_expand_trigger = cbx_domain::CapsuleExpandTrigger::Click;
+        config.portable.smooth_collapse_animation = false;
     });
     let docked = effective_blur_behavior(&runtime.config().snapshot_config())
         == WindowBlurBehavior::DockRightCapsule;
@@ -305,7 +308,18 @@ fn minimized_start_keeps_workspace_unmounted_until_explicit_summon(cx: &mut Test
             window
                 .update(cx, |_, window, cx| {
                     view.update(cx, |ws, cx| {
-                        ws.test_enter_capsule_stage_immediate(window, cx)
+                        ws.test_enter_capsule_stage_immediate(window, cx);
+                        // A pointer crossing the parked surface must not count as an explicit summon.
+                        let now = std::time::Instant::now();
+                        ws.tick_capsule_hover(now, Some(false), window, cx);
+                        ws.tick_capsule_hover(now, Some(true), window, cx);
+                        let dwell = cbx_ui_primitives::MotionSpec::CAPSULE_HOVER_OPEN_MS;
+                        ws.tick_capsule_hover(
+                            now + Duration::from_millis(dwell),
+                            Some(true),
+                            window,
+                            cx,
+                        );
                     });
                 })
                 .expect("capsule window remains live");
