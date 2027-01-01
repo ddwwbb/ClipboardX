@@ -181,15 +181,6 @@ impl HistoryPanel {
             } else {
                 palette.divider_subtle.opacity(0.72)
             })
-            .when(ctx.search_focused, |el| {
-                el.shadow(vec![gpui_kit::BoxShadow {
-                    color: palette.accent_blue.opacity(0.12),
-                    offset: gpui_kit::point(px(0.0), px(0.0)),
-                    blur_radius: px(0.0),
-                    spread_radius: px(spx(ui_scale, 2.0)),
-                    inset: false,
-                }])
-            })
             .pl(px(search_pl))
             .pr(px(search_pr))
             .flex()

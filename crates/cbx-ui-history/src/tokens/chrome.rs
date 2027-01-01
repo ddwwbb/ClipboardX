@@ -389,15 +389,6 @@ impl HistoryPanel {
                 } else {
                     neutral_hairline(p)
                 })
-                .when(focused, |el| {
-                    el.shadow(vec![gpui_kit::BoxShadow {
-                        color: tok_colors.soft,
-                        offset: gpui_kit::point(px(0.), px(0.)),
-                        blur_radius: px(0.),
-                        spread_radius: px(spx(scale, 2.)),
-                        inset: false,
-                    }])
-                })
                 .pr(px(spx(scale, 8.)))
                 .flex()
                 .items_center()
