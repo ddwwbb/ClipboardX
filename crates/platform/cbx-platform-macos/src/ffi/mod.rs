@@ -17,6 +17,8 @@ pub(crate) mod objc_abi;
 #[cfg(target_os = "macos")]
 pub(crate) mod pasteboard;
 #[cfg(target_os = "macos")]
+pub(crate) mod sound_cue;
+#[cfg(target_os = "macos")]
 pub(crate) mod status_item;
 #[cfg(target_os = "macos")]
 pub(crate) mod vibrancy;

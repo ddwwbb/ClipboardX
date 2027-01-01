@@ -38,6 +38,7 @@ def matches_machine(header, entry, machine):
 
 MAC_INFO = "ClipboardX.app/Contents/Info.plist"
 MAC_ICON = "ClipboardX.app/Contents/Resources/AppIcon.icns"
+MAC_ASSETS = "ClipboardX.app/Contents/Resources/Assets.car"
 MAC_SIGNATURE = "ClipboardX.app/Contents/_CodeSignature/CodeResources"
 
 
@@ -49,11 +50,13 @@ class UniqueKeys(dict):
 
 
 def verify_bundle(archive, entries, tag):
-    limits = {MAC_ENTRY: MAX_BINARY_BYTES, MAC_INFO: 1 << 20,
-              MAC_ICON: 16 << 20, MAC_SIGNATURE: 1 << 20}
+    required = {MAC_ENTRY: MAX_BINARY_BYTES, MAC_INFO: 1 << 20,
+                MAC_ICON: 16 << 20, MAC_SIGNATURE: 1 << 20}
+    limits = {**required, MAC_ASSETS: 16 << 20}
     directories = {str(parent) + "/" for name in limits
                    for parent in PurePosixPath(name).parents if parent != PurePosixPath(".")}
     seen = set()
+    icon_name = None
     for member in entries:
         name = member.orig_filename
         if name in seen or name != member.filename:
@@ -92,8 +95,13 @@ def verify_bundle(archive, entries, tag):
                 raise ValueError("Bundle identity or version differs from release")
             if info.get("LSUIElement") is not True or info.get("NSHighResolutionCapable") is not True:
                 raise ValueError("Missing menu bar or high resolution support")
-    if not seen.issuperset(limits):
+            icon_name = info.get("CFBundleIconName")
+    if not seen.issuperset(required):
         raise ValueError("Incomplete macOS app bundle")
+    if MAC_ASSETS in seen and icon_name != "AppIcon":
+        raise ValueError("Assets.car requires CFBundleIconName=AppIcon")
+    if icon_name is not None and MAC_ASSETS not in seen:
+        raise ValueError("CFBundleIconName requires Assets.car")
 
 
 def verify_package(path: Path, tag: str, binary: Path | None = None) -> None:

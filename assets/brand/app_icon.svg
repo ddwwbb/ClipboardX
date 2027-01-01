@@ -1,80 +1,55 @@
 <svg width="1024" height="1024" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg">
   <defs>
-    <!-- Authentic Apple macOS continuous-corner squircle clip & Sky & Ivory ceramic palette -->
-    <clipPath id="squircleClip">
-      <path d="M381.91 100H642.09C723.76 100 764.31 100 793.59 113.81C841.39 136.36 887.64 182.61 910.19 230.41C924 259.69 924 300.24 924 381.91V642.09C924 723.76 924 764.31 910.19 793.59C887.64 841.39 841.39 887.64 793.59 910.19C764.31 924 723.76 924 642.09 924H381.91C300.24 924 259.69 924 230.41 910.19C182.61 887.64 136.36 841.39 113.81 793.59C100 764.31 100 723.76 100 642.09V381.91C100 300.24 100 259.69 113.81 230.41C136.36 182.61 182.61 136.36 230.41 113.81C259.69 100 300.24 100 381.91 100Z"/>
-    </clipPath>
-
+    <path id="squircle" d="M381.91 100H642.09C723.76 100 764.31 100 793.59 113.81C841.39 136.36 887.64 182.61 910.19 230.41C924 259.69 924 300.24 924 381.91V642.09C924 723.76 924 764.31 910.19 793.59C887.64 841.39 841.39 887.64 793.59 910.19C764.31 924 723.76 924 642.09 924H381.91C300.24 924 259.69 924 230.41 910.19C182.61 887.64 136.36 841.39 113.81 793.59C100 764.31 100 723.76 100 642.09V381.91C100 300.24 100 259.69 113.81 230.41C136.36 182.61 182.61 136.36 230.41 113.81C259.69 100 300.24 100 381.91 100Z"/>
+    <clipPath id="squircleClip"><use href="#squircle"/></clipPath>
     <linearGradient id="skyGrad" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#398BC2"/>
-      <stop offset="56%" stop-color="#2F7BB0"/>
-      <stop offset="100%" stop-color="#226392"/>
+      <stop offset="0%" stop-color="#42AEFF"/>
+      <stop offset="100%" stop-color="#1C70E3"/>
     </linearGradient>
-
     <linearGradient id="skyRim" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.45"/>
-      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.14"/>
-      <stop offset="100%" stop-color="#87C6EE" stop-opacity="0.28"/>
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.48"/>
+      <stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#87C6EE" stop-opacity="0.30"/>
     </linearGradient>
-
-    <linearGradient id="ivoryGrad" x1="512" y1="264" x2="512" y2="812" gradientUnits="userSpaceOnUse">
+    <linearGradient id="ivoryGrad" x1="512" y1="214" x2="512" y2="882" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#FFFDF8"/>
-      <stop offset="58%" stop-color="#FBF7EE"/>
-      <stop offset="100%" stop-color="#F0E9DA"/>
+      <stop offset="65%" stop-color="#FDFBF6"/>
+      <stop offset="100%" stop-color="#F2ECE0"/>
     </linearGradient>
-
-    <linearGradient id="claspGrad" x1="512" y1="196" x2="512" y2="320" gradientUnits="userSpaceOnUse">
+    <linearGradient id="claspGrad" x1="512" y1="132" x2="512" y2="294" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#FF864D"/>
-      <stop offset="54%" stop-color="#F27238"/>
-      <stop offset="100%" stop-color="#D95B24"/>
+      <stop offset="55%" stop-color="#F47335"/>
+      <stop offset="100%" stop-color="#DA5C24"/>
     </linearGradient>
-
-    <linearGradient id="xGreen" x1="398" y1="454" x2="626" y2="682" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#32B97E"/>
-      <stop offset="100%" stop-color="#228D5E"/>
-    </linearGradient>
-
-    <linearGradient id="xBlue" x1="626" y1="454" x2="398" y2="682" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#45A3F0"/>
-      <stop offset="100%" stop-color="#247ACA"/>
-    </linearGradient>
-
-    <filter id="tileShadow" x="50" y="65" width="924" height="924" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
-      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#102B42" flood-opacity="0.24"/>
+    <filter id="cardShadow" x="80" y="120" width="864" height="864" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="18" stdDeviation="20" flood-color="#0E3866" flood-opacity="0.30"/>
     </filter>
-    <filter id="boardShadow" x="210" y="210" width="604" height="670" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
-      <feDropShadow dx="0" dy="16" stdDeviation="16" flood-color="#133A5A" flood-opacity="0.28"/>
+    <filter id="xGreenShadow" x="240" y="340" width="544" height="544" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#143D5C" flood-opacity="0.20"/>
     </filter>
-    <filter id="clipShadow" x="350" y="180" width="324" height="190" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
-      <feDropShadow dx="0" dy="10" stdDeviation="10" flood-color="#1A3852" flood-opacity="0.30"/>
+    <filter id="xBlueShadow" x="240" y="340" width="544" height="544" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="12" stdDeviation="12" flood-color="#143D5C" flood-opacity="0.24"/>
     </filter>
-    <filter id="xShadow" x="320" y="380" width="384" height="384" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
-      <feDropShadow dx="0" dy="8" stdDeviation="9" flood-color="#153B5C" flood-opacity="0.22"/>
+    <filter id="claspShadow" x="260" y="80" width="504" height="300" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="14" stdDeviation="14" flood-color="#14324E" flood-opacity="0.32"/>
     </filter>
   </defs>
-
-  <g filter="url(#tileShadow)">
-    <path d="M381.91 100H642.09C723.76 100 764.31 100 793.59 113.81C841.39 136.36 887.64 182.61 910.19 230.41C924 259.69 924 300.24 924 381.91V642.09C924 723.76 924 764.31 910.19 793.59C887.64 841.39 841.39 887.64 793.59 910.19C764.31 924 723.76 924 642.09 924H381.91C300.24 924 259.69 924 230.41 910.19C182.61 887.64 136.36 841.39 113.81 793.59C100 764.31 100 723.76 100 642.09V381.91C100 300.24 100 259.69 113.81 230.41C136.36 182.61 182.61 136.36 230.41 113.81C259.69 100 300.24 100 381.91 100Z" fill="url(#skyGrad)"/>
-  </g>
-
+  <use href="#squircle" fill="url(#skyGrad)"/>
   <g clip-path="url(#squircleClip)">
-    <rect x="260" y="254" width="504" height="572" rx="84" fill="#1C527A" fill-opacity="0.28"/>
-
-    <g filter="url(#boardShadow)">
-      <rect x="278" y="268" width="468" height="540" rx="70" fill="url(#ivoryGrad)" stroke="#FFFFFF" stroke-opacity="0.88" stroke-width="5"/>
+    <g transform="translate(100 100) scale(0.804688)">
+      <g filter="url(#cardShadow)">
+        <rect x="182" y="214" width="660" height="668" rx="104" fill="url(#ivoryGrad)"/>
+      </g>
+      <g filter="url(#xGreenShadow)">
+        <path fill="#25A66E" d="M328.64 475.36L624.64 771.36A50.00 50.00 0 0 0 695.36 700.64L399.36 404.64A50.00 50.00 0 0 0 328.64 475.36Z"/>
+      </g>
+      <g filter="url(#xBlueShadow)">
+        <path fill="#298DE8" d="M399.36 771.36L695.36 475.36A50.00 50.00 0 0 0 624.64 404.64L328.64 700.64A50.00 50.00 0 0 0 399.36 771.36Z"/>
+      </g>
+      <g filter="url(#claspShadow)">
+        <path fill="url(#claspGrad)" fill-rule="evenodd" d="M448 132H576A30 30 0 0 1 606 162V172H625A61 61 0 0 1 686 233A61 61 0 0 1 625 294H399A61 61 0 0 1 338 233A61 61 0 0 1 399 172H418V162A30 30 0 0 1 448 132ZM468 218A16 16 0 0 0 452 234A16 16 0 0 0 468 250H556A16 16 0 0 0 572 234A16 16 0 0 0 556 218Z"/>
+      </g>
     </g>
-
-    <g filter="url(#xShadow)">
-      <line x1="398" y1="454" x2="626" y2="682" stroke="url(#xGreen)" stroke-width="68" stroke-linecap="round"/>
-      <line x1="626" y1="454" x2="398" y2="682" stroke="url(#xBlue)" stroke-width="68" stroke-linecap="round"/>
-    </g>
-
-    <g filter="url(#clipShadow)">
-      <rect x="460" y="196" width="104" height="54" rx="27" fill="url(#claspGrad)"/>
-      <rect x="396" y="218" width="232" height="100" rx="44" fill="url(#claspGrad)" stroke="#FFA87C" stroke-opacity="0.45" stroke-width="4"/>
-    </g>
-    <rect x="472" y="258" width="80" height="24" rx="12" fill="#FBF5EC"/>
-
-    <path d="M381.91 104H642.09C721.8 104 761.6 104 790.2 117.5C836.9 139.5 882.5 185.1 904.5 231.8C918 260.4 918 300.2 918 381.91V642.09C918 721.8 918 761.6 904.5 790.2C882.5 836.9 836.9 882.5 790.2 904.5C761.6 918 721.8 918 642.09 918H381.91C302.2 918 262.4 918 233.8 904.5C187.1 882.5 141.5 836.9 119.5 790.2C106 761.6 106 721.8 106 642.09V381.91C106 302.2 106 262.4 119.5 233.8C141.5 187.1 187.1 141.5 233.8 119.5C262.4 106 302.2 106 381.91 104Z" stroke="url(#skyRim)" stroke-width="9"/>
+    <path d="M381.91 104H642.09C721.8 104 761.6 104 790.2 117.5C836.9 139.5 882.5 185.1 904.5 231.8C918 260.4 918 300.2 918 381.91V642.09C918 721.8 918 761.6 904.5 790.2C882.5 836.9 836.9 882.5 790.2 904.5C761.6 918 721.8 918 642.09 918H381.91C302.2 918 262.4 918 233.8 904.5C187.1 882.5 141.5 836.9 119.5 790.2C106 761.6 106 721.8 106 642.09V381.91C106 302.2 106 262.4 119.5 233.8C141.5 187.1 187.1 141.5 233.8 119.5C262.4 106 302.2 106 381.91 104Z" stroke="url(#skyRim)" stroke-width="8"/>
   </g>
 </svg>

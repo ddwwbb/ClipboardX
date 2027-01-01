@@ -66,5 +66,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         *out_a = ((sum + 8) / 16) as u8;
     }
     fs::write(out.join("tray-mono.alpha"), mono_alpha)?;
+    let native_svg = "../../../assets/brand/tray_icon_macos_template.svg";
+    println!("cargo:rerun-if-changed={native_svg}");
+    let native_tree = resvg::usvg::Tree::from_data(&fs::read(native_svg)?, &Default::default())?;
+    let mark_x = native_tree
+        .node_by_id("mark-x")
+        .ok_or("missing native mark-x piece")?;
+    let mark_bounds = mark_x
+        .abs_layer_bounding_box()
+        .ok_or("empty native mark-x piece")?;
+    let mut x_pixmap = resvg::tiny_skia::Pixmap::new(176, 176).ok_or("invalid icon size")?;
+    // ViewBox is 44x44 so scaling by 4 maps directly onto 176x176.
+    let x_transform = resvg::tiny_skia::Transform::from_scale(4., 4.)
+        .pre_translate(mark_bounds.x(), mark_bounds.y());
+    resvg::render_node(mark_x, x_transform, &mut x_pixmap.as_mut())
+        .ok_or("cannot rasterize native mark-x piece")?;
+    let mut native_x = vec![0u8; 44 * 44];
+    for (i, out_a) in native_x.iter_mut().enumerate() {
+        let origin = (i / 44 * 176 + i % 44) * 4;
+        let mut sum = 0u16;
+        for y in 0..4 {
+            for x in 0..4 {
+                sum += u16::from(x_pixmap.pixels()[origin + y * 176 + x].alpha());
+            }
+        }
+        *out_a = ((sum + 8) / 16) as u8;
+    }
+    fs::write(out.join("tray-native-x.alpha"), native_x)?;
     Ok(())
 }
