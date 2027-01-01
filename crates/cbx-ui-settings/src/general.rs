@@ -56,6 +56,22 @@ impl SettingsView {
                 palette,
             ))
             .child(paste_mode_card)
+            .when(
+                cbx_domain::FilterTab::Tokens.is_enabled(self.product_policy),
+                |el| {
+                    el.child(self.config_switch_card(
+                        "toggle-tokens",
+                        &cbx_config::t!("settings.general.tokens_enabled"),
+                        &cbx_config::t!("settings.general.tokens_enabled_sub"),
+                        cfg.portable.tokens_enabled,
+                        false,
+                        s,
+                        palette,
+                        cx,
+                        |c| c.portable.tokens_enabled = !c.portable.tokens_enabled,
+                    ))
+                },
+            )
             .child(row_a)
             .child(dual_click_previews_card)
             .child(dual_image_card)

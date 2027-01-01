@@ -386,6 +386,8 @@ settings:
     paste_auto_sub: "左键单击或回车立即粘贴至原焦点窗口，关闭后仅写入剪贴板"
     dual_image_paste: "图片双通粘贴（聊天框贴图 + 文件夹贴文件）"
     dual_image_paste_sub: "粘贴截图时单锁同写图像与受管 .png 文件路径，支持在资源管理器直接 Ctrl+V 贴成文件"
+    tokens_enabled: "启用令牌"
+    tokens_enabled_sub: "在分类栏显示身份验证器。关闭会退出当前令牌会话，保留已保存的账号。"
     dual_click_previews: "双栏模式单击预览、双击粘贴"
     dual_click_previews_sub: "开启后单击条目仅选中并在右侧预览，双击或按 Enter 才执行粘贴；悬停其他行不抢走当前预览"
     external_editor: "外部文本编辑器命令（可选）"

@@ -85,6 +85,12 @@ impl HistoryPanel {
 
     /// Reloads visible rows from `CoreEngineActor` snapshots without moving the scroll viewport.
     pub fn refresh_items(&mut self, cx: &mut Context<'_, Self>) {
+        if self.active_tab == FilterTab::Tokens
+            && !FilterTab::Tokens.is_enabled(self.filter_policy())
+        {
+            self.switch_filter_tab(FilterTab::All, cx);
+            return;
+        }
         self.refresh_items_with_scroll(cx, false);
     }
 
@@ -153,7 +159,7 @@ impl HistoryPanel {
 
     pub(super) fn switch_filter_tab(&mut self, tab: FilterTab, cx: &mut Context<'_, Self>) {
         self.previewed_click_target = None;
-        let tab = tab.normalize_for_policy(self.product_policy);
+        let tab = tab.normalize_for_policy(self.filter_policy());
         if self.active_tab == FilterTab::Tokens {
             if tab == FilterTab::Tokens {
                 return;

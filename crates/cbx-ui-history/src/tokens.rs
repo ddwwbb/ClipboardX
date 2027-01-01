@@ -114,6 +114,16 @@ impl TokenPanel {
 }
 
 impl HistoryPanel {
+    pub(super) fn filter_policy(&self) -> ProductPolicy {
+        self.product_policy.with_token_preference(
+            self.ports
+                .config()
+                .snapshot_config()
+                .portable
+                .tokens_enabled,
+        )
+    }
+
     /// Retire the current session, including any delayed scanner or unlock callback.
     pub fn lock_tokens(&mut self, cx: &mut Context<'_, Self>) {
         if self.active_tab == FilterTab::Tokens {
@@ -124,6 +134,10 @@ impl HistoryPanel {
 
     pub(super) fn begin_tokens(&mut self, cx: &mut Context<'_, Self>) {
         self.tokens = TokenPanel::default();
+        if !FilterTab::Tokens.is_enabled(self.filter_policy()) {
+            self.switch_filter_tab(FilterTab::All, cx);
+            return;
+        }
         let Some(tools) = &self.ports.tokens else {
             self.tokens.error(TokenError::Storage);
             return;
@@ -175,6 +189,10 @@ impl HistoryPanel {
 
     fn run_token(&mut self, cmd: TokenCommand, cx: &mut Context<'_, Self>) {
         if self.active_tab != FilterTab::Tokens || self.tokens.busy || self.tokens.scanning() {
+            return;
+        }
+        if !FilterTab::Tokens.is_enabled(self.filter_policy()) {
+            self.switch_filter_tab(FilterTab::All, cx);
             return;
         }
         let Some(mut store) = self.tokens.store.take() else {

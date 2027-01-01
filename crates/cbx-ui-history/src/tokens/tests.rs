@@ -252,6 +252,42 @@ fn token_flow(cx: &mut gpui_kit::TestAppContext, device: bool) {
         }
         click(&mut vcx, "token-pin-1");
         assert!(vcx.debug_bounds("token-edit-1").is_none());
+        let local = runtime.data_dir().join("authenticator.local.enc");
+        let before = std::fs::read(&local).expect("isolated encrypted tokens");
+        runtime
+            .config()
+            .update_config(|c| c.portable.tokens_enabled = false);
+        vcx.update(|window, cx| {
+            panel.update(cx, |h, cx| {
+                h.refresh_items(cx);
+                assert_eq!(h.active_tab, FilterTab::All);
+                assert!(h.tokens.store.is_none());
+                h.switch_filter_tab(FilterTab::Tokens, cx);
+                assert_eq!(h.active_tab, FilterTab::All);
+                for (key, tab) in [
+                    (cbx_domain::ShortcutAction::PrevFilterTab, FilterTab::Files),
+                    (cbx_domain::ShortcutAction::NextFilterTab, FilterTab::All),
+                ] {
+                    assert!(h.dispatch_shortcut_action(key, false, true, window, cx));
+                    assert_eq!(h.active_tab, tab);
+                }
+            })
+        });
+        vcx.run_until_parked();
+        redraw_headless(&mut vcx);
+        assert!(vcx.debug_bounds("tab-filter.tokens").is_none());
+        assert!(vcx.debug_bounds("token-code-0").is_none());
+        runtime
+            .config()
+            .update_config(|c| c.portable.tokens_enabled = true);
+        vcx.update(|_, cx| panel.update(cx, |h, cx| h.refresh_items(cx)));
+        vcx.run_until_parked();
+        click(&mut vcx, "tab-filter.tokens");
+        assert!(vcx.debug_bounds("token-code-6").is_some());
+        assert_eq!(
+            before,
+            std::fs::read(&local).expect("retained encrypted tokens")
+        );
         click(&mut vcx, "tab-filter.files");
     }
     vcx.read(|cx| assert!(panel.read(cx).tokens.store.is_none()));

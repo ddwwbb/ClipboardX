@@ -85,6 +85,14 @@ impl ProductPolicy {
         in_app_updater_enabled: false,
     };
 
+    /// A preference may hide the trailing authenticator, never add a product capability.
+    pub fn with_token_preference(mut self, enabled: bool) -> Self {
+        if !enabled && let [history @ .., crate::FilterTab::Tokens] = self.history_tabs {
+            self.history_tabs = history;
+        }
+        self
+    }
+
     /// Active product policy for this ClipboardX Lite build.
     pub const ACTIVE: Self = Self::LITE;
 }
@@ -865,6 +873,8 @@ pub struct PortablePreferences {
     #[serde(default = "default_true")]
     pub ocr_enabled: bool,
     #[serde(default = "default_true")]
+    pub tokens_enabled: bool,
+    #[serde(default = "default_true")]
     pub dual_click_previews: bool,
     pub ocr_language_strategy: OcrLanguageStrategy,
     pub retention: RetentionPolicy,
@@ -948,6 +958,7 @@ impl PortablePreferences {
             app_blacklist: Vec::new(),
             auto_ocr_native: true,
             ocr_enabled: true,
+            tokens_enabled: true,
             dual_click_previews: true,
             ocr_language_strategy: OcrLanguageStrategy::MixedZhEn,
             retention: RetentionPolicy::default(),

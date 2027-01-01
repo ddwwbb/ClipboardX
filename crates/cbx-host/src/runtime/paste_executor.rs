@@ -774,7 +774,8 @@ impl AppRuntime {
             .checked_add(std::time::Duration::from_secs(expires))
             .ok_or_else(|| PlatformError::clipboard("invalid expiration"))?;
         let authorize = || {
-            if matches!(code.len(), 6 | 8)
+            if self.config.load().portable.tokens_enabled
+                && matches!(code.len(), 6 | 8)
                 && code.bytes().all(|c| c.is_ascii_digit())
                 && (data, vault, privacy) == snap.live_epochs()
                 && std::time::SystemTime::now() < until

@@ -521,7 +521,9 @@ impl HistoryPanel {
         let (active_tab, active_group, search_query) = navigation
             .filter(|nav| nav.is_current(data_epoch, privacy_epoch))
             .map_or((FilterTab::All, None, String::new()), |nav| {
-                let tab = nav.tab.normalize_for_policy(product_policy);
+                let tab = nav.tab.normalize_for_policy(
+                    product_policy.with_token_preference(cfg.portable.tokens_enabled),
+                );
                 (tab, nav.group, nav.query.to_string())
             });
 

@@ -531,12 +531,12 @@ impl HistoryPanel {
                 true
             }
             ShortcutAction::NextFilterTab => {
-                let next = self.active_tab.next_for_policy(self.product_policy);
+                let next = self.active_tab.next_for_policy(self.filter_policy());
                 self.switch_filter_tab(next, cx);
                 true
             }
             ShortcutAction::PrevFilterTab => {
-                let prev = self.active_tab.prev_for_policy(self.product_policy);
+                let prev = self.active_tab.prev_for_policy(self.filter_policy());
                 self.switch_filter_tab(prev, cx);
                 true
             }

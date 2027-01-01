@@ -154,6 +154,17 @@ fn lite_policy_hides_password_vault_ui_navigation_and_shortcuts_while_preserving
             .is_some()
     );
 
+    assert!(vcx.debug_bounds("toggle-tokens").is_some());
+    for enabled in [false, true] {
+        click_debug_selector(&mut vcx, "toggle-tokens", Modifiers::none());
+        vcx.run_until_parked();
+        redraw_headless(&mut vcx);
+        assert_eq!(
+            runtime.config().snapshot_config().portable.tokens_enabled,
+            enabled
+        );
+    }
+
     // 5. No vault state is disclosed through the Lite projection.
     let snapshot = runtime.history().render_snapshot();
     assert!(!snapshot.vault_exists && !snapshot.vault_unlocked && !snapshot.vault_has_passphrase);

@@ -584,6 +584,10 @@ fn token_copy_checks_expiration_and_uses_only_confidential_clipboard() {
         .as_secs()
         + 30;
     assert!(runtime.copy_token_code("secret", expires, false).is_err());
+    runtime.update_config(|c| c.portable.tokens_enabled = false);
+    assert!(runtime.copy_token_code("123456", expires, false).is_err());
+    assert!(runtime.copy_token_code("123456", expires, true).is_err());
+    runtime.update_config(|c| c.portable.tokens_enabled = true);
     assert_eq!(runtime.platform.clipboard.sequence_number(), before);
     assert!(runtime.copy_token_code("123456", expires, false).is_ok());
     flush(&runtime);

@@ -55,6 +55,10 @@ impl HistoryPanel {
         if self.active_tab != FilterTab::Tokens || self.tokens.busy {
             return;
         }
+        if !FilterTab::Tokens.is_enabled(self.filter_policy()) {
+            self.switch_filter_tab(FilterTab::All, cx);
+            return;
+        }
         let previous = self.tokens.more.take();
         self.tokens.copied_account = None;
         self.tokens.message = None;

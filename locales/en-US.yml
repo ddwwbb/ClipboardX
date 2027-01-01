@@ -386,6 +386,8 @@ settings:
     paste_auto_sub: "Click or press Enter to paste directly into the previous window; turn off for copy-only"
     dual_image_paste: "Dual-Channel Image Paste (Image + File)"
     dual_image_paste_sub: "Writes both PNG/DIB pixels and a managed .png file path so Ctrl+V works in chat apps and file managers alike"
+    tokens_enabled: "Enable tokens"
+    tokens_enabled_sub: "Show the authenticator in the filter bar. Turning it off closes the session and keeps saved accounts."
     dual_click_previews: "Dual-Pane Click to Preview, Double-Click to Paste"
     dual_click_previews_sub: "Single-click selects and updates the right preview pane without pasting; hovering other rows keeps the current preview pinned"
     external_editor: "External Text Editor Command (Optional)"

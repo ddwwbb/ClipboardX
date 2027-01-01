@@ -190,7 +190,7 @@ impl HistoryPanel {
         let line_h = fpx(ui_scale, chrome_font, DsType::CAPTION_LH);
 
         // Tokens stays last in keyboard navigation but sits outside the history selection track.
-        let (history_tabs, show_tokens) = match FilterTab::visible_tabs(self.product_policy) {
+        let (history_tabs, show_tokens) = match FilterTab::visible_tabs(self.filter_policy()) {
             [history @ .., FilterTab::Tokens] => (history, true),
             tabs => (tabs, false),
         };

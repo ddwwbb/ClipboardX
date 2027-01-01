@@ -83,6 +83,9 @@ impl Render for HistoryPanel {
         let palette = self.palette.clone();
         let cfg = self.ports.config().snapshot_config();
         let ui_scale = cfg.ui_scale_factor();
+        if self.active_tab == FilterTab::Tokens && !cfg.portable.tokens_enabled {
+            self.switch_filter_tab(FilterTab::All, cx);
+        }
         let drawer = self.compute_history_drawer_layout(&cfg, ui_scale);
         if drawer.is_accounts {
             self.ensure_vault_inputs(window, cx);

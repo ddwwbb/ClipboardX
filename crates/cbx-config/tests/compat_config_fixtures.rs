@@ -559,3 +559,21 @@ fn lite_toggle_preset_only_fills_missing_fields() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn tokens_default_on_for_existing_users_and_keep_explicit_off() -> TestResult {
+    let dir = TempDirGuard::new("tokens_switch")?;
+    let store = dir.store_from_fixture("config_v0_8_23_baseline.toml")?;
+    let load = || store.load_existing_readonly_for_os(OsKind::MacOs);
+    let mut cfg = load()?.ok_or("missing fixture")?;
+    assert!(cfg.portable.tokens_enabled);
+    cfg.portable.tokens_enabled = false;
+    store.save(&cfg)?;
+    assert!(
+        !load()?
+            .ok_or("missing saved preference")?
+            .portable
+            .tokens_enabled
+    );
+    Ok(())
+}
