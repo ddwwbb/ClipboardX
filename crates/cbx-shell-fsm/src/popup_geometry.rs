@@ -635,6 +635,10 @@ pub fn compute_drawer_expand_origin(
 
 /// Computes the exact target origin `(target_x, target_y)` and local morph offset `(to_x, to_y)`
 /// when collapsing a wider panel (`phys_dual_w`) down to a narrower panel (`phys_slim_w`).
+///
+/// Only `WindowPopupPosition::AutoEdge` collapses toward the right screen edge (or restores a
+/// right-anchored `pre_expand_origin`). All other positioning modes (including `FollowCursor`)
+/// keep the left edge anchored so the right preview pane always retracts toward the left list.
 pub fn compute_slim_collapse_target(
     cur_origin: (i32, i32),
     settled_expand_origin: Option<(i32, i32)>,
@@ -642,26 +646,31 @@ pub fn compute_slim_collapse_target(
     work_area: Option<(i32, i32, i32, i32)>,
     panel_metrics: (i32, i32, i32, i32),
     scale: f32,
+    popup_position: WindowPopupPosition,
 ) -> (i32, i32, f32, f32) {
     let (phys_dual_w, phys_slim_w, _phys_h, phys_margin) = panel_metrics;
     let (cur_x, cur_y) = cur_origin;
-    let unmoved = settled_expand_origin.is_some_and(|(sx, sy)| {
-        cur_x.saturating_sub(sx).saturating_abs() <= 4
-            && cur_y.saturating_sub(sy).saturating_abs() <= 4
-    });
-    let mut tx = match pre_expand_origin {
-        Some((px_x, _)) if unmoved => px_x,
-        _ => {
-            let near_right = work_area.is_some_and(|(_, _, wr, _)| {
-                wr.saturating_sub(cur_x.saturating_add(phys_dual_w))
-                    <= phys_margin.saturating_add(8)
-            });
-            if near_right {
-                cur_x.saturating_add(phys_dual_w.saturating_sub(phys_slim_w).max(0))
-            } else {
-                cur_x
+    let mut tx = if popup_position == WindowPopupPosition::AutoEdge {
+        let unmoved = settled_expand_origin.is_some_and(|(sx, sy)| {
+            cur_x.saturating_sub(sx).saturating_abs() <= 4
+                && cur_y.saturating_sub(sy).saturating_abs() <= 4
+        });
+        match pre_expand_origin {
+            Some((px_x, _)) if unmoved => px_x,
+            _ => {
+                let near_right = work_area.is_some_and(|(_, _, wr, _)| {
+                    wr.saturating_sub(cur_x.saturating_add(phys_dual_w))
+                        <= phys_margin.saturating_add(8)
+                });
+                if near_right {
+                    cur_x.saturating_add(phys_dual_w.saturating_sub(phys_slim_w).max(0))
+                } else {
+                    cur_x
+                }
             }
         }
+    } else {
+        cur_x
     };
 
     if let Some((wl, _, wr, _)) = work_area {

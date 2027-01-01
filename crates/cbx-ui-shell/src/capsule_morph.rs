@@ -1079,6 +1079,12 @@ impl AppWorkspaceView {
             let phys_slim_w = (slim_w * scale).round() as i32;
             let phys_margin = (DOCK_MARGIN_LOGICAL * scale).round() as i32;
             let work_area = self.platform.display.main_window_monitor_work_area();
+            let popup_position = self
+                .ports
+                .config()
+                .snapshot_config()
+                .portable
+                .popup_position;
             let (target_origin, to_x, to_y) = if let Some(origin) = cur_origin {
                 let (tx, ty, lx, ly) = compute_slim_collapse_target(
                     origin,
@@ -1087,6 +1093,7 @@ impl AppWorkspaceView {
                     work_area,
                     (phys_dual_w, phys_slim_w, phys_cur_h, phys_margin),
                     scale,
+                    popup_position,
                 );
                 (Some((tx, ty)), lx, ly)
             } else {

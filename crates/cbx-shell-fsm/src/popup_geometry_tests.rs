@@ -254,9 +254,43 @@ fn drawer_expand_collapse_and_height_clamping_preserve_edges() {
         work,
         (680, 328, 420, 12),
         1.0,
+        WindowPopupPosition::AutoEdge,
     );
     assert_eq!((rx, ry), flush_right_pre);
     assert_eq!((rlx, rly), (352.0, 0.0));
+
+    // Under FollowCursor (and other non-AutoEdge modes), collapsing dual -> slim must keep
+    // the left edge fixed (right pane retracts leftward) even when flush against the right edge.
+    for mode in [
+        WindowPopupPosition::FollowCursor,
+        WindowPopupPosition::ScreenCenter,
+        WindowPopupPosition::FollowCaret,
+        WindowPopupPosition::RememberLast,
+    ] {
+        let (lx_target, ly_target, local_x, local_y) = compute_slim_collapse_target(
+            flush_right_exp,
+            Some(flush_right_exp),
+            Some(flush_right_pre),
+            work,
+            (680, 328, 420, 12),
+            1.0,
+            mode,
+        );
+        assert_eq!((lx_target, ly_target), flush_right_exp);
+        assert_eq!((local_x, local_y), (0.0, 0.0));
+
+        let (fresh_x, fresh_y, fresh_local_x, fresh_local_y) = compute_slim_collapse_target(
+            flush_right_exp,
+            None,
+            None,
+            work,
+            (680, 328, 420, 12),
+            1.0,
+            mode,
+        );
+        assert_eq!((fresh_x, fresh_y), flush_right_exp);
+        assert_eq!((fresh_local_x, fresh_local_y), (0.0, 0.0));
+    }
 }
 
 #[test]

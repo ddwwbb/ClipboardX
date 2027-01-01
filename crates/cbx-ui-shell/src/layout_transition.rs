@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use cbx_domain::LayoutSpec;
+use cbx_domain::{LayoutSpec, WindowPopupPosition};
 use cbx_shell_fsm::{DOCK_MARGIN_LOGICAL, compute_slim_collapse_target};
 use cbx_ui_primitives::{
     MotionSpec, SpringState, ThemePalette, ThemeSignature, ease_out_expo_cubic, lerp_f32,
@@ -267,6 +267,7 @@ struct ToggleCompactMetrics {
     dual_w: f32,
     slim_w: f32,
     r: f32,
+    popup_position: WindowPopupPosition,
 }
 
 /// Resolved dual-pane and slim bounds used to commit the compact collapse transition.
@@ -439,6 +440,7 @@ impl AppWorkspaceView {
             dual_w: self.dual_width(),
             slim_w: self.slim_width(),
             r: LayoutSpec::WINDOW_RADIUS,
+            popup_position: cfg.portable.popup_position,
         };
         let metrics = ToggleCompactMetrics {
             edge_margin_phys: (DOCK_MARGIN_LOGICAL * metrics.scale).round() as i32,
@@ -596,6 +598,7 @@ impl AppWorkspaceView {
                     work_area,
                     (phys_start_w, phys_w, phys_start_h, m.edge_margin_phys),
                     m.scale,
+                    m.popup_position,
                 );
                 (Some((tx, ty)), lx, ly)
             } else {
@@ -664,6 +667,7 @@ impl AppWorkspaceView {
                 work_area,
                 (phys_dual_w, phys_slim_w, phys_cur_h, m.edge_margin_phys),
                 m.scale,
+                m.popup_position,
             );
             (Some((tx, ty)), lx, ly)
         } else {
