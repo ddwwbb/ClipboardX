@@ -1,8 +1,4 @@
-//! Width-budgeted responsive bottom Action Dock for the right preview island.
-//!
-//! Keeps every dual-pane action (Paste, contextual secondaries, Pin to Screen, Top Pin,
-//! Favorite, Group/Note, Edit, and Delete) continuously reachable without horizontal clipping
-//! or overflow popups across narrow, standard, and wide dual-pane widths.
+//! Responsive preview actions. Pin, favorite and More remain accessible at every width.
 
 use std::rc::Rc;
 
@@ -64,7 +60,6 @@ impl PreviewDockLayout {
         right_pane_width: f32,
         ui_scale: f32,
         left_secondary_count: usize,
-        has_edit_action: bool,
     ) -> Self {
         let scale = if ui_scale.is_finite() {
             ui_scale.max(0.5)
@@ -77,7 +72,7 @@ impl PreviewDockLayout {
             LayoutSpec::RIGHT_PREVIEW_WIDTH
         };
         let inner_w = (normalized_right - Self::ISLAND_HORIZONTAL_PAD).max(0.0);
-        let right_count = if has_edit_action { 6.0 } else { 5.0 };
+        let right_count = 3.0;
         let sec_count = (left_secondary_count.min(2)) as f32;
 
         // Tier 1: Full labeled buttons + 26px right icons (matches default 732px dual pane: 422 - 28 = 394px).
@@ -143,10 +138,10 @@ impl PreviewDockLayout {
             };
         }
 
-        // Tier 4: Ultra-narrow pane (< 307px for editable text): 22px icons across both clusters.
+        // Tier 4: Ultra-narrow pane with 22px controls.
         // Drop the primary icon first so the short label stays readable; fall back to a 24px
-        // icon-only CTA below 240px inner width, and permit clean multi-row wrapping only if even
-        // the 218px icon floor cannot fit.
+        // icon-only CTA when space runs out, and permit clean multi-row wrapping only if even
+        // the icon floor cannot fit.
         let right_w_22 = right_count * 22.0 + (right_count - 1.0) * 2.0;
         let sec_w_22 = sec_count * (22.0 + 2.0);
         let text_only_primary_total = 46.0 + sec_w_22 + 4.0 + right_w_22;
@@ -187,7 +182,7 @@ pub(crate) fn estimate_text_action_dock_height_unscaled(
     right_pane_width: f32,
     ui_scale: f32,
 ) -> f32 {
-    let layout = PreviewDockLayout::compute(right_pane_width, ui_scale, 2, true);
+    let layout = PreviewDockLayout::compute(right_pane_width, ui_scale, 2);
     if layout.may_wrap {
         layout.control_height * 2.0 + 4.0
     } else {
@@ -203,22 +198,12 @@ fn adaptive_dock_icon_btn(
     id: &'static str,
     icon: AnyElement,
     size_px: f32,
-    danger: bool,
-    active_tint: Option<(Hsla, Hsla)>,
+    active_tint: Option<Hsla>,
     tooltip_text: String,
     ui_scale: f32,
     palette: &ThemePalette,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let is_elevated_neutral = active_tint.is_none() && !danger;
-    let bg = if let Some((abg, _)) = active_tint {
-        abg
-    } else if danger {
-        palette.accent_red_soft
-    } else {
-        palette.bg_subcard
-    };
-    let shadows = palette.segmented_pill_shadows();
     let tip_label: SharedString = tooltip_text.into();
     let tip_palette = palette.clone();
     div()
@@ -226,18 +211,9 @@ fn adaptive_dock_icon_btn(
         .debug_selector(move || id.to_owned())
         .cursor_pointer()
         .size(px(spx(ui_scale, size_px)))
-        .rounded_full()
-        .bg(bg)
-        .when(is_elevated_neutral, |el| {
-            el.border_1()
-                .border_color(if palette.is_dark {
-                    palette.text_primary.opacity(0.08)
-                } else {
-                    palette.divider_subtle.opacity(0.55)
-                })
-                .shadow(shadows)
-        })
-        .hover(|s| s.opacity(0.88))
+        .rounded(px(spx(ui_scale, 8.0)))
+        .bg(active_tint.unwrap_or_else(gpui_kit::transparent_black))
+        .hover(|s| s.bg(palette.bg_hover))
         .flex()
         .items_center()
         .justify_center()
@@ -269,13 +245,13 @@ fn adaptive_dock_primary_btn(
 ) -> AnyElement {
     let tip_label: SharedString = label.to_owned().into();
     let tip_palette = palette.clone();
-    let (cta_bg, cta_fg) = crate::shared_ui::high_contrast_cta_colors(palette);
+    let (cta_bg, cta_fg) = (palette.accent_blue, palette.accent_on_primary);
     let mut btn = div()
         .id(id)
         .debug_selector(move || id.to_owned())
         .cursor_pointer()
         .h(px(spx(ui_scale, layout.control_height)))
-        .rounded_full()
+        .rounded(px(spx(ui_scale, 8.0)))
         .bg(cta_bg)
         .shadow(palette.segmented_pill_shadows())
         .hover(|s| s.opacity(0.90))
@@ -344,55 +320,23 @@ fn clean_action_right_cluster(
 ) -> AnyElement {
     let ui_scale = props.ui_scale;
     let id = item.summary.id;
-    let is_color = item.summary.subtype == SmartSubtype::Color;
     let is_favorited = item.summary.is_favorite;
     let is_top_pinned = item.summary.is_top_pinned();
-    let has_alias_or_group = !item.summary.alias.trim().is_empty()
-        || item.summary.group_id.is_some()
-        || !item.summary.tags.is_empty();
-    let is_editable_text =
-        matches!(item.summary.kind, ClipKind::Text | ClipKind::RichText) && !is_color;
-    let ic_btn = spx(
-        ui_scale,
-        if layout.control_height <= 22.0 {
-            11.5
-        } else if layout.control_height <= 24.0 {
-            12.5
-        } else {
-            13.0
-        },
-    );
-
+    let ic_btn = spx(ui_scale, layout.control_height - 10.0);
     let on_fav = Rc::clone(&callbacks.on_toggle_pin);
     let on_top_pin = Rc::clone(&callbacks.on_toggle_top_pin);
-    let on_pin_screen = Rc::clone(&callbacks.on_pin_to_screen);
-    let on_alias = Rc::clone(&callbacks.on_edit_alias);
-    let on_edit = Rc::clone(&callbacks.on_edit_content);
-    let on_del = Rc::clone(&callbacks.on_delete);
+    let on_more = Rc::clone(&callbacks.on_more);
     let pin_tip = if is_top_pinned {
         cbx_config::t!("preview.unpin_top").to_string()
     } else {
         cbx_config::t!("preview.pin_top").to_string()
     };
 
-    // Always expose every right-cluster action ([PinScreen][TopPin][Favorite][Group][Edit][Delete])
-    // across all dual-pane widths since dual-pane omits overflow/context popups.
-    let mut right_group = div()
+    div()
         .flex_shrink_0()
         .flex()
         .items_center()
         .gap(px(spx(ui_scale, layout.right_gap)))
-        .child(adaptive_dock_icon_btn(
-            "preview-act-pin-screen",
-            app_icon(AppIcon::PinScreen, ic_btn, palette.text_muted),
-            layout.control_height,
-            false,
-            None,
-            cbx_config::t!("context_menu.pin_to_screen").to_string(),
-            ui_scale,
-            palette,
-            move |_, _, _| on_pin_screen(id),
-        ))
         .child(adaptive_dock_icon_btn(
             "preview-act-top-pin",
             kit_icon(
@@ -401,12 +345,11 @@ fn clean_action_right_cluster(
                 if is_top_pinned {
                     palette.accent_blue_ink
                 } else {
-                    palette.text_muted
+                    palette.text_secondary
                 },
             ),
             layout.control_height,
-            false,
-            is_top_pinned.then_some((palette.accent_blue_soft, palette.accent_blue_ink)),
+            is_top_pinned.then_some(palette.accent_blue_soft),
             pin_tip,
             ui_scale,
             palette,
@@ -424,62 +367,27 @@ fn clean_action_right_cluster(
                 if is_favorited {
                     palette.accent_amber
                 } else {
-                    palette.text_muted
+                    palette.text_secondary
                 },
             ),
             layout.control_height,
-            false,
-            is_favorited.then_some((palette.accent_amber_soft, palette.accent_amber)),
+            is_favorited.then_some(palette.accent_amber_soft),
             cbx_config::t!("filter.favorites").to_string(),
             ui_scale,
             palette,
             move |_, _, _| on_fav(id),
         ))
         .child(adaptive_dock_icon_btn(
-            "preview-act-alias",
-            kit_icon(
-                KitIcon::Folder,
-                ic_btn,
-                if has_alias_or_group {
-                    palette.accent_blue_ink
-                } else {
-                    palette.text_muted
-                },
-            ),
+            "preview-act-more",
+            kit_icon(KitIcon::Ellipsis, ic_btn, palette.text_secondary),
             layout.control_height,
-            false,
-            has_alias_or_group.then_some((palette.accent_blue_soft, palette.accent_blue_ink)),
-            cbx_config::t!("context_menu.organize_item").to_string(),
-            ui_scale,
-            palette,
-            move |_, win, cx| on_alias(win, cx),
-        ));
-
-    if is_editable_text {
-        right_group = right_group.child(adaptive_dock_icon_btn(
-            "preview-act-edit",
-            app_icon(AppIcon::Edit, ic_btn, palette.text_muted),
-            layout.control_height,
-            false,
             None,
-            cbx_config::t!("context_menu.edit_content").to_string(),
+            cbx_config::t!("preview.more_actions").to_string(),
             ui_scale,
             palette,
-            move |_, win, cx| on_edit(win, cx),
-        ));
-    }
-    right_group = right_group.child(adaptive_dock_icon_btn(
-        "preview-act-del",
-        kit_icon(KitIcon::Trash, ic_btn, palette.accent_red_ink),
-        layout.control_height,
-        true,
-        None,
-        cbx_config::t!("context_menu.delete").to_string(),
-        ui_scale,
-        palette,
-        move |_, _, cx| on_del(id, cx),
-    ));
-    right_group.into_any_element()
+            move |_, _, cx| on_more(cx),
+        ))
+        .into_any_element()
 }
 
 fn append_selected_snippet_actions<T: ParentElement>(
@@ -545,8 +453,7 @@ fn append_selected_snippet_actions<T: ParentElement>(
             "preview-act-copy-selected",
             app_icon(AppIcon::Copy, ic_btn, palette.accent_blue_ink),
             layout.control_height,
-            false,
-            Some((palette.accent_blue_soft, palette.accent_blue_ink)),
+            Some(palette.accent_blue_soft),
             label,
             ui_scale,
             palette,
@@ -647,8 +554,7 @@ fn append_url_secondary_actions<T: ParentElement>(
                         },
                     ),
                     layout.control_height,
-                    false,
-                    clean_copied.then_some((palette.accent_green_soft, palette.accent_green_ink)),
+                    clean_copied.then_some(palette.accent_green_soft),
                     clean_tip,
                     ui_scale,
                     palette,
@@ -663,7 +569,6 @@ fn append_url_secondary_actions<T: ParentElement>(
                     "url-btn-open",
                     app_icon(AppIcon::External, ic_btn, palette.text_secondary),
                     layout.control_height,
-                    false,
                     None,
                     open_label,
                     ui_scale,
@@ -682,8 +587,7 @@ fn append_url_secondary_actions<T: ParentElement>(
                         },
                     ),
                     layout.control_height,
-                    false,
-                    clean_copied.then_some((palette.accent_green_soft, palette.accent_green_ink)),
+                    clean_copied.then_some(palette.accent_green_soft),
                     clean_tip,
                     ui_scale,
                     palette,
@@ -751,8 +655,7 @@ fn append_ocr_actions<T: ParentElement>(
                 "preview-act-copy-ocr",
                 app_icon(AppIcon::Copy, ic_btn, palette.text_secondary),
                 layout.control_height,
-                false,
-                ocr_copied.then_some((palette.accent_green_soft, palette.accent_green_ink)),
+                ocr_copied.then_some(palette.accent_green_soft),
                 cbx_config::t!("context_menu.copy_ocr").to_string(),
                 ui_scale,
                 palette,
@@ -779,7 +682,6 @@ fn append_ocr_actions<T: ParentElement>(
                 "preview-act-run-ocr",
                 kit_icon(KitIcon::ScanText, ic_btn, palette.text_secondary),
                 layout.control_height,
-                false,
                 None,
                 run_label,
                 ui_scale,
@@ -845,7 +747,6 @@ fn append_plain_clean_actions<T: ParentElement>(
                     "preview-act-paste-plain",
                     app_icon(AppIcon::Text, ic_btn, palette.text_secondary),
                     layout.control_height,
-                    false,
                     None,
                     plain_tip,
                     ui_scale,
@@ -867,7 +768,6 @@ fn append_plain_clean_actions<T: ParentElement>(
                     "preview-act-paste-plain",
                     app_icon(AppIcon::Text, ic_btn, palette.text_secondary),
                     layout.control_height,
-                    false,
                     None,
                     plain_tip,
                     ui_scale,
@@ -878,8 +778,7 @@ fn append_plain_clean_actions<T: ParentElement>(
                     "preview-act-clean",
                     app_icon(AppIcon::Sparkles, ic_btn, palette.accent_blue_ink),
                     layout.control_height,
-                    false,
-                    Some((palette.accent_blue_soft, palette.accent_blue_ink)),
+                    Some(palette.accent_blue_soft),
                     clean_tip,
                     ui_scale,
                     palette,
@@ -922,12 +821,7 @@ pub(super) fn render_clean_action_bar(
     } else {
         0
     };
-    let layout = PreviewDockLayout::compute(
-        props.right_pane_width,
-        ui_scale,
-        left_secondary_count,
-        is_editable_text,
-    );
+    let layout = PreviewDockLayout::compute(props.right_pane_width, ui_scale, left_secondary_count);
 
     let on_paste = Rc::clone(&callbacks.on_paste);
 
@@ -981,31 +875,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn counterexample_narrow_dual_pane_250px_fits_all_nine_text_actions_without_clipping() {
-        let layout = PreviewDockLayout::compute(250.0, 1.0, 2, true);
-        assert_eq!(layout.style, DockSecondaryStyle::UltraCompactIcons);
-        assert!(layout.primary_icon_only);
-        assert_eq!(layout.control_height, 22.0);
+    fn narrow_pane_keeps_paste_label_and_all_six_controls() {
+        let layout = PreviewDockLayout::compute(250.0, 1.0, 2);
+        assert_eq!(layout.style, DockSecondaryStyle::CompactIcons);
+        assert!(!layout.primary_icon_only);
+        assert_eq!(layout.control_height, 24.0);
         assert!(!layout.may_wrap);
         assert!(
             layout.estimated_total_width <= 250.0 - PreviewDockLayout::ISLAND_HORIZONTAL_PAD,
-            "narrow 250px right pane must fit all 9 controls inside inner width without clipping: {layout:?}"
+            "narrow 250px right pane must fit all 6 controls inside inner width without clipping: {layout:?}"
         );
     }
 
     #[test]
     fn counterexample_compact_and_ultra_compact_paste_button_matches_sibling_icon_height() {
         // Reproduces the 2px primary-button height step reported on narrow image/text panes.
-        let compact = PreviewDockLayout::compute(320.0, 1.0, 1, false);
+        let compact = PreviewDockLayout::compute(230.0, 1.0, 1);
         assert_eq!(compact.style, DockSecondaryStyle::CompactIcons);
         assert_eq!(compact.control_height, 24.0);
 
-        let ultra_text = PreviewDockLayout::compute(235.0, 1.0, 1, false);
+        let ultra_text = PreviewDockLayout::compute(180.0, 1.0, 1);
         assert_eq!(ultra_text.style, DockSecondaryStyle::UltraCompactIcons);
         assert!(!ultra_text.primary_icon_only);
         assert_eq!(ultra_text.control_height, 22.0);
 
-        let ultra_icon = PreviewDockLayout::compute(205.0, 1.0, 1, false);
+        let ultra_icon = PreviewDockLayout::compute(160.0, 1.0, 1);
         assert_eq!(ultra_icon.style, DockSecondaryStyle::UltraCompactIcons);
         assert!(ultra_icon.primary_icon_only);
         assert_eq!(ultra_icon.control_height, 22.0);
@@ -1015,46 +909,42 @@ mod tests {
     fn property_action_dock_fits_or_marks_wrap_monotonically_across_widths_and_scales() {
         for scale in [0.9_f32, 1.0, 1.15, 1.25, 1.5] {
             for left_sec in 0..=2 {
-                for has_edit in [false, true] {
-                    for w_norm in (180..=640).step_by(8) {
-                        let right_w = w_norm as f32 * scale;
-                        let layout = PreviewDockLayout::compute(right_w, scale, left_sec, has_edit);
-                        let expected_h = match layout.style {
-                            DockSecondaryStyle::FullLabels
-                            | DockSecondaryStyle::OneSecondaryLabel => {
-                                LayoutSpec::ACTION_DOCK_HEIGHT
-                            }
-                            DockSecondaryStyle::CompactIcons => 24.0,
-                            DockSecondaryStyle::UltraCompactIcons => 22.0,
-                        };
-                        assert_eq!(
-                            layout.control_height, expected_h,
-                            "primary CTA and sibling icon buttons must share one strict control height"
-                        );
-                        let inner_w =
-                            (w_norm as f32 - PreviewDockLayout::ISLAND_HORIZONTAL_PAD).max(0.0);
-                        if !layout.may_wrap {
-                            assert!(
-                                layout.estimated_total_width <= inner_w + 0.5,
-                                "unwrapped dock width {} exceeded inner_w {inner_w} at w_norm={w_norm}, scale={scale}, sec={left_sec}, edit={has_edit}",
-                                layout.estimated_total_width
-                            );
+                for w_norm in (180..=640).step_by(8) {
+                    let right_w = w_norm as f32 * scale;
+                    let layout = PreviewDockLayout::compute(right_w, scale, left_sec);
+                    let expected_h = match layout.style {
+                        DockSecondaryStyle::FullLabels | DockSecondaryStyle::OneSecondaryLabel => {
+                            LayoutSpec::ACTION_DOCK_HEIGHT
                         }
-                    }
-                    // Default 732px dual pane (right_pane_width = 422px) always gets full labels.
-                    let default_layout = PreviewDockLayout::compute(
-                        LayoutSpec::RIGHT_PREVIEW_WIDTH * scale,
-                        scale,
-                        left_sec,
-                        has_edit,
-                    );
-                    assert_eq!(default_layout.style, DockSecondaryStyle::FullLabels);
+                        DockSecondaryStyle::CompactIcons => 24.0,
+                        DockSecondaryStyle::UltraCompactIcons => 22.0,
+                    };
                     assert_eq!(
-                        default_layout.control_height,
-                        LayoutSpec::ACTION_DOCK_HEIGHT
+                        layout.control_height, expected_h,
+                        "primary CTA and sibling icon buttons must share one strict control height"
                     );
-                    assert!(!default_layout.may_wrap);
+                    let inner_w =
+                        (w_norm as f32 - PreviewDockLayout::ISLAND_HORIZONTAL_PAD).max(0.0);
+                    if !layout.may_wrap {
+                        assert!(
+                            layout.estimated_total_width <= inner_w + 0.5,
+                            "unwrapped dock width {} exceeded inner_w {inner_w} at w_norm={w_norm}, scale={scale}, sec={left_sec}",
+                            layout.estimated_total_width
+                        );
+                    }
                 }
+                // Default 732px dual pane (right_pane_width = 422px) always gets full labels.
+                let default_layout = PreviewDockLayout::compute(
+                    LayoutSpec::RIGHT_PREVIEW_WIDTH * scale,
+                    scale,
+                    left_sec,
+                );
+                assert_eq!(default_layout.style, DockSecondaryStyle::FullLabels);
+                assert_eq!(
+                    default_layout.control_height,
+                    LayoutSpec::ACTION_DOCK_HEIGHT
+                );
+                assert!(!default_layout.may_wrap);
             }
         }
     }

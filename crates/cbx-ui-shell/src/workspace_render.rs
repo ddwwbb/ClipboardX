@@ -6,8 +6,31 @@
 use std::sync::Arc;
 
 use super::*;
+use cbx_platform_shared::window_frame::PanelBlurClip;
 
 type ShellMorphSample = Option<(ShellMorphAnim, (f32, f32, f32, f32, f32, f32, bool))>;
+
+/// Keep the effect attached for both drawer directions, including the last frame
+/// held while the native window shrinks. Capsule and settings morphs are separate.
+fn panel_blur_clip(
+    enabled: bool,
+    morph: Option<&ShellMorphAnim>,
+    shell_rect: Option<(f32, f32, f32, f32)>,
+    margin: f32,
+) -> Option<PanelBlurClip> {
+    if !enabled || morph.is_some_and(|anim| anim.fluid_drawer.is_none()) {
+        return None;
+    }
+    Some(match shell_rect {
+        Some((left, top, width, height)) => PanelBlurClip::Drawer {
+            left,
+            top,
+            width,
+            height,
+        },
+        None => PanelBlurClip::Window { margin },
+    })
+}
 
 /// Capsule morph, opacity, and pulse values derived once per rendered frame.
 struct CapsuleRenderMotion {
@@ -52,31 +75,47 @@ impl Render for AppWorkspaceView {
             }
         };
 
-        let vibrancy_active = !is_capsule_mode
-            && morph_sample.is_none()
-            && self
-                .ports
-                .config()
-                .snapshot_config()
-                .portable
-                .window_vibrancy;
-        let requested = vibrancy_active && self.platform.window_frame.supports_panel_blur();
+        let scale = window.scale_factor().max(0.5);
+        let shadow_margin = window_shadow_margin();
+        let shell_rect = locked_rect
+            .or_else(|| morph_sample.map(|(_, (x, y, w, h, ..))| (x, y, w, h)))
+            .map(|(x, y, w, h)| {
+                (
+                    snap_to_physical_px(shadow_margin + x, scale),
+                    snap_to_physical_px(shadow_margin + y, scale),
+                    snap_to_physical_px(w, scale),
+                    snap_to_physical_px(h, scale),
+                )
+            });
+        let requested = panel_blur_clip(
+            !is_capsule_mode
+                && !self.locked_shell_hide_content
+                && self
+                    .ports
+                    .config()
+                    .snapshot_config()
+                    .portable
+                    .window_vibrancy
+                && self.platform.window_frame.supports_panel_blur(),
+            self.shell_morph.as_ref(),
+            shell_rect,
+            shadow_margin,
+        );
         if requested != self.applied_vibrancy {
             use gpui_kit::WindowBackgroundAppearance;
-            if requested {
+            if requested.is_some() && self.applied_vibrancy.is_none() {
                 window.set_background_appearance(WindowBackgroundAppearance::Blurred);
-                self.applied_vibrancy = self
-                    .platform
-                    .window_frame
-                    .clip_panel_blur(LayoutSpec::WINDOW_RADIUS, window_shadow_margin());
-            } else {
-                self.applied_vibrancy = false;
             }
-            if !self.applied_vibrancy {
+            self.applied_vibrancy = requested.filter(|clip| {
+                self.platform
+                    .window_frame
+                    .clip_panel_blur(shell_radius, *clip)
+            });
+            if self.applied_vibrancy.is_none() {
                 window.set_background_appearance(WindowBackgroundAppearance::Transparent);
             }
         }
-        let vibrancy_active = self.applied_vibrancy;
+        let vibrancy_active = self.applied_vibrancy.is_some();
 
         let blended_glass = capsule_liquid_glass_style_blended(
             &palette,
@@ -100,7 +139,6 @@ impl Render for AppWorkspaceView {
 
         let resize_handles_active =
             !is_capsule_mode && locked_rect.is_none() && morph_sample.is_none();
-        let shadow_margin = window_shadow_margin();
         let resize_layout = compute_resize_handle_layout(shadow_margin);
         global_window_chrome().set_main_resize_hit_slop_logical(if resize_handles_active {
             resize_layout.outer_hit_slop
@@ -142,21 +180,13 @@ impl Render for AppWorkspaceView {
             }
         }));
 
-        let scale = window.scale_factor().max(0.5);
-        if let Some((lx, ly, lw, lh)) = locked_rect {
+        if let Some((left, top, width, height)) = shell_rect {
             shell_el = shell_el
                 .absolute()
-                .left(px(snap_to_physical_px(window_shadow_margin() + lx, scale)))
-                .top(px(snap_to_physical_px(window_shadow_margin() + ly, scale)))
-                .w(px(snap_to_physical_px(lw, scale)))
-                .h(px(snap_to_physical_px(lh, scale)));
-        } else if let Some((_, (mx, my, mw, mh, _, _, _))) = morph_sample {
-            shell_el = shell_el
-                .absolute()
-                .left(px(snap_to_physical_px(window_shadow_margin() + mx, scale)))
-                .top(px(snap_to_physical_px(window_shadow_margin() + my, scale)))
-                .w(px(snap_to_physical_px(mw, scale)))
-                .h(px(snap_to_physical_px(mh, scale)));
+                .left(px(left))
+                .top(px(top))
+                .w(px(width))
+                .h(px(height));
         } else {
             shell_el = shell_el.relative().size_full();
         }
@@ -584,5 +614,50 @@ impl AppWorkspaceView {
             self.hover_entered_at = None;
             cx.notify();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout_transition::FluidDrawerSpec;
+
+    #[test]
+    fn blur_survives_both_drawer_directions_and_native_handoff() {
+        let now = Instant::now();
+        let slim = (432., 0., 300., 440., 16.);
+        let dual = (0., 0., 732., 440., 16.);
+        for (from, to, open) in [(slim, dual, 0.), (dual, slim, 1.)] {
+            let anim = ShellMorphAnim::new(from, to, (732., 440.), now, 180.);
+            assert_eq!(panel_blur_clip(true, Some(&anim), None, 14.), None);
+            let drawer = anim.with_drawer(FluidDrawerSpec {
+                from_open: open,
+                to_open: 1. - open,
+                slim_w: 300.,
+                dual_w: 732.,
+            });
+            for ms in [0, 16, 90, 160, 180] {
+                let (x, y, w, h, ..) = drawer.sample(now + Duration::from_millis(ms));
+                let rect = Some((x + 14., y + 14., w, h));
+                let clip = panel_blur_clip(true, Some(&drawer), rect, 14.);
+                assert_eq!(
+                    clip,
+                    Some(PanelBlurClip::Drawer {
+                        left: x + 14.,
+                        top: y + 14.,
+                        width: w,
+                        height: h
+                    })
+                );
+                assert_eq!(panel_blur_clip(false, Some(&drawer), rect, 14.), None);
+                if ms == 180 {
+                    assert_eq!(panel_blur_clip(true, None, rect, 14.), clip);
+                }
+            }
+        }
+        assert_eq!(
+            panel_blur_clip(true, None, None, 14.),
+            Some(PanelBlurClip::Window { margin: 14. })
+        );
     }
 }

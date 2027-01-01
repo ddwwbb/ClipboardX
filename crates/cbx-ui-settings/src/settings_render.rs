@@ -54,13 +54,9 @@ impl Render for SettingsView {
                 .min_w_0()
                 .h_full()
                 .rounded(px(spx(s, LayoutSpec::RIGHT_SURFACE_RADIUS)))
-                .bg(palette.bg_surface.opacity(if !vibrancy {
-                    1.0
-                } else if palette.is_dark {
-                    0.46
-                } else {
-                    0.42
-                }))
+                .bg(palette.frosted_content_surface(vibrancy))
+                .border_1()
+                .border_color(palette.frosted_surface_hairline())
                 .pt(px(spx(s, 14.0)))
                 .pb(px(spx(s, 14.0)))
                 .px(px(spx(s, 16.0)))
@@ -99,7 +95,7 @@ impl Render for SettingsView {
                                             s,
                                             SettingsTypography::PAGE_SUBTITLE_LH,
                                         )))
-                                        .text_color(palette.text_tertiary)
+                                        .text_color(palette.text_secondary)
                                         .truncate()
                                         .child(subtitle),
                                 ),
@@ -188,13 +184,9 @@ impl Render for SettingsView {
             .capture_key_down(cx.listener(Self::handle_capture_key_down))
             .size_full()
             .rounded(px(LayoutSpec::WINDOW_RADIUS))
-            .bg(palette.bg_window.opacity(if !vibrancy {
-                1.0
-            } else if palette.is_dark {
-                0.32
-            } else {
-                0.26
-            }))
+            .bg(palette.frosted_window_bg(vibrancy))
+            .border_1()
+            .border_color(palette.frosted_window_hairline())
             .font_family(ui_font_family())
             .text_color(palette.text_primary)
             .p(px(spx(s, 12.0)))

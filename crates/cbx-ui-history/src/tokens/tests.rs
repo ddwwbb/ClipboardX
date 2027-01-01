@@ -224,6 +224,8 @@ fn token_flow(cx: &mut gpui_kit::TestAppContext, quick_add: bool) {
         redraw_headless(&mut vcx);
         assert!(vcx.debug_bounds("token-code-0").is_some());
         assert!(vcx.debug_bounds("token-code-1").is_none());
+        assert!(vcx.debug_bounds("token-row-code-0").is_some());
+        assert!(vcx.debug_bounds("token-row-code-1").is_some());
         click(&mut vcx, "token-row-1");
         assert!(vcx.debug_bounds("token-code-0").is_none());
         let search = vcx
@@ -238,7 +240,7 @@ fn token_flow(cx: &mut gpui_kit::TestAppContext, quick_add: bool) {
         let account = vcx.debug_bounds("token-row-1").expect("selected account");
         let detail = vcx.debug_bounds("token-code-1").expect("selected code");
         assert!(account.right() < detail.left());
-        assert_eq!(search.right(), account.right());
+        assert!(search.right() <= account.right());
         assert!(heading.bottom() <= detail.top());
         assert!(detail.bottom() <= progress.top());
         assert!(progress.bottom() <= copy.top());

@@ -41,7 +41,7 @@ fn render_top_utility_chip(
         })
         .when(!active_copied, |el| el.shadow(shadows))
         .hover(|s| s.opacity(0.86))
-        .text_size(px(spx(ui_scale, DsType::CAPTION_PX)))
+        .text_size(px(spx(ui_scale, 11.5)))
         .line_height(px(spx(ui_scale, DsType::CAPTION_LH)))
         .font_weight(FontWeight::MEDIUM)
         .text_color(if active_copied {
@@ -102,7 +102,7 @@ fn render_url_top_meta_bar(
             .rounded(px(spx(ui_scale, DsRadius::MICRO_BTN)))
             .bg(palette.accent_blue_soft)
             .hover(|s| s.opacity(0.86))
-            .text_size(px(spx(ui_scale, DsType::MICRO_PX)))
+            .text_size(px(spx(ui_scale, 11.0)))
             .line_height(px(spx(ui_scale, DsType::MICRO_LH)))
             .font_weight(FontWeight::MEDIUM)
             .text_color(palette.accent_blue_ink)
@@ -143,7 +143,7 @@ fn render_url_top_meta_bar(
                         div()
                             .flex_shrink_0()
                             .font_family(inter_font_family())
-                            .text_size(px(spx(ui_scale, DsType::MICRO_PX)))
+                            .text_size(px(spx(ui_scale, 11.0)))
                             .line_height(px(spx(ui_scale, DsType::MICRO_LH)))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(proto_fg)
@@ -154,7 +154,7 @@ fn render_url_top_meta_bar(
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(spx(ui_scale, DsType::CAPTION_PX)))
+                            .text_size(px(spx(ui_scale, 11.5)))
                             .line_height(px(spx(ui_scale, DsType::CAPTION_LH)))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(palette.text_muted)
@@ -175,7 +175,7 @@ fn render_url_top_meta_bar(
                                 .py(px(spx(ui_scale, 2.0)))
                                 .rounded(px(spx(ui_scale, DsRadius::MICRO_BTN)))
                                 .bg(palette.accent_blue_soft)
-                                .text_size(px(spx(ui_scale, DsType::MICRO_PX)))
+                                .text_size(px(spx(ui_scale, 11.0)))
                                 .line_height(px(spx(ui_scale, DsType::MICRO_LH)))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.accent_blue_ink)
@@ -246,7 +246,7 @@ fn render_image_top_utility_chip(
                         palette.bg_control_secondary
                     })
                     .hover(|s| s.opacity(0.86))
-                    .text_size(px(spx(ui_scale, 10.0)))
+                    .text_size(px(spx(ui_scale, 11.0)))
                     .line_height(px(spx(ui_scale, 14.0)))
                     .font_weight(if fit_active {
                         ui_weight_bold()
@@ -282,7 +282,7 @@ fn render_image_top_utility_chip(
                         palette.bg_control_secondary
                     })
                     .hover(|s| s.opacity(0.86))
-                    .text_size(px(spx(ui_scale, 10.0)))
+                    .text_size(px(spx(ui_scale, 11.0)))
                     .line_height(px(spx(ui_scale, 14.0)))
                     .font_weight(if image_actual_size {
                         ui_weight_bold()
@@ -349,7 +349,7 @@ fn render_text_top_utility_chips(
                 .rounded(px(spx(ui_scale, 6.0)))
                 .bg(palette.accent_amber_soft)
                 .hover(|s| s.opacity(0.86))
-                .text_size(px(spx(ui_scale, 10.0)))
+                .text_size(px(spx(ui_scale, 11.0)))
                 .line_height(px(spx(ui_scale, 14.0)))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(palette.accent_amber_ink)
@@ -503,7 +503,7 @@ fn top_jump_timeline_chip(
             .flex()
             .items_center()
             .gap(px(spx(ui_scale, 3.5)))
-            .text_size(px(spx(ui_scale, 10.0)))
+            .text_size(px(spx(ui_scale, 11.0)))
             .line_height(px(spx(ui_scale, 14.0)))
             .font_weight(FontWeight::MEDIUM)
             .text_color(palette.accent_blue)
@@ -629,8 +629,8 @@ pub(super) fn render_clean_top_meta(
     let zh = is_zh_locale();
     let type_pill_text = top_type_pill_text(item, prep, zh);
 
-    let (_, type_tone) = summary.type_badge();
-    let (pill_bg, pill_fg) = palette.badge_tone_colors(type_tone);
+    let type_colors = crate::shared_ui::clip_row_colors(summary, palette);
+    let (pill_bg, pill_fg) = (type_colors.soft, type_colors.ink);
 
     let meta_summary = top_meta_summary(item, prep);
 
@@ -669,7 +669,7 @@ pub(super) fn render_clean_top_meta(
                         .py(px(spx(ui_scale, 3.0)))
                         .rounded(px(spx(ui_scale, 6.0)))
                         .bg(pill_bg)
-                        .text_size(px(spx(ui_scale, 10.0)))
+                        .text_size(px(spx(ui_scale, 11.0)))
                         .line_height(px(spx(ui_scale, 14.0)))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pill_fg)
@@ -685,7 +685,7 @@ pub(super) fn render_clean_top_meta(
                             .py(px(spx(ui_scale, 3.0)))
                             .rounded(px(spx(ui_scale, 6.0)))
                             .bg(palette.accent_amber_soft)
-                            .text_size(px(spx(ui_scale, 10.0)))
+                            .text_size(px(spx(ui_scale, 11.0)))
                             .line_height(px(spx(ui_scale, 14.0)))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(palette.accent_amber_ink)
@@ -704,7 +704,7 @@ pub(super) fn render_clean_top_meta(
                             .rounded(px(spx(ui_scale, 6.0)))
                             .bg(palette.accent_blue_soft)
                             .hover(|s| s.opacity(0.88))
-                            .text_size(px(spx(ui_scale, 10.0)))
+                            .text_size(px(spx(ui_scale, 11.0)))
                             .line_height(px(spx(ui_scale, 14.0)))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(palette.accent_blue)
@@ -794,7 +794,7 @@ pub(super) fn render_clean_top_meta(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(spx(ui_scale, 10.0)))
+                        .text_size(px(spx(ui_scale, 11.0)))
                         .line_height(px(spx(ui_scale, 14.0)))
                         .text_color(palette.text_muted)
                         .truncate()

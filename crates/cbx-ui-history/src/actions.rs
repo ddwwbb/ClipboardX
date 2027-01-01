@@ -833,7 +833,8 @@ impl HistoryPanel {
                 }
                 return true;
             }
-            super::ActiveOverlay::TextCleanPopover => {
+            super::ActiveOverlay::PreviewActions | super::ActiveOverlay::TextCleanPopover => {
+                self.preview_actions_id = None;
                 self.text_clean_session = None;
                 self.text_clean_hovered_kind = None;
                 self.sync_focus_stack();

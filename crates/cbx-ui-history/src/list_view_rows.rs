@@ -13,8 +13,8 @@ use cbx_domain::{ClipKind, DsRadius, DsType, ListItemStyle, SmartSubtype};
 use cbx_ui_primitives::{
     AppIcon, KeycapTone, KitIcon, SeamlessRowGeometry, ThemePalette, app_icon,
     damped_chrome_font_scale, extract_color_swatch_hsla, fpx, inter_font_family, is_blind_dragging,
-    keycap_pill, kit_icon, micro_type_tag, mono_font_family, reset_blind_drag_click_guard,
-    seamless_list_row_shell, spx, was_blind_drag_consumed,
+    keycap_pill, kit_icon, micro_type_tag, mono_font_family, reset_blind_drag_click_guard, spx,
+    was_blind_drag_consumed,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -50,33 +50,52 @@ pub(super) fn wrap_clip_row_shell(
     let on_hover = Rc::clone(&actions.on_hover);
     let on_ctx = Rc::clone(&actions.on_context_menu);
 
-    let mut shell = seamless_list_row_shell(
-        SharedString::from(format!("{shell_id_prefix}-{}", id.0)),
-        geom,
-        props.row_height,
-        props.is_active || props.is_multi_selected,
-        props.is_pointer_hovered,
-        props.ui_scale,
-        palette,
-    )
-    .relative()
-    .when(props.is_active, |el| {
-        // The row shell already paints selection. A narrow marker distinguishes keyboard focus.
-        el.child(
-            div()
-                .absolute()
-                .left(px(spx(props.ui_scale, 3.0)))
-                .top(px(spx(props.ui_scale, 8.0)))
-                .bottom(px(spx(props.ui_scale, 8.0)))
-                .w(px(spx(props.ui_scale, 2.0)))
-                .rounded_full()
-                .bg(palette.accent_blue),
-        )
-    })
-    .when(props.is_multi_selected && !props.is_active, |el| {
-        el.bg(palette.accent_blue_soft)
-    })
-    .when(props.is_drag_source, |el| el.opacity(0.55));
+    let row_colors = super::super::shared_ui::clip_row_colors(props.summary, palette);
+    let selected = props.is_active || props.is_multi_selected;
+    let row_fill = if selected {
+        row_colors.soft
+    } else if props.is_pointer_hovered {
+        row_colors.hover
+    } else {
+        gpui_kit::transparent_black()
+    };
+    let row_hover_bg = if selected {
+        row_colors.soft
+    } else {
+        row_colors.hover
+    };
+
+    let v_pad_scale = props.ui_scale.min(1.0);
+    let mut shell = div()
+        .id(SharedString::from(format!("{shell_id_prefix}-{}", id.0)))
+        .w_full()
+        .h(px(props.row_height))
+        .rounded(px(spx(props.ui_scale, geom.radius)))
+        .bg(row_fill)
+        .hover(move |s| s.bg(row_hover_bg))
+        .pt(px(spx(v_pad_scale, geom.pad_top)))
+        .pr(px(spx(props.ui_scale, geom.pad_right)))
+        .pb(px(spx(v_pad_scale, geom.pad_bottom)))
+        .pl(px(spx(props.ui_scale, geom.pad_left)))
+        .flex()
+        .items_center()
+        .gap(px(spx(props.ui_scale, geom.item_gap)))
+        .cursor_pointer()
+        .relative()
+        .when(props.is_active, |el| {
+            // The row shell already paints selection. A narrow marker distinguishes keyboard focus.
+            el.child(
+                div()
+                    .absolute()
+                    .left(px(spx(props.ui_scale, 3.0)))
+                    .top(px(spx(props.ui_scale, 8.0)))
+                    .bottom(px(spx(props.ui_scale, 8.0)))
+                    .w(px(spx(props.ui_scale, 3.0)))
+                    .rounded_full()
+                    .bg(row_colors.main),
+            )
+        })
+        .when(props.is_drag_source, |el| el.opacity(0.55));
 
     if props.is_pin_drop_target {
         shell = shell.child(
@@ -153,7 +172,17 @@ pub(super) fn render_clip_row(
                     | SmartSubtype::Timestamp
             ));
 
-    let display_title = props.display_title.clone();
+    let mut display_title = props.display_title.clone();
+    if summary.kind == ClipKind::Image
+        && !has_alias
+        && !summary.has_derived_text()
+        && summary.match_snippet.is_none()
+    {
+        let suffix = format!(" · {}", crate::preview::format_bytes(summary.byte_size));
+        if display_title.ends_with(&suffix) {
+            display_title.truncate(display_title.len() - suffix.len());
+        }
+    }
     let is_sensitive_row = props.is_sensitive_row;
     let title_highlights = if props.mask_sensitive && is_sensitive_row {
         Vec::new()
@@ -188,11 +217,7 @@ pub(super) fn render_clip_row(
         None
     };
 
-    let title_px = if is_mono_title {
-        DsType::MONO_BODY_PX
-    } else {
-        DsType::BODY_PX
-    };
+    let title_px = 13.0;
     let title_lh = if is_mono_title {
         DsType::MONO_BODY_LH
     } else {
@@ -363,7 +388,7 @@ fn render_two_line_subtitle_row(
         tag_pills,
     } = content;
     let sub_font = damped_chrome_font_scale(font_scale);
-    let meta_px = fpx(ui_scale, sub_font, DsType::CAPTION_PX);
+    let meta_px = fpx(ui_scale, sub_font, 11.5);
     let meta_lh = fpx(ui_scale, sub_font, DsType::CAPTION_LH);
     let has_meta_body = !meta_body.is_empty();
     let has_rel_time = !rel_time.is_empty();
@@ -700,7 +725,7 @@ pub(super) fn render_clip_row_compact_single(
                         .flex_1()
                         .min_w_0()
                         .when(is_mono, |el| el.font_family(mono_font_family()))
-                        .text_size(px(fpx(ui_scale, props.font_scale, 10.8)))
+                        .text_size(px(fpx(ui_scale, props.font_scale, 12.0)))
                         .line_height(px(fpx(ui_scale, props.font_scale, 14.0)))
                         .font_weight(if props.is_active || props.is_multi_selected {
                             ui_weight_bold()
@@ -819,20 +844,10 @@ pub(super) fn render_list_empty_state(
     state: ListEmptyState<'_>,
     ui_scale: f32,
     palette: &ThemePalette,
-    vibrancy: bool,
 ) -> AnyElement {
-    let surface_bg = palette.bg_surface.opacity(if !vibrancy {
-        1.0
-    } else if palette.is_dark {
-        0.34
-    } else {
-        0.30
-    });
     if state.waiting_for_rows {
         return div()
             .size_full()
-            .rounded(px(spx(ui_scale, 10.0)))
-            .bg(surface_bg)
             .flex()
             .items_center()
             .justify_center()
@@ -859,8 +874,6 @@ pub(super) fn render_list_empty_state(
 
     div()
         .size_full()
-        .rounded(px(spx(ui_scale, 10.0)))
-        .bg(surface_bg)
         .px(px(spx(ui_scale, 14.0)))
         .flex()
         .flex_col()

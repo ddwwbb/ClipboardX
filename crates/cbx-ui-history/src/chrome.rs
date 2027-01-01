@@ -46,6 +46,7 @@ pub(super) struct PanelChromeCtx<'a> {
     pub(super) font_scale: f32,
     pub(super) left_list_width: f32,
     pub(super) body_gap: f32,
+    pub(super) right_width: f32,
     pub(super) pad_top: f32,
     pub(super) pad_bottom: f32,
     pub(super) body_px: f32,
@@ -77,8 +78,8 @@ impl HistoryPanel {
         let ui_scale = ctx.ui_scale;
         let has_update_badge = ctx.has_update_badge;
 
-        let bar_h = spx(ui_scale, 26.0);
-        let ctrl_r = bar_h * 0.5;
+        let bar_h = spx(ui_scale, crate::TOP_BAR_HEIGHT);
+        let button_size = spx(ui_scale, 28.0);
 
         let primary_is_cmd = primary_modifier_is_command();
 
@@ -90,8 +91,8 @@ impl HistoryPanel {
             primary_is_command: primary_is_cmd,
         };
         let btn_metrics = TopbarBtnMetrics {
-            box_sz: bar_h,
-            radius_px: ctrl_r,
+            box_sz: button_size,
+            radius_px: button_size * 0.5,
             ui_scale,
         };
 
@@ -114,75 +115,48 @@ impl HistoryPanel {
             cx,
         );
 
-        // Single-column slim top bar: Brand(26) + Search(flex_1) + [Toolbox][ExpandSidebar]
-        if slim_visual && !in_transition {
-            return div()
-                .w_full()
-                .h(px(bar_h))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap(px(spx(ui_scale, 6.0)))
-                .child(brand_pin_slot)
-                .child(search_box)
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(spx(ui_scale, 6.0)))
-                        .child(toolbox_btn)
-                        .child(compact_btn),
-                )
-                .into_any_element();
-        }
-
-        // Dual-pane aligned top bar: TopLeft(exact left_list_width) + gap(body_gap) + TopRight(flex_1)
-        let status_left: AnyElement =
-            self.render_top_left_status(ctx, &sync_ui, sync_has_error, cx);
-
-        let (settings_btn, close_btn) =
-            self.render_right_tool_buttons(ctx, btn_metrics, tooltip_ctx, has_update_badge, cx);
-
-        let dual_tools_4 = div()
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .gap(px(spx(ui_scale, 4.0)))
-            .child(toolbox_btn)
-            .child(compact_btn)
-            .child(settings_btn)
-            .child(close_btn);
-
+        // Keep the search editor and both adjacent controls in the same layout at every frame.
         let top_left = div()
             .w(px(ctx.left_list_width))
             .flex_shrink_0()
             .h(px(bar_h))
             .flex()
             .items_center()
-            .gap(px(spx(ui_scale, 6.0)))
+            .gap(px(spx(ui_scale, 4.0)))
             .child(brand_pin_slot)
-            .child(search_box);
+            .child(search_box)
+            .child(toolbox_btn)
+            .child(compact_btn);
 
+        let status_left = self.render_top_left_status(ctx, &sync_ui, sync_has_error, cx);
+        let (settings_btn, close_btn) =
+            self.render_right_tool_buttons(ctx, btn_metrics, tooltip_ctx, has_update_badge, cx);
         let top_right = div()
-            .flex_1()
-            .min_w_0()
+            .w(px(ctx.right_width))
+            .flex_shrink_0()
             .h(px(bar_h))
-            .pl(px(spx(ui_scale, 4.0)))
+            .pl(px(spx(ui_scale, 5.0)))
             .overflow_hidden()
             .when(in_transition, |el| el.opacity(extra_opacity))
             .flex()
             .items_center()
-            .justify_between()
-            .gap(px(spx(ui_scale, 6.0)))
-            .child(status_left)
-            .child(dual_tools_4);
+            .gap(px(spx(ui_scale, 3.0)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(status_left),
+            )
+            .child(settings_btn)
+            .child(close_btn);
 
         div()
             .w_full()
             .h(px(bar_h))
             .flex_shrink_0()
             .flex()
+            .overflow_hidden()
             .items_center()
             .gap(px(ctx.body_gap))
             .child(top_left)
@@ -198,15 +172,14 @@ impl HistoryPanel {
         let palette = ctx.palette;
         let ui_scale = ctx.ui_scale;
 
-        let track_h = spx(ui_scale, 26.0);
-        let track_pad = spx(ui_scale, 2.5);
-        let (active_pill_bg, active_pill_border, active_pill_ink) =
-            crate::shared_ui::active_nav_pill_colors(palette);
+        let header_h = spx(ui_scale, crate::FILTER_HEIGHT);
+        let btn_h = spx(ui_scale, 27.0);
+        let btn_r = spx(ui_scale, 8.0);
         let chrome_font = damped_chrome_font_scale(ctx.font_scale);
-        let font_sz = fpx(ui_scale, chrome_font, DsType::CAPTION_PX);
-        let line_h = fpx(ui_scale, chrome_font, DsType::CAPTION_LH);
+        let font_sz = fpx(ui_scale, chrome_font, 13.0);
+        let line_h = fpx(ui_scale, chrome_font, DsType::BODY_LH);
 
-        // Tokens stays last in keyboard navigation but sits outside the history selection track.
+        // Tokens stays last in keyboard navigation and renders as a key-icon button separated by a 1px hairline.
         let (history_tabs, show_tokens) = match FilterTab::visible_tabs(self.filter_policy()) {
             [history @ .., FilterTab::Tokens] => (history, true),
             tabs => (tabs, false),
@@ -217,36 +190,38 @@ impl HistoryPanel {
             self.tab_spring.velocity,
             history_tabs.len(),
         );
+        let active_colors = crate::shared_ui::filter_tab_colors(self.active_tab, palette);
 
-        let selected_pill = |left, width| {
+        let selected_pill = |left: f32, width: f32, bg: gpui_kit::Hsla| {
             div()
                 .absolute()
                 .top_0()
                 .bottom_0()
                 .left(relative(left))
                 .w(relative(width))
-                .rounded_full()
-                .bg(active_pill_bg)
-                .border_1()
-                .border_color(active_pill_border)
-                .shadow(palette.segmented_pill_shadows())
+                .rounded(px(btn_r))
+                .bg(bg)
         };
         let tab_button = |tab: FilterTab| {
             let active = self.active_tab == tab;
+            let colors = crate::shared_ui::filter_tab_colors(tab, palette);
             let label = cbx_config::t!(tab.i18n_key()).to_string();
             let ink = if active {
-                active_pill_ink
+                colors.ink
             } else {
                 palette.text_secondary
             };
+            let is_tokens_key = tab == FilterTab::Tokens;
             let button = div()
                 .id(SharedString::from(format!("tab-{}", tab.i18n_key())))
                 .debug_selector(move || format!("tab-{}", tab.i18n_key()))
                 .cursor_pointer()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .rounded_full()
+                .when(!is_tokens_key, |el| el.flex_1().min_w_0())
+                .when(is_tokens_key, |el| {
+                    el.w(px(spx(ui_scale, 28.0))).flex_shrink_0()
+                })
+                .h(px(btn_h))
+                .rounded(px(btn_r))
                 .overflow_hidden()
                 .flex()
                 .items_center()
@@ -257,10 +232,11 @@ impl HistoryPanel {
                 .font_weight(if active {
                     FontWeight::SEMIBOLD
                 } else {
-                    FontWeight::NORMAL
+                    FontWeight::MEDIUM
                 })
+                .when(is_tokens_key && active, |el| el.bg(colors.soft))
                 .when(!active, |el| {
-                    el.hover(|s| s.bg(palette.text_muted.opacity(0.09)))
+                    el.hover(move |s| s.bg(colors.hover).text_color(colors.ink))
                 })
                 .on_mouse_down(MouseButton::Left, |_, _, _| reset_blind_drag_click_guard())
                 .on_mouse_up(
@@ -278,15 +254,29 @@ impl HistoryPanel {
                         }
                     }),
                 );
-            // Keep narrow segments legible in locales with long labels.
-            if label.is_ascii() && label.len() > 5 {
+
+            if is_tokens_key {
+                attach_topbar_tooltip(
+                    button.child(cbx_ui_primitives::kit_icon(
+                        cbx_ui_primitives::KitIcon::KeyRound,
+                        spx(ui_scale, 14.0),
+                        ink,
+                    )),
+                    TopbarTooltipSpec {
+                        label,
+                        shortcut: None,
+                    },
+                    ui_scale,
+                    palette,
+                )
+            } else if label.is_ascii() && label.len() > 5 {
                 let icon = match tab {
                     FilterTab::Favorites => cbx_ui_primitives::KitIcon::Star,
-                    FilterTab::Accounts | FilterTab::Tokens => cbx_ui_primitives::KitIcon::KeyRound,
+                    FilterTab::Accounts => cbx_ui_primitives::KitIcon::KeyRound,
                     _ => return button.child(div().truncate().child(label)),
                 };
                 attach_topbar_tooltip(
-                    button.child(cbx_ui_primitives::kit_icon(icon, spx(ui_scale, 13.0), ink)),
+                    button.child(cbx_ui_primitives::kit_icon(icon, spx(ui_scale, 13.5), ink)),
                     TopbarTooltipSpec {
                         label,
                         shortcut: None,
@@ -298,52 +288,43 @@ impl HistoryPanel {
                 button.child(div().truncate().child(label))
             }
         };
+
         let history = div()
             .relative()
             .flex_1()
-            .flex_grow(history_tabs.len() as f32)
             .min_w_0()
-            .h_full()
+            .h(px(btn_h))
             .flex()
             .items_center()
-            .when(!tokens_active, |el| el.child(selected_pill(left, width)))
+            .when(!tokens_active, |el| {
+                el.child(selected_pill(left, width, active_colors.soft))
+            })
             .children(history_tabs.iter().copied().map(&tab_button));
 
         div()
             .w_full()
-            .h(px(track_h))
+            .h(px(header_h))
             .flex_shrink_0()
+            .px(px(spx(ui_scale, 5.0)))
+            .border_b_1()
+            .border_color(crate::shared_ui::card_header_hairline(palette))
             .flex()
             .items_center()
-            .rounded_full()
-            .bg(palette.bg_recessed)
-            .border_1()
-            .border_color(if palette.is_dark {
-                palette.text_primary.opacity(0.07)
-            } else {
-                palette.divider_subtle.opacity(0.55)
-            })
-            .p(px(track_pad))
             .child(history)
             .when(show_tokens, |row| {
                 row.child(
                     div()
                         .flex_shrink_0()
                         .w(px(1.0))
-                        .mx(px(spx(ui_scale, 3.0)))
-                        .h(px(spx(ui_scale, 11.0)))
-                        .bg(palette.text_muted.opacity(0.25)),
+                        .mx(px(spx(ui_scale, 5.0)))
+                        .h(px(spx(ui_scale, 14.0)))
+                        .bg(if palette.is_dark {
+                            palette.text_primary.opacity(0.16)
+                        } else {
+                            palette.divider_subtle.opacity(0.85)
+                        }),
                 )
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .flex()
-                        .when(tokens_active, |el| el.child(selected_pill(0., 1.)))
-                        .child(tab_button(FilterTab::Tokens)),
-                )
+                .child(tab_button(FilterTab::Tokens))
             })
             .into_any_element()
     }
@@ -705,7 +686,7 @@ fn settings_topbar_icon_btn(
                     on_click(ev, win, cx);
                 }
             })
-            .child(app_icon(AppIcon::Settings, ic_sz, palette.text_muted))
+            .child(app_icon(AppIcon::Settings, ic_sz, palette.text_secondary))
             .when(show_update_dot, |el| {
                 el.child(
                     div()

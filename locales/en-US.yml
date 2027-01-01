@@ -57,6 +57,7 @@ topbar:
   tooltip_settings_update: "Settings (Update Available)"
   tooltip_close_panel: "Hide Panel"
 footer:
+  navigate: "↑ ↓ Select"
   slim_hint: "Quick Paste · Right-Click Menu"
   dual_hint: "Quick Paste · Space Preview · Copy"
   dual_preview_hint: "Click to Preview · Double-Click to Paste"
@@ -75,6 +76,8 @@ footer:
   vault_encrypted: "Vault"
   paused: "Paused"
 preview:
+  panel_title: "Preview"
+  more_actions: "More actions"
   source_window: "Window"
   alias_placeholder: "Press F2 / Ctrl+M to add alias note..."
   alias_save: "Save"
@@ -111,7 +114,7 @@ preview:
   save_and_paste: "Save & Paste"
   idle_title: "Hover or click an item to preview"
   idle_hint: "Left-click to paste · Right-click for more"
-  idle_hint_dual_preview: "Click to preview · Double-click to paste · Right-click for more"
+  idle_hint_dual_preview: "Click to preview · Double-click to paste · Click … for more"
   image_loading: "Loading image..."
   original_unavailable: "Original preview unavailable. Save the image to open it."
   semantic_cron: "Cron Schedule"

@@ -90,8 +90,10 @@ pub fn compute_dual_pane_clean_popover_layout(
     let left = preferred_left.min(max_left).max(win_min_left);
 
     let dock_h = estimate_text_action_dock_height_unscaled(right_pane_width, scale);
-    // Base stack beneath the Action Dock: `pb 9 + footer 18 + outer_gap 7 + island_pb 12 = 46px`.
-    let bottom = spx(scale, 46.0 + dock_h + DUAL_CLEAN_POPOVER_DOCK_AIR_GAP);
+    let bottom = spx(
+        scale,
+        crate::DOCK_BOTTOM + dock_h + DUAL_CLEAN_POPOVER_DOCK_AIR_GAP,
+    );
 
     DualPaneCleanPopoverLayout {
         left,
@@ -875,7 +877,7 @@ mod tests {
         );
         let dock_h = estimate_text_action_dock_height_unscaled(right_w, 1.0);
         assert!(
-            layout.bottom >= 46.0 + dock_h + DUAL_CLEAN_POPOVER_DOCK_AIR_GAP - 0.1,
+            layout.bottom >= crate::DOCK_BOTTOM + dock_h + DUAL_CLEAN_POPOVER_DOCK_AIR_GAP - 0.1,
             "clean popover must float cleanly above the {dock_h}px Action Dock with 10px breathing room: {layout:?}"
         );
     }
@@ -908,7 +910,8 @@ mod tests {
                     );
                     let min_dock_top = spx(
                         scale,
-                        46.0 + estimate_text_action_dock_height_unscaled(right_w, scale),
+                        crate::DOCK_BOTTOM
+                            + estimate_text_action_dock_height_unscaled(right_w, scale),
                     );
                     assert!(
                         layout.bottom >= min_dock_top + spx(scale, 8.0),

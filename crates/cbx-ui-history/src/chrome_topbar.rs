@@ -124,12 +124,12 @@ impl HistoryPanel {
     ) -> AnyElement {
         let palette = ctx.palette;
         let ui_scale = ctx.ui_scale;
-        let bar_h = spx(ui_scale, 26.0);
+        let bar_h = spx(ui_scale, crate::TOP_BAR_HEIGHT);
         let search_pl = spx(ui_scale, 10.0);
         let search_pr = spx(ui_scale, 8.0);
         let search_gap = spx(ui_scale, 6.0);
-        let search_icon_sz = spx(ui_scale, 13.0);
-        let search_font_sz = spx(ui_scale, DsType::BODY_PX);
+        let search_icon_sz = spx(ui_scale, 16.0);
+        let search_font_sz = spx(ui_scale, 13.0);
         let search_line_h = spx(ui_scale, DsType::BODY_LH);
         let has_query = !self.search_query.trim().is_empty();
         let search_icon_fg = if has_query || ctx.search_focused {
@@ -245,7 +245,7 @@ impl HistoryPanel {
         let palette = ctx.palette;
         let ui_scale = ctx.ui_scale;
         let slim_visual = ctx.slim_visual;
-        let icon_sz = spx(ui_scale, 14.0);
+        let icon_sz = spx(ui_scale, 17.0);
         let q_snap = self.ports.paste().paste_queue_snapshot();
         let toolbox_has_active_tool = self.toolbox_popover_open
             || q_snap.capture_recording
@@ -312,7 +312,7 @@ impl HistoryPanel {
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
         let palette = ctx.palette;
-        let box_sz = spx(ctx.ui_scale, 26.);
+        let box_sz = spx(ctx.ui_scale, 28.);
         recessed_topbar_btn(
             "btn-compact",
             TopbarBtnMetrics {
@@ -328,8 +328,8 @@ impl HistoryPanel {
                 } else {
                     AppIcon::CollapseSidebar
                 },
-                spx(ctx.ui_scale, 14.0),
-                palette.text_muted,
+                spx(ctx.ui_scale, 17.0),
+                palette.text_secondary,
             ),
             resolve_topbar_tooltip_spec(TopbarIconButton::CompactToggle, tooltip_ctx),
             cx.listener(|this, _, window, cx| {
@@ -348,7 +348,7 @@ impl HistoryPanel {
     ) -> (AnyElement, AnyElement) {
         let palette = ctx.palette;
         let ui_scale = ctx.ui_scale;
-        let icon_sz = spx(ui_scale, 14.0);
+        let icon_sz = spx(ui_scale, 17.0);
         let settings_btn = settings_topbar_icon_btn(
             "btn-settings",
             btn_metrics,
@@ -372,7 +372,7 @@ impl HistoryPanel {
             btn_metrics,
             gpui_kit::transparent_black(),
             palette,
-            app_icon(AppIcon::Close, icon_sz, palette.text_muted),
+            app_icon(AppIcon::Close, icon_sz, palette.text_secondary),
             resolve_topbar_tooltip_spec(TopbarIconButton::ClosePanel, tooltip_ctx),
             cx.listener(|this, _, _, cx| {
                 this.request_hide_window(cx);
@@ -504,17 +504,6 @@ impl HistoryPanel {
     ) -> AnyElement {
         let palette = ctx.palette;
         let ui_scale = ctx.ui_scale;
-        let is_paused = ctx.is_paused;
-        let dot_bg = if is_paused {
-            palette.accent_amber
-        } else {
-            palette.accent_green
-        };
-        let status_text = if is_paused {
-            cbx_config::t!("footer.paused").to_string()
-        } else {
-            cbx_config::t!("topbar.listening_active").to_string()
-        };
         let active_group_name = self
             .active_group
             .and_then(|gid| self.groups.iter().find(|g| g.id == gid))
@@ -527,36 +516,10 @@ impl HistoryPanel {
             .min_w_0()
             .child(
                 div()
-                    .id("topbar-listening-status-pill")
-                    .debug_selector(|| "topbar-listening-status-pill".to_owned())
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap(px(spx(ui_scale, 5.0)))
-                    .flex_shrink_0()
-                    .hover(|s| s.opacity(0.82))
-                    .on_mouse_down(MouseButton::Left, |_, _, _| {
-                        reset_blind_drag_click_guard();
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if !was_blind_drag_consumed() {
-                            let _ = this.ports.capture().toggle_pause();
-                            cx.notify();
-                        }
-                    }))
-                    .child(div().size(px(spx(ui_scale, 6.0))).rounded_full().bg(dot_bg))
-                    .child(
-                        div()
-                            .text_size(px(spx(ui_scale, DsType::CAPTION_PX)))
-                            .line_height(px(spx(ui_scale, DsType::CAPTION_LH)))
-                            .font_weight(FontWeight::NORMAL)
-                            .text_color(if is_paused {
-                                palette.accent_amber_ink
-                            } else {
-                                palette.text_placeholder
-                            })
-                            .child(status_text),
-                    ),
+                    .text_size(px(spx(ui_scale, 13.0)))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.text_primary)
+                    .child(cbx_config::t!("preview.panel_title").to_string()),
             )
             .when(sync_ui.enabled_and_configured, |row| {
                 row.child(self.webdav_sync_chip(ctx, sync_ui, sync_has_error, cx))

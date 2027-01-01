@@ -1308,12 +1308,9 @@ fn counterexample_headless_narrow_dual_pane_dock_and_clean_popover_stay_within_b
         "preview-act-paste",
         "preview-act-paste-plain",
         "preview-act-clean",
-        "preview-act-pin-screen",
+        "preview-act-more",
         "preview-act-top-pin",
         "preview-act-favorite",
-        "preview-act-alias",
-        "preview-act-edit",
-        "preview-act-del",
     ];
     for selector in expected_dock_ids {
         let bounds = vcx.debug_bounds(selector);
@@ -1335,12 +1332,9 @@ fn counterexample_headless_narrow_dual_pane_dock_and_clean_popover_stay_within_b
         for sibling in [
             "preview-act-paste-plain",
             "preview-act-clean",
-            "preview-act-pin-screen",
+            "preview-act-more",
             "preview-act-top-pin",
             "preview-act-favorite",
-            "preview-act-alias",
-            "preview-act-edit",
-            "preview-act-del",
         ] {
             if let Some(sb) = vcx.debug_bounds(sibling) {
                 let delta = (f32::from(paste.size.height) - f32::from(sb.size.height)).abs();
@@ -1353,6 +1347,29 @@ fn counterexample_headless_narrow_dual_pane_dock_and_clean_popover_stay_within_b
             }
         }
     }
+    let overflow = [
+        "preview-act-pin-screen",
+        "preview-act-alias",
+        "preview-act-edit",
+        "preview-act-del",
+    ];
+    for selector in overflow {
+        assert!(vcx.debug_bounds(selector).is_none());
+    }
+    click_debug_selector(&mut vcx, "preview-act-more", Modifiers::none());
+    let card = vcx
+        .debug_bounds("preview-actions-card")
+        .expect("preview actions");
+    assert!(card.right() <= max_visible_right);
+    assert!(card.bottom() < paste_bounds.expect("paste").top());
+    for selector in overflow {
+        let b = vcx.debug_bounds(selector).expect("action in More menu");
+        assert!(b.left() >= card.left() && b.right() <= card.right());
+        assert!(b.top() >= card.top() && b.bottom() <= card.bottom());
+    }
+    vcx.simulate_keystrokes("escape");
+    redraw_headless(&mut vcx);
+    assert!(vcx.debug_bounds("preview-actions-card").is_none());
     click_debug_selector(&mut vcx, "preview-act-clean", Modifiers::none());
     let clean_card_bounds = vcx.debug_bounds("shared-text-clean-card");
     assert!(

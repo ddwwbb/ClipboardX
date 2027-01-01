@@ -904,18 +904,18 @@ mod macos_impl {
             true
         }
 
-        fn clip_panel_blur(&self, radius: f32, margin: f32) -> bool {
+        fn clip_panel_blur(
+            &self,
+            radius: f32,
+            clip: cbx_platform_shared::window_frame::PanelBlurClip,
+        ) -> bool {
             let _pool = AutoreleasePool::new();
             // SAFETY: only handle a live main window during a main-thread GPUI render.
             unsafe {
                 let Some(win) = resolve_role_window(WindowRole::Main) else {
                     return false;
                 };
-                crate::ffi::vibrancy::clip_main_window_blur(
-                    win,
-                    f64::from(radius),
-                    f64::from(margin),
-                )
+                crate::ffi::vibrancy::clip_main_window_blur(win, f64::from(radius), clip)
             }
         }
 

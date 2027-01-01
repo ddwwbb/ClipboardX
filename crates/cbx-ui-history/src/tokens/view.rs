@@ -375,7 +375,7 @@ impl HistoryPanel {
                         .flex_1()
                         .w_full()
                         .rounded(px(spx(scale, LayoutSpec::RIGHT_SURFACE_RADIUS)))
-                        .bg(p.bg_surface.opacity(0.65))
+                        .bg(crate::shared_ui::content_surface(p, chrome_ctx.vibrancy))
                         .border_1()
                         .border_color(neutral_hairline(p))
                         .flex()
@@ -640,7 +640,7 @@ impl HistoryPanel {
                         .flex_1()
                         .w_full()
                         .rounded(px(spx(scale, LayoutSpec::RIGHT_SURFACE_RADIUS)))
-                        .bg(p.bg_surface.opacity(0.65))
+                        .bg(crate::shared_ui::content_surface(p, chrome_ctx.vibrancy))
                         .border_1()
                         .border_color(neutral_hairline(p))
                         .flex()
@@ -700,18 +700,35 @@ impl HistoryPanel {
                     + chrome_ctx.body_gap
                     + spx(chrome_ctx.ui_scale, 244.0);
         let top_bar = self.render_token_top_bar(chrome_ctx, &btn_ctx, split, window, cx);
-        let mut left = div()
-            .flex()
-            .flex_col()
-            .h_full()
-            .min_h_0()
-            .overflow_hidden()
-            .when(split, |el| {
-                el.w(px(chrome_ctx.left_list_width)).flex_shrink_0()
-            })
-            .when(!split, |el| el.flex_1().min_w_0())
-            .gap(px(chrome_ctx.outer_gap))
-            .child(self.render_filter_strip(chrome_ctx, cx));
+        let filter_strip = self.render_filter_strip(chrome_ctx, cx);
+        let scale = chrome_ctx.ui_scale;
+        let wrap_left_card = |body: AnyElement| {
+            let card = crate::shared_ui::history_pane_surface(p, chrome_ctx.vibrancy, scale)
+                .debug_selector(|| "history-list-surface".to_owned())
+                .flex()
+                .flex_col()
+                .child(filter_strip)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .p(px(spx(scale, 4.0)))
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .child(body),
+                );
+            div()
+                .h_full()
+                .min_h_0()
+                .overflow_hidden()
+                .when(split, |el| {
+                    el.w(px(chrome_ctx.left_list_width)).flex_shrink_0()
+                })
+                .when(!split, |el| el.flex_1().min_w_0())
+                .child(card)
+        };
         let content = if split {
             let (list, detail) = if let Some(rows) = rows.as_deref()
                 && let Some(fields) = self.tokens.fields.as_ref()
@@ -721,7 +738,6 @@ impl HistoryPanel {
                 self.render_split_tokens(chrome_ctx, &btn_ctx, rows, &filter, cx)
             } else {
                 // Keep the navigation anchored while editing or adding a first account.
-                let scale = chrome_ctx.ui_scale;
                 let info = div()
                     .flex_1()
                     .min_h_0()
@@ -732,9 +748,9 @@ impl HistoryPanel {
                     .gap(px(spx(scale, 10.)))
                     .px(px(spx(scale, 16.)))
                     .child(crate::shared_ui::empty_artwork(
-                        KitIcon::User,
-                        p.accent_blue_soft,
-                        p.accent_blue_ink,
+                        KitIcon::KeyRound,
+                        crate::shared_ui::filter_tab_colors(FilterTab::Tokens, p).soft,
+                        crate::shared_ui::filter_tab_colors(FilterTab::Tokens, p).ink,
                         scale,
                         p,
                     ))
@@ -751,14 +767,13 @@ impl HistoryPanel {
                     self.render_token_content(chrome_ctx, &btn_ctx, rows.as_deref(), cx),
                 )
             };
-            left = left.child(list);
             div()
                 .flex_1()
                 .min_h_0()
                 .w_full()
                 .flex()
                 .gap(px(chrome_ctx.body_gap))
-                .child(left)
+                .child(wrap_left_card(list))
                 .child(
                     div()
                         .flex_1()
@@ -771,7 +786,7 @@ impl HistoryPanel {
                 )
                 .into_any_element()
         } else {
-            left.child(self.render_token_content(chrome_ctx, &btn_ctx, rows.as_deref(), cx))
+            wrap_left_card(self.render_token_content(chrome_ctx, &btn_ctx, rows.as_deref(), cx))
                 .into_any_element()
         };
         let footer = self.render_token_footer(chrome_ctx, row_count, split);
@@ -799,7 +814,7 @@ impl HistoryPanel {
             .border_color(crate::shared_ui::window_inner_hairline(p))
             .pt(px(chrome_ctx.pad_top))
             .pb(px(chrome_ctx.pad_bottom))
-            .px(px(chrome_ctx.body_px))
+            .px(px(chrome_ctx.body_px - 1.0))
             .font_family(ui_font_family())
             .text_color(p.text_primary)
             .flex()

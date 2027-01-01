@@ -953,14 +953,14 @@ impl SettingsView {
                                 let active = self.active_tab == tab;
                                 let show_dot = tab == SettingsTab::AboutUpdates && has_update_dot;
                                 let icon_color = if active {
-                                    palette.accent_blue
-                                } else {
-                                    palette.text_tertiary
-                                };
-                                let text_color = if active {
-                                    palette.accent_blue
+                                    palette.accent_blue_ink
                                 } else {
                                     palette.text_secondary
+                                };
+                                let text_color = if active {
+                                    palette.accent_blue_ink
+                                } else {
+                                    palette.text_primary
                                 };
                                 div()
                                     .id(SharedString::from(format!(
@@ -1107,7 +1107,7 @@ impl SettingsView {
                 div()
                     .text_size(px(spx(s, SettingsTypography::HINT_PX)))
                     .line_height(px(spx(s, SettingsTypography::HINT_LH)))
-                    .text_color(palette.text_tertiary)
+                    .text_color(palette.text_secondary)
                     .truncate()
                     .child(
                         cbx_config::t!(

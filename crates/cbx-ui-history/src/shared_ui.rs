@@ -1,51 +1,52 @@
 //! Shared floating modal shells, dismissible backdrops, and tonal action buttons reused
 //! across history dialogs, batch operations, context menus, and the LAN quick-drop modal.
 
-use cbx_domain::{BadgeTone, ClipKind, ClipSummary, ListItemStyle, SmartSubtype};
+use cbx_domain::{BadgeTone, ClipKind, ClipSummary, FilterTab, ListItemStyle, SmartSubtype};
 use cbx_shell_fsm::FocusTarget;
 use cbx_ui_primitives::{
-    ThemePalette, is_blind_dragging, reset_blind_drag_click_guard, spx, type_badge_tile,
+    ThemePalette, inter_font_family, is_blind_dragging, reset_blind_drag_click_guard, spx,
     was_blind_drag_consumed,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, FontWeight, Hsla, MouseButton, MouseDownEvent, ObjectFit,
-    SharedString, Stateful, Window, div, img, px,
+    Rgba, SharedString, Stateful, Window, div, img, px,
 };
 
 use cbx_ui_core::image_registry::CachedGpuImage;
 
 /// A single neutral wash keeps the backdrop visible without tinting the entire window.
 pub(super) fn panel_background(palette: &ThemePalette, vibrancy: bool) -> gpui_kit::Background {
-    let alpha = if !vibrancy {
-        1.0
-    } else if palette.is_dark {
-        0.32
-    } else {
-        0.26
-    };
-    palette.bg_window.opacity(alpha).into()
+    palette.frosted_window_bg(vibrancy).into()
 }
 
-/// Keep the preview and token forms on the same surface. Leave the outer shadow to the shell.
+/// Keep history panes and token forms on the same surface. Leave the outer shadow to the shell.
 pub(super) fn content_surface(palette: &ThemePalette, vibrancy: bool) -> Hsla {
-    let alpha = if !vibrancy {
-        1.0
-    } else if palette.is_dark {
-        0.38
-    } else {
-        0.44
-    };
-    palette.bg_surface.opacity(alpha)
+    palette.frosted_content_surface(vibrancy)
+}
+
+/// Paint the entire pane once, including the unused space below short lists.
+pub(super) fn history_pane_surface(palette: &ThemePalette, vibrancy: bool, ui_scale: f32) -> Div {
+    let radius = px(spx(ui_scale, cbx_domain::LayoutSpec::RIGHT_SURFACE_RADIUS));
+    div()
+        .relative()
+        .size_full()
+        .rounded(radius)
+        .bg(content_surface(palette, vibrancy))
+        .overflow_hidden()
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(radius)
+                .border_1()
+                .border_color(palette.frosted_surface_hairline()),
+        )
 }
 
 /// Crisp 1px perimeter hairline tailored for frosted light and obsidian dark window edges.
 pub(super) fn window_inner_hairline(palette: &ThemePalette) -> Hsla {
-    if palette.is_dark {
-        palette.text_primary.opacity(0.095)
-    } else {
-        palette.divider_subtle.opacity(0.68)
-    }
+    palette.frosted_window_hairline()
 }
 
 /// High-contrast solid pill colors for primary action buttons (`Paste` / `Copy`).
@@ -57,18 +58,181 @@ pub(super) fn high_contrast_cta_colors(palette: &ThemePalette) -> (Hsla, Hsla) {
     }
 }
 
-/// Raise the active segment without a second accent competing with the selected row.
-pub(super) fn active_nav_pill_colors(palette: &ThemePalette) -> (Hsla, Hsla, Hsla) {
-    let fill = if palette.is_dark {
-        palette.bg_selected
+/// Apple clear-fruit semantic color tuple shared across category tabs, list badges,
+/// selected rows, and right-pane type pills.
+#[derive(Clone, Copy)]
+pub(crate) struct CategoryToneColors {
+    pub(crate) main: Hsla,
+    pub(crate) ink: Hsla,
+    pub(crate) soft: Hsla,
+    pub(crate) hover: Hsla,
+}
+
+fn hsla_hex(hex: u32, alpha: f32) -> Hsla {
+    let r = ((hex >> 16) & 0xFF) as f32 / 255.0;
+    let g = ((hex >> 8) & 0xFF) as f32 / 255.0;
+    let b = (hex & 0xFF) as f32 / 255.0;
+    Rgba { r, g, b, a: alpha }.into()
+}
+
+fn tone_tuple(main: u32, ink: u32, soft_a: f32, hover_a: f32) -> CategoryToneColors {
+    CategoryToneColors {
+        main: hsla_hex(main, 1.0),
+        ink: hsla_hex(ink, 1.0),
+        soft: hsla_hex(main, soft_a),
+        hover: hsla_hex(main, hover_a),
+    }
+}
+
+/// Resolves the 7-slot Apple clear-fruit palette for a [`FilterTab`]:
+/// `All` neutral charcoal, `Favorites` yellow, `Text` blue, `Image` green,
+/// `Code` cyan/teal, `Files` orange, and `Tokens`/`Accounts` crimson.
+pub(crate) fn filter_tab_colors(tab: FilterTab, palette: &ThemePalette) -> CategoryToneColors {
+    if palette.is_dark {
+        match tab {
+            FilterTab::All => tone_tuple(0xCBD5E1, 0xF1F5F9, 0.15, 0.08),
+            FilterTab::Favorites => tone_tuple(0xFACC15, 0xFDE047, 0.19, 0.10),
+            FilterTab::Text => tone_tuple(0x38BDF8, 0x7DD3FC, 0.19, 0.10),
+            FilterTab::Image => tone_tuple(0x4ADE80, 0x86EFAC, 0.19, 0.10),
+            FilterTab::Code => tone_tuple(0x2DD4BF, 0x5EEAD4, 0.19, 0.10),
+            FilterTab::Files => tone_tuple(0xFB923C, 0xFDBA74, 0.20, 0.10),
+            FilterTab::Tokens | FilterTab::Accounts | FilterTab::Color => {
+                tone_tuple(0xFB7185, 0xFDA4AF, 0.20, 0.10)
+            }
+        }
     } else {
-        palette.bg_subcard
+        match tab {
+            FilterTab::All => tone_tuple(0x374151, 0x1F2937, 0.11, 0.06),
+            FilterTab::Favorites => tone_tuple(0xEAB308, 0xA16207, 0.18, 0.09),
+            FilterTab::Text => tone_tuple(0x007AFF, 0x005EC4, 0.13, 0.07),
+            FilterTab::Image => tone_tuple(0x22C55E, 0x15803D, 0.15, 0.08),
+            FilterTab::Code => tone_tuple(0x06B6D4, 0x0E7490, 0.15, 0.08),
+            FilterTab::Files => tone_tuple(0xF97316, 0xC2410C, 0.15, 0.08),
+            FilterTab::Tokens | FilterTab::Accounts | FilterTab::Color => {
+                tone_tuple(0xE11D48, 0xBE123C, 0.13, 0.07)
+            }
+        }
+    }
+}
+
+/// Maps any clipboard history row to the same category semantic color used by its filter tab.
+pub(crate) fn clip_row_colors(summary: &ClipSummary, palette: &ThemePalette) -> CategoryToneColors {
+    let tab = match summary.kind {
+        ClipKind::Image => FilterTab::Image,
+        ClipKind::Files => FilterTab::Files,
+        ClipKind::RichText => FilterTab::Text,
+        ClipKind::Text => match summary.subtype {
+            SmartSubtype::Code
+            | SmartSubtype::Json
+            | SmartSubtype::Jwt
+            | SmartSubtype::Base64
+            | SmartSubtype::Timestamp => FilterTab::Code,
+            SmartSubtype::Color => FilterTab::Color,
+            SmartSubtype::Url | SmartSubtype::Plain => FilterTab::Text,
+        },
     };
-    (
-        fill,
-        palette.text_primary.opacity(0.09),
-        palette.text_primary,
-    )
+    filter_tab_colors(tab, palette)
+}
+
+/// Deterministically assigns one of the 6 chromatic Apple clear-fruit slots to a token issuer.
+pub(crate) fn token_row_colors(issuer: &str, palette: &ThemePalette) -> CategoryToneColors {
+    const SLOTS: [FilterTab; 6] = [
+        FilterTab::Text,
+        FilterTab::Image,
+        FilterTab::Code,
+        FilterTab::Files,
+        FilterTab::Favorites,
+        FilterTab::Tokens,
+    ];
+    let lower = issuer.trim().to_ascii_lowercase();
+    let tab = if lower.contains("github") || lower.contains("gitlab") {
+        FilterTab::Code
+    } else if lower.contains("openai") || lower.contains("nvidia") {
+        FilterTab::Image
+    } else if lower.contains("google") || lower.contains("bitget") || lower.contains("microsoft") {
+        FilterTab::Text
+    } else if lower.contains("aliyun") || lower.contains("aws") || lower.contains("amazon") {
+        FilterTab::Favorites
+    } else if lower.contains("v2ex") || lower.contains("cloudflare") {
+        FilterTab::Files
+    } else {
+        let hash = lower.bytes().fold(0usize, |acc, b| {
+            acc.wrapping_mul(31).wrapping_add(usize::from(b))
+        });
+        SLOTS[hash % SLOTS.len()]
+    };
+    filter_tab_colors(tab, palette)
+}
+
+/// Splits a token label such as `"OpenAI: user@example.com"` into `(issuer, account)`.
+pub(crate) fn split_token_label(raw: &str) -> (&str, Option<&str>) {
+    let trimmed = raw.trim();
+    for sep in [':', '：'] {
+        if let Some((left, right)) = trimmed.split_once(sep) {
+            let issuer = left.trim();
+            let account = right.trim();
+            if !issuer.is_empty() && !account.is_empty() {
+                return (issuer, Some(account));
+            }
+        }
+    }
+    (trimmed, None)
+}
+
+/// Derives a crisp 1-2 character monogram for a token issuer badge.
+pub(crate) fn token_monogram(issuer: &str) -> String {
+    let trimmed = issuer.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("github") || lower.contains("gitlab") {
+        return "GH".to_owned();
+    }
+    if lower.contains("openai") {
+        return "OA".to_owned();
+    }
+    if lower.contains("google") {
+        return "G".to_owned();
+    }
+    if lower.contains("bitget") {
+        return "BG".to_owned();
+    }
+    if lower.contains("v2ex") {
+        return "V2".to_owned();
+    }
+    if lower.contains("aliyun") {
+        return "AL".to_owned();
+    }
+    let mut chars = trimmed.chars().filter(|c| c.is_alphanumeric());
+    let Some(first) = chars.next() else {
+        return "K".to_owned();
+    };
+    let f_up = first.to_uppercase().next().unwrap_or(first);
+    if first.is_ascii()
+        && let Some(second) = chars.next().filter(|c| c.is_ascii_alphanumeric())
+    {
+        return format!("{f_up}{}", second.to_ascii_uppercase());
+    }
+    f_up.to_string()
+}
+
+/// Formats 6- or 8-digit TOTP codes with a centered space (`"841 029"` / `"8410 2915"`).
+pub(crate) fn format_totp_digits(digits: &str) -> String {
+    let clean: String = digits.chars().filter(|c| !c.is_whitespace()).collect();
+    if clean.len() == 6 {
+        format!("{} {}", &clean[..3], &clean[3..])
+    } else if clean.len() == 8 {
+        format!("{} {}", &clean[..4], &clean[4..])
+    } else {
+        clean
+    }
+}
+
+/// Subtle 1px horizontal divider separating symmetrical 36px card headers from card bodies.
+pub(crate) fn card_header_hairline(palette: &ThemePalette) -> Hsla {
+    if palette.is_dark {
+        palette.text_primary.opacity(0.085)
+    } else {
+        palette.divider_subtle.opacity(0.55)
+    }
 }
 
 /// Two offset sheets give empty states the same silhouette at every UI scale.
@@ -139,8 +303,8 @@ pub(super) fn resolve_inline_micro_tag_tone(summary: &ClipSummary) -> BadgeTone 
     }
 }
 
-/// Renders the classic `26x26 r=7` leading visual anchor (image thumbnail, real color swatch, or
-/// colored semantic type tile) used when [`ListItemStyle::ClassicBadgeTwoLine`] is selected.
+/// Renders the classic `30x30 r=8` leading visual anchor (image thumbnail, real color swatch, or
+/// colored semantic type tile) aligned with the Apple clear-fruit category color system.
 pub(super) fn render_classic_clip_badge_anchor(
     summary: &ClipSummary,
     thumb: Option<CachedGpuImage>,
@@ -148,8 +312,25 @@ pub(super) fn render_classic_clip_badge_anchor(
     ui_scale: f32,
     palette: &ThemePalette,
 ) -> AnyElement {
-    let anchor_sz = spx(ui_scale, 26.0);
-    let anchor_r = spx(ui_scale, 7.0);
+    let anchor_sz = spx(ui_scale, 30.0);
+    let anchor_r = spx(ui_scale, 8.0);
+    let colors = clip_row_colors(summary, palette);
+    let make_tile = |label: &'static str| {
+        div()
+            .size(px(anchor_sz))
+            .rounded(px(anchor_r))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(colors.soft)
+            .font_family(inter_font_family())
+            .text_size(px(spx(ui_scale, 9.5)))
+            .font_weight(FontWeight::BOLD)
+            .text_color(colors.ink)
+            .child(label)
+            .into_any_element()
+    };
     if summary.kind == ClipKind::Image {
         if let Some(decoded) = thumb {
             div()
@@ -165,9 +346,8 @@ pub(super) fn render_classic_clip_badge_anchor(
                 )
                 .into_any_element()
         } else {
-            let (badge_label, badge_tone) = summary.type_badge();
-            type_badge_tile(badge_label, badge_tone, 26.0, 7.0, 9.5, ui_scale, palette)
-                .into_any_element()
+            let (badge_label, _) = summary.type_badge();
+            make_tile(badge_label)
         }
     } else if let Some(swatch) = color_swatch {
         div()
@@ -178,10 +358,24 @@ pub(super) fn render_classic_clip_badge_anchor(
             .border_1()
             .border_color(palette.divider_subtle)
             .into_any_element()
-    } else {
-        let (badge_label, badge_tone) = summary.type_badge();
-        type_badge_tile(badge_label, badge_tone, 26.0, 7.0, 9.5, ui_scale, palette)
+    } else if summary.subtype == SmartSubtype::Url {
+        div()
+            .size(px(anchor_sz))
+            .rounded(px(anchor_r))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(colors.soft)
+            .child(cbx_ui_primitives::app_icon(
+                cbx_ui_primitives::AppIcon::Link,
+                spx(ui_scale, 17.0),
+                colors.ink,
+            ))
             .into_any_element()
+    } else {
+        let (badge_label, _) = summary.type_badge();
+        make_tile(badge_label)
     }
 }
 
@@ -194,6 +388,7 @@ pub(super) enum ActiveOverlay {
     BatchGroup,
     ConfirmClear,
     ToolboxPopover,
+    PreviewActions,
     TextCleanPopover,
     GroupPopover,
     ExternalContextMenu,
@@ -219,6 +414,7 @@ impl ActiveOverlay {
             | Self::ContentEditor
             | Self::OrganizeEditor => Some(FocusTarget::ModalEditor),
             Self::ToolboxPopover
+            | Self::PreviewActions
             | Self::TextCleanPopover
             | Self::GroupPopover
             | Self::ExternalContextMenu => Some(FocusTarget::ContextPopover),
@@ -368,6 +564,7 @@ mod tests {
             Overlay::BatchGroup,
             Overlay::ConfirmClear,
             Overlay::ToolboxPopover,
+            Overlay::PreviewActions,
             Overlay::TextCleanPopover,
             Overlay::GroupPopover,
             Overlay::ExternalContextMenu,

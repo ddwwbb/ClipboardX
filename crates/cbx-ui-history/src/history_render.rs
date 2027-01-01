@@ -62,11 +62,13 @@ struct HistoryOverlays {
 }
 
 /// Elements and layout inputs needed to assemble the left list column.
-struct LeftColumnContent {
+struct LeftColumnContent<'a> {
+    palette: &'a ThemePalette,
+    vibrancy: bool,
+    ui_scale: f32,
     drawer_layout: Option<DrawerLayoutMetrics>,
     show_right: bool,
     left_list_width: f32,
-    outer_gap: f32,
     filter_strip: AnyElement,
     quick_tag_strip: Option<AnyElement>,
     batch_header_strip: Option<AnyElement>,
@@ -80,13 +82,27 @@ impl Render for HistoryPanel {
         let display_scale = window.scale_factor().max(0.5);
         self.last_display_scale = display_scale;
         self.hover_deadzone.set_display_scale(display_scale);
-        let palette = self.palette.clone();
         let cfg = self.ports.config().snapshot_config();
+        let palette = self.palette.clone();
         let ui_scale = cfg.ui_scale_factor();
         if self.active_tab == FilterTab::Tokens && !cfg.portable.tokens_enabled {
             self.switch_filter_tab(FilterTab::All, cx);
         }
         let drawer = self.compute_history_drawer_layout(&cfg, ui_scale);
+        if let Some(id) = self.preview_actions_id
+            && (self.is_slim
+                || drawer.is_accounts
+                || self.active_tab == FilterTab::Tokens
+                || self.is_dual_batch_mode()
+                || !self.is_query_settled_for_activation()
+                || self
+                    .selected_item
+                    .as_ref()
+                    .is_none_or(|item| item.summary.id != id))
+        {
+            self.preview_actions_id = None;
+            self.sync_focus_stack();
+        }
         if drawer.is_accounts {
             self.ensure_vault_inputs(window, cx);
         } else {
@@ -170,6 +186,7 @@ impl Render for HistoryPanel {
                 .drawer_layout
                 .map_or(drawer.left_list_width, |l| l.left_w),
             body_gap: layout.body_gap,
+            right_width: layout.right_pane_width,
             pad_top: layout.pad_top,
             pad_bottom: layout.pad_bottom,
             body_px: layout.body_px,
@@ -207,7 +224,7 @@ impl Render for HistoryPanel {
             .border_color(crate::shared_ui::window_inner_hairline(&palette))
             .pt(px(layout.pad_top))
             .pb(px(layout.pad_bottom))
-            .px(px(layout.body_px))
+            .px(px(layout.body_px - 1.0))
             .font_family(ui_font_family())
             .text_color(palette.text_primary)
             .flex()
@@ -224,10 +241,12 @@ impl Render for HistoryPanel {
                     .flex()
                     .gap(px(layout.body_gap))
                     .child(render_left_list_column(LeftColumnContent {
+                        palette: &palette,
+                        vibrancy: chrome.vibrancy,
+                        ui_scale,
                         drawer_layout: drawer.drawer_layout,
                         show_right: layout.show_right,
                         left_list_width: drawer.left_list_width,
-                        outer_gap: layout.outer_gap,
                         filter_strip: strips.filter_strip,
                         quick_tag_strip: strips.quick_tag_strip,
                         batch_header_strip: strips.batch_header_strip,
@@ -252,6 +271,9 @@ impl Render for HistoryPanel {
             .when_some(overlays.toolbox_popover_overlay, |el, overlay| {
                 el.child(overlay)
             })
+            .when_some(self.preview_actions_id, |el, id| {
+                el.child(self.render_preview_actions(id, &chrome, cx))
+            })
             .when_some(overlays.text_clean_popover_overlay, |el, overlay| {
                 el.child(overlay)
             })
@@ -260,6 +282,136 @@ impl Render for HistoryPanel {
 }
 
 impl HistoryPanel {
+    fn render_preview_actions(
+        &self,
+        id: ClipItemId,
+        chrome: &PanelChromeCtx<'_>,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        use cbx_ui_primitives::{
+            AppIcon, KitIcon, app_icon, kit_icon, reset_blind_drag_click_guard,
+            was_blind_drag_consumed,
+        };
+        let palette = chrome.palette;
+        let scale = chrome.ui_scale;
+        let ink = palette.text_secondary;
+        let icon = spx(scale, 15.0);
+        let editable = self.selected_item.as_ref().is_some_and(|item| {
+            matches!(item.summary.kind, ClipKind::Text | ClipKind::RichText)
+                && item.summary.subtype != SmartSubtype::Color
+        });
+        let mut card = div()
+            .id("preview-actions-card")
+            .debug_selector(|| "preview-actions-card".to_owned())
+            .occlude()
+            .absolute()
+            .right(px(spx(scale, 24.0)))
+            .bottom(px(spx(
+                scale,
+                DOCK_BOTTOM
+                    + crate::preview::estimate_text_action_dock_height_unscaled(
+                        chrome.right_width,
+                        scale,
+                    )
+                    + 10.0,
+            )))
+            .w(px(spx(scale, 184.0)))
+            .rounded(px(spx(scale, 11.0)))
+            .bg(palette.bg_surface)
+            .shadow(palette.popover_shadows())
+            .p(px(spx(scale, 5.0)))
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
+
+        type Action =
+            fn(&mut HistoryPanel, ClipItemId, &mut Window, &mut Context<'_, HistoryPanel>);
+        let entries: [(_, _, _, _, Action); 4] = [
+            (
+                "preview-act-pin-screen",
+                cbx_config::t!("context_menu.pin_to_screen"),
+                app_icon(AppIcon::PinScreen, icon, ink),
+                ink,
+                |panel, id, _, _| (panel.on_request)(PanelRequest::PinToScreen(id)),
+            ),
+            (
+                "preview-act-alias",
+                cbx_config::t!("context_menu.organize_item"),
+                kit_icon(KitIcon::Folder, icon, ink),
+                ink,
+                |panel, _, window, cx| panel.begin_alias_edit(window, cx),
+            ),
+            (
+                "preview-act-edit",
+                cbx_config::t!("context_menu.edit_content"),
+                app_icon(AppIcon::Edit, icon, ink),
+                ink,
+                |panel, _, window, cx| panel.begin_content_edit(window, cx),
+            ),
+            (
+                "preview-act-del",
+                cbx_config::t!("context_menu.delete"),
+                kit_icon(KitIcon::Trash, icon, palette.accent_red_ink),
+                palette.accent_red_ink,
+                |panel, id, _, cx| panel.delete_clip_with_undo(id, cx),
+            ),
+        ];
+        for (selector, label, glyph, color, action) in entries {
+            if selector == "preview-act-edit" && !editable {
+                continue;
+            }
+            card = card.child(
+                div()
+                    .id(selector)
+                    .debug_selector(move || selector.to_owned())
+                    .cursor_pointer()
+                    .rounded(px(spx(scale, 7.0)))
+                    .h(px(spx(scale, 30.0)))
+                    .flex()
+                    .items_center()
+                    .gap(px(spx(scale, 9.0)))
+                    .px(px(spx(scale, 9.0)))
+                    .text_size(px(spx(scale, 12.0)))
+                    .text_color(color)
+                    .hover(|s| s.bg(palette.bg_hover))
+                    .on_mouse_down(MouseButton::Left, |_, _, _| reset_blind_drag_click_guard())
+                    .on_click(cx.listener(move |panel, _, window, cx| {
+                        if was_blind_drag_consumed() || panel.preview_actions_id != Some(id) {
+                            return;
+                        }
+                        panel.preview_actions_id = None;
+                        panel.sync_focus_stack();
+                        if panel.is_query_settled_for_activation()
+                            && panel
+                                .selected_item
+                                .as_ref()
+                                .is_some_and(|item| item.summary.id == id)
+                        {
+                            action(panel, id, window, cx);
+                        }
+                        cx.notify();
+                    }))
+                    .child(glyph)
+                    .child(label.into_owned()),
+            );
+        }
+        let dismiss = |panel: &mut Self,
+                       _: &gpui_kit::MouseDownEvent,
+                       _: &mut Window,
+                       cx: &mut Context<'_, Self>| {
+            panel.preview_actions_id = None;
+            panel.sync_focus_stack();
+            cx.notify();
+        };
+        crate::shared_ui::dismissible_popover_backdrop(
+            "preview-actions-backdrop",
+            card,
+            cx.listener(dismiss),
+            cx.listener(dismiss),
+        )
+    }
+
     /// Runs per-frame GPU, spring, preview textarea, toast, and locked-vault synchronization.
     fn prepare_history_render(
         &mut self,
@@ -409,20 +561,18 @@ impl HistoryPanel {
         let show_slim_locked_vault =
             !show_right && drawer.slim_visual && drawer.is_accounts && !vault_unlocked;
 
-        let pad_top = drawer.drawer_layout.map_or(
-            spx(ui_scale, if drawer.slim_visual { 9.0 } else { 10.0 }),
-            |l| l.pad_top,
-        );
+        let pad_top = drawer
+            .drawer_layout
+            .map_or(spx(ui_scale, PANEL_TOP), |l| l.pad_top);
         let pad_bottom = drawer
             .drawer_layout
             .map_or(spx(ui_scale, 9.0), |l| l.pad_bottom);
         let body_px = drawer
             .drawer_layout
             .map_or(spx(ui_scale, 10.0), |l| l.body_px);
-        let outer_gap = drawer.drawer_layout.map_or(
-            spx(ui_scale, if drawer.slim_visual { 6.0 } else { 7.0 }),
-            |l| l.outer_gap,
-        );
+        let outer_gap = drawer
+            .drawer_layout
+            .map_or(spx(ui_scale, PANEL_GAP), |l| l.outer_gap);
         let body_gap = drawer.drawer_layout.map_or(
             if show_right {
                 spx(ui_scale, cbx_domain::LayoutSpec::DUAL_COLUMN_GAP)
@@ -624,12 +774,14 @@ fn row_icon_drag_listener(cx: &mut Context<'_, HistoryPanel>) -> impl IntoElemen
     .size(px(0.0))
 }
 
-fn render_left_list_column(content: LeftColumnContent) -> AnyElement {
+fn render_left_list_column(content: LeftColumnContent<'_>) -> AnyElement {
     let LeftColumnContent {
+        palette,
+        vibrancy,
+        ui_scale,
         drawer_layout,
         show_right,
         left_list_width,
-        outer_gap,
         filter_strip,
         quick_tag_strip,
         batch_header_strip,
@@ -637,6 +789,52 @@ fn render_left_list_column(content: LeftColumnContent) -> AnyElement {
         update_banner,
         list_body,
     } = content;
+    let card = crate::shared_ui::history_pane_surface(palette, vibrancy, ui_scale)
+        .debug_selector(|| "history-list-surface".to_owned())
+        .flex()
+        .flex_col()
+        .child(filter_strip)
+        .when_some(quick_tag_strip, |el, strip| {
+            el.child(
+                div()
+                    .px(px(spx(ui_scale, 4.0)))
+                    .pt(px(spx(ui_scale, 4.0)))
+                    .child(strip),
+            )
+        })
+        .when_some(batch_header_strip, |el, strip| {
+            el.child(
+                div()
+                    .px(px(spx(ui_scale, 4.0)))
+                    .pt(px(spx(ui_scale, 4.0)))
+                    .child(strip),
+            )
+        })
+        .when_some(paste_queue_banner, |el, banner| {
+            el.child(
+                div()
+                    .px(px(spx(ui_scale, 4.0)))
+                    .pt(px(spx(ui_scale, 4.0)))
+                    .child(banner),
+            )
+        })
+        .when_some(update_banner, |el, banner| {
+            el.child(
+                div()
+                    .px(px(spx(ui_scale, 4.0)))
+                    .pt(px(spx(ui_scale, 4.0)))
+                    .child(banner),
+            )
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .p(px(spx(ui_scale, 4.0)))
+                .overflow_hidden()
+                .child(list_body),
+        );
     div()
         .when_some(drawer_layout, |el, layout| {
             el.w(px(layout.left_w)).flex_shrink_0()
@@ -648,23 +846,8 @@ fn render_left_list_column(content: LeftColumnContent) -> AnyElement {
             el.flex_1().min_w_0()
         })
         .h_full()
-        .flex()
-        .flex_col()
-        .gap(px(outer_gap))
         .overflow_hidden()
-        .child(filter_strip)
-        .when_some(quick_tag_strip, |el, strip| el.child(strip))
-        .when_some(batch_header_strip, |el, strip| el.child(strip))
-        .when_some(paste_queue_banner, |el, banner| el.child(banner))
-        .when_some(update_banner, |el, banner| el.child(banner))
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .overflow_hidden()
-                .child(list_body),
-        )
+        .child(card)
         .into_any_element()
 }
 

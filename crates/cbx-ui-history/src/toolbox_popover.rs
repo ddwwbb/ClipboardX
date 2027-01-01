@@ -126,8 +126,13 @@ impl HistoryPanel {
             .debug_selector(|| "history-toolbox-popover-card".to_owned())
             .occlude()
             .absolute()
-            .top(px(spx(ui_scale, 40.0)))
-            .right(px(spx(ui_scale, 10.0)))
+            .top(px(spx(
+                ui_scale,
+                crate::PANEL_TOP + crate::TOP_BAR_HEIGHT + 4.0,
+            )))
+            .left(px(
+                (cfg.scaled_left_list_width() - spx(ui_scale, 194.0)).max(spx(ui_scale, 10.0))
+            ))
             .w(px(spx(ui_scale, 204.0)))
             .rounded(px(spx(ui_scale, DsRadius::PANEL)))
             .bg(palette.bg_window)
@@ -155,8 +160,10 @@ impl HistoryPanel {
                 Animation::new(std::time::Duration::from_millis(150))
                     .with_easing(cbx_ui_primitives::ease_out_expo_cubic),
                 move |card, t| {
-                    card.opacity(0.40 + 0.60 * t)
-                        .top(px(spx(ui_scale, 40.0) - (1.0 - t) * spx(ui_scale, 5.0)))
+                    card.opacity(0.40 + 0.60 * t).top(px(spx(
+                        ui_scale,
+                        crate::PANEL_TOP + crate::TOP_BAR_HEIGHT + 4.0,
+                    ) - (1.0 - t) * spx(ui_scale, 5.0)))
                 },
             )
             .into_any_element()

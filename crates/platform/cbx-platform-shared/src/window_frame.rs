@@ -7,6 +7,20 @@ use cbx_domain::{ScreenPoint, ScreenRect, WindowResizeEdge, WindowRole};
 
 use crate::window_identity::NativeWindowHandle;
 
+/// Native backdrop geometry in logical points, measured from the content's top left.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PanelBlurClip {
+    /// Follow native resizes while excluding the custom shadow.
+    Window { margin: f32 },
+    /// Follow the visible shell inside a temporarily oversized window.
+    Drawer {
+        left: f32,
+        top: f32,
+        width: f32,
+        height: f32,
+    },
+}
+
 /// Platform backend contract for main floating panel and pin-sticker native window chrome.
 ///
 /// Compositors without client-driven global placement (such as native Wayland) inherit the
@@ -113,7 +127,7 @@ pub trait WindowFrameBackend: Send + Sync {
     }
 
     /// Inset and round the toolkit-owned backdrop in logical points.
-    fn clip_panel_blur(&self, _radius: f32, _margin: f32) -> bool {
+    fn clip_panel_blur(&self, _radius: f32, _clip: PanelBlurClip) -> bool {
         false
     }
 

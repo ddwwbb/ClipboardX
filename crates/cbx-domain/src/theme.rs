@@ -537,26 +537,26 @@ impl ThemeTokens {
 
 /// Atelier Light.
 pub const MINIMAL_LIGHT_TOKENS: ThemeTokens = ThemeTokens {
-    bg_window: RgbColor::from_hex(0xF6F2EA),
-    bg_surface: RgbColor::from_hex(0xFFFDF8),
-    bg_subcard: RgbColor::from_hex(0xEFE9DD),
-    bg_recessed: RgbColor::from_hex(0xE7DFD1),
-    bg_control_secondary: RgbColor::from_hex(0xEAE3D6),
-    bg_hover: RgbColor::from_hex(0xEFF2F2),
-    bg_selected: RgbColor::from_hex(0xDCE9F4),
+    bg_window: RgbColor::from_hex(0xF7F6F1),
+    bg_surface: RgbColor::from_hex(0xFFFEFA),
+    bg_subcard: RgbColor::from_hex(0xFFFFFF),
+    bg_recessed: RgbColor::from_hex(0xF0F2F3),
+    bg_control_secondary: RgbColor::from_hex(0xE8EDF1),
+    bg_hover: RgbColor::from_hex(0xEFF3F6),
+    bg_selected: RgbColor::from_hex(0xDCECFF),
     bg_selected_keycap: RgbColor::from_hex(0xB2CCE1),
     bg_keycap: RgbColor::from_hex(0xEAE8E3),
     divider_subtle: RgbColor::from_hex(0xD1CEC7),
     toggle_off: RgbColor::from_hex(0xBCB8B2),
     scrollbar_track: RgbColor::from_hex(0xE7DFD1),
     scrollbar_thumb: RgbColor::from_hex(0xABA7A1),
-    text_primary: RgbColor::from_hex(0x1F1D1A),
-    text_secondary: RgbColor::from_hex(0x544E46),
-    text_tertiary: RgbColor::from_hex(0x615A51),
-    text_muted: RgbColor::from_hex(0x6A6258),
-    text_placeholder: RgbColor::from_hex(0x888178),
-    accent_blue: RgbColor::from_hex(0x1B669C),
-    accent_blue_soft: RgbColor::from_hex(0xDCE9F4),
+    text_primary: RgbColor::from_hex(0x192632),
+    text_secondary: RgbColor::from_hex(0x283E51),
+    text_tertiary: RgbColor::from_hex(0x455564),
+    text_muted: RgbColor::from_hex(0x455564),
+    text_placeholder: RgbColor::from_hex(0x455564),
+    accent_blue: RgbColor::from_hex(0x095CA9),
+    accent_blue_soft: RgbColor::from_hex(0xDCECFF),
     accent_blue_ink: RgbColor::from_hex(0x14507D),
     accent_green: RgbColor::from_hex(0x26704C),
     accent_green_soft: RgbColor::from_hex(0xDEE3D8),
@@ -577,26 +577,26 @@ pub const MINIMAL_LIGHT_TOKENS: ThemeTokens = ThemeTokens {
 
 /// Atelier Dark.
 pub const ONE_DARK_TOKENS: ThemeTokens = ThemeTokens {
-    bg_window: RgbColor::from_hex(0x171614),
-    bg_surface: RgbColor::from_hex(0x201E1B),
-    bg_subcard: RgbColor::from_hex(0x282521),
-    bg_recessed: RgbColor::from_hex(0x12110F),
-    bg_control_secondary: RgbColor::from_hex(0x302C27),
-    bg_hover: RgbColor::from_hex(0x283035),
-    bg_selected: RgbColor::from_hex(0x1D3142),
+    bg_window: RgbColor::from_hex(0x1A2028),
+    bg_surface: RgbColor::from_hex(0x2C3540),
+    bg_subcard: RgbColor::from_hex(0x222C37),
+    bg_recessed: RgbColor::from_hex(0x333F4E),
+    bg_control_secondary: RgbColor::from_hex(0x384452),
+    bg_hover: RgbColor::from_hex(0x354251),
+    bg_selected: RgbColor::from_hex(0x224368),
     bg_selected_keycap: RgbColor::from_hex(0x2A4B66),
     bg_keycap: RgbColor::from_hex(0x34322E),
     divider_subtle: RgbColor::from_hex(0x3C3B37),
     toggle_off: RgbColor::from_hex(0x52504C),
     scrollbar_track: RgbColor::from_hex(0x12110F),
     scrollbar_thumb: RgbColor::from_hex(0x64615C),
-    text_primary: RgbColor::from_hex(0xF3EDE3),
-    text_secondary: RgbColor::from_hex(0xBDB4A6),
-    text_tertiary: RgbColor::from_hex(0xADA497),
-    text_muted: RgbColor::from_hex(0xA39A8D),
-    text_placeholder: RgbColor::from_hex(0x898176),
-    accent_blue: RgbColor::from_hex(0x5AA9E6),
-    accent_blue_soft: RgbColor::from_hex(0x1D3142),
+    text_primary: RgbColor::from_hex(0xF4F7FB),
+    text_secondary: RgbColor::from_hex(0xE2EAF4),
+    text_tertiary: RgbColor::from_hex(0xC3CFDE),
+    text_muted: RgbColor::from_hex(0xC3CFDE),
+    text_placeholder: RgbColor::from_hex(0xC3CFDE),
+    accent_blue: RgbColor::from_hex(0x9ECEFF),
+    accent_blue_soft: RgbColor::from_hex(0x224368),
     accent_blue_ink: RgbColor::from_hex(0x86C5F4),
     accent_green: RgbColor::from_hex(0x62C08D),
     accent_green_soft: RgbColor::from_hex(0x25362B),
@@ -804,6 +804,22 @@ mod tests {
             ] {
                 let ratio = ink.contrast_ratio(bg);
                 assert!(ratio >= 4.5, "{id:?}: {ink:?} on {bg:?} = {ratio}");
+            }
+        }
+    }
+
+    #[test]
+    fn history_text_remains_legible_over_extreme_desktop_colors() {
+        for (tokens, wallpaper, opacity) in [
+            (MINIMAL_LIGHT_TOKENS, RgbColor::from_hex(0), 0.88),
+            (ONE_DARK_TOKENS, RgbColor::from_hex(0xffffff), 0.90),
+        ] {
+            let shell = wallpaper.mix(tokens.bg_window, opacity);
+            let pane = shell.mix(tokens.bg_surface, 0.64);
+            for surface in [shell, pane, tokens.bg_hover, tokens.bg_selected] {
+                assert!(tokens.text_primary.contrast_ratio(surface) >= 7.0);
+                assert!(tokens.text_muted.contrast_ratio(surface) >= 4.5);
+                assert!(tokens.text_secondary.contrast_ratio(surface) >= 3.0);
             }
         }
     }

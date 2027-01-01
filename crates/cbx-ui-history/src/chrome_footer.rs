@@ -45,6 +45,16 @@ impl HistoryPanel {
         let is_accounts = ctx.is_accounts;
         let vault_unlocked = ctx.vault_unlocked;
         let is_paused = ctx.is_paused;
+        let dot_bg = if is_paused {
+            palette.accent_amber
+        } else {
+            palette.accent_green
+        };
+        let status_text = if is_paused {
+            cbx_config::t!("footer.paused").to_string()
+        } else {
+            cbx_config::t!("topbar.listening_active").to_string()
+        };
         let ui_scale = ctx.ui_scale;
         let use_cmd = primary_modifier_is_command();
 
@@ -55,7 +65,7 @@ impl HistoryPanel {
                 cbx_config::t!("multi_select.selected_count", count = sel_n),
                 cbx_config::t!("multi_select.footer_hint")
             )
-        } else if is_paused {
+        } else if is_paused && is_accounts {
             format!("{count_text} · {}", cbx_config::t!("footer.paused"))
         } else if let Some(gid) = self.active_group
             && let Some(group) = self.groups.iter().find(|g| g.id == gid)
@@ -96,107 +106,169 @@ impl HistoryPanel {
             cbx_config::t!("footer.dual_hint").to_string()
         };
 
-        let has_active_group_filter = !is_paused && self.active_group.is_some();
+        let has_active_group_filter = self.active_group.is_some();
+        let status = div()
+            .w(px(ctx.left_list_width - spx(ui_scale, 5.0)))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(spx(ui_scale, 6.0)))
+            .overflow_hidden()
+            .text_size(px(spx(ui_scale, 11.5)))
+            .text_color(palette.text_muted)
+            .child(
+                div()
+                    .id("topbar-listening-status-pill")
+                    .debug_selector(|| "topbar-listening-status-pill".to_owned())
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(spx(ui_scale, 5.0)))
+                    .flex_shrink_0()
+                    .hover(|s| s.bg(palette.bg_hover))
+                    .on_mouse_down(MouseButton::Left, |_, _, _| {
+                        reset_blind_drag_click_guard();
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if !was_blind_drag_consumed() {
+                            let _ = this.ports.capture().toggle_pause();
+                            cx.notify();
+                        }
+                    }))
+                    .child(div().size(px(spx(ui_scale, 6.0))).rounded_full().bg(dot_bg))
+                    .child(
+                        div()
+                            .text_size(px(spx(ui_scale, 11.5)))
+                            .line_height(px(spx(ui_scale, DsType::CAPTION_LH)))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(if is_paused && is_accounts {
+                                palette.accent_amber_ink
+                            } else {
+                                palette.text_secondary
+                            })
+                            .child(status_text),
+                    ),
+            )
+            .child(div().truncate().min_w_0().child(count_text))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .child(cbx_config::t!("footer.navigate").to_string()),
+            );
 
         div()
             .id("history-footer-drag")
             .w_full()
-            .h(px(spx(ui_scale, 18.0)))
-            .pl(px(spx(ui_scale, 10.0)))
+            .h(px(spx(ui_scale, crate::FOOTER_HEIGHT)))
+            .pl(px(spx(ui_scale, 5.0)))
             .pr(px(spx(ui_scale, 8.0)))
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_between()
             .gap(px(spx(ui_scale, 6.0)))
-            .child(
-                div()
-                    .id("footer-status-pill")
-                    .when(is_paused || has_active_group_filter, |el| {
-                        el.cursor_pointer()
-                    })
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(spx(ui_scale, 5.0)))
-                    .on_mouse_down(MouseButton::Left, |_, _, _| {
-                        reset_blind_drag_click_guard();
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if was_blind_drag_consumed() {
-                            return;
-                        }
-                        if is_paused {
-                            let _ = this.ports.capture().toggle_pause();
-                            cx.notify();
-                        } else if has_active_group_filter {
-                            this.toggle_group_popover(window, cx);
-                        }
-                    }))
-                    .when(is_paused, |el| {
-                        el.child(
-                            div()
-                                .size(px(spx(ui_scale, 6.0)))
-                                .rounded_full()
-                                .bg(palette.accent_amber)
-                                .flex_shrink_0(),
+            .overflow_hidden()
+            .when(!is_accounts, |row| row.child(status))
+            .when(is_accounts || ctx.drawer_open > 0.01, |row| {
+                row.child(
+                    div()
+                        .id("footer-status-pill")
+                        .when(ctx.in_drawer_transition && !is_accounts, |el| {
+                            el.opacity(ctx.extra_chrome_opacity)
+                        })
+                        .when(
+                            (is_paused && is_accounts) || has_active_group_filter,
+                            |el| el.cursor_pointer(),
                         )
-                    })
-                    .when(!is_paused && is_accounts && vault_unlocked, |el| {
-                        el.child(app_icon(
-                            AppIcon::Lock,
-                            spx(ui_scale, 10.0),
-                            palette.accent_green_ink,
-                        ))
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(fpx(
-                                ui_scale,
-                                damped_chrome_font_scale(ctx.font_scale),
-                                DsType::CAPTION_PX,
-                            )))
-                            .line_height(px(fpx(
-                                ui_scale,
-                                damped_chrome_font_scale(ctx.font_scale),
-                                DsType::CAPTION_LH,
-                            )))
-                            .font_weight(FontWeight::NORMAL)
-                            .text_color(if is_paused {
-                                palette.accent_amber_ink
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(spx(ui_scale, 5.0)))
+                        .on_mouse_down(MouseButton::Left, |_, _, _| {
+                            reset_blind_drag_click_guard();
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if was_blind_drag_consumed() {
+                                return;
+                            }
+                            if is_paused && is_accounts {
+                                let _ = this.ports.capture().toggle_pause();
+                                cx.notify();
                             } else if has_active_group_filter {
-                                palette.accent_blue_ink
-                            } else {
-                                palette.text_muted
-                            })
-                            .child(left_status_text),
-                    ),
-            )
-            .child(
-                div()
-                    .id("slim-footer-esc-pill")
-                    .cursor_pointer()
-                    .flex_shrink_0()
-                    .on_mouse_down(MouseButton::Left, |_, _, _| {
-                        reset_blind_drag_click_guard();
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if !was_blind_drag_consumed() {
-                            this.request_hide_window(cx);
-                        }
-                    }))
-                    .child(keycap_pill(
-                        "Esc",
-                        KeycapTone::Default,
-                        DsType::MICRO_PX,
-                        ui_scale,
-                        palette,
-                    )),
-            )
+                                this.toggle_group_popover(window, cx);
+                            }
+                        }))
+                        .when(is_paused && is_accounts, |el| {
+                            el.child(
+                                div()
+                                    .size(px(spx(ui_scale, 6.0)))
+                                    .rounded_full()
+                                    .bg(palette.accent_amber)
+                                    .flex_shrink_0(),
+                            )
+                        })
+                        .when(!is_paused && is_accounts && vault_unlocked, |el| {
+                            el.child(app_icon(
+                                AppIcon::Lock,
+                                spx(ui_scale, 10.0),
+                                palette.accent_green_ink,
+                            ))
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(fpx(
+                                    ui_scale,
+                                    damped_chrome_font_scale(ctx.font_scale),
+                                    11.5,
+                                )))
+                                .line_height(px(fpx(
+                                    ui_scale,
+                                    damped_chrome_font_scale(ctx.font_scale),
+                                    DsType::CAPTION_LH,
+                                )))
+                                .font_weight(FontWeight::NORMAL)
+                                .text_color(if is_paused && is_accounts {
+                                    palette.accent_amber_ink
+                                } else if has_active_group_filter {
+                                    palette.accent_blue_ink
+                                } else {
+                                    palette.text_muted
+                                })
+                                .child(left_status_text),
+                        ),
+                )
+            })
+            .when(is_accounts || ctx.drawer_open > 0.01, |row| {
+                row.child(
+                    div()
+                        .id("slim-footer-esc-pill")
+                        .when(ctx.in_drawer_transition && !is_accounts, |el| {
+                            el.opacity(ctx.extra_chrome_opacity)
+                        })
+                        .cursor_pointer()
+                        .flex_shrink_0()
+                        .on_mouse_down(MouseButton::Left, |_, _, _| {
+                            reset_blind_drag_click_guard();
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if !was_blind_drag_consumed() {
+                                this.request_hide_window(cx);
+                            }
+                        }))
+                        .child(keycap_pill(
+                            "Esc",
+                            KeycapTone::Default,
+                            DsType::MICRO_PX,
+                            ui_scale,
+                            palette,
+                        )),
+                )
+            })
             .into_any_element()
     }
 

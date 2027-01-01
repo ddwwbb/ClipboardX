@@ -110,7 +110,7 @@ pub struct AppWorkspaceView {
     pub(super) active_theme_sig: ThemeSignature,
     pub(super) active_ui_scale_percent: u16,
     pub(super) rendered_palette: ThemePalette,
-    pub(super) applied_vibrancy: bool,
+    applied_vibrancy: Option<cbx_platform_shared::window_frame::PanelBlurClip>,
     pub(super) theme_transition: Option<ThemeTransition>,
 
     pub(super) page_transition: Option<PageTransition>,
@@ -282,7 +282,7 @@ impl AppWorkspaceView {
             active_theme_sig,
             active_ui_scale_percent: cfg.normalized_ui_scale_percent(),
             rendered_palette,
-            applied_vibrancy: false,
+            applied_vibrancy: None,
             theme_transition: None,
             page_transition: None,
             _activation_observer: activation_observer,

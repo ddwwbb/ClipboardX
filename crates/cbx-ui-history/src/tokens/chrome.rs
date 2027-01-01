@@ -228,11 +228,14 @@ impl HistoryPanel {
 
         if let Some(glyph) = action_glyph(action, btn_ctx) {
             let palette = p.clone();
-            let sz = spx(scale, 26.0);
-            let ic_sz = spx(scale, 13.0);
+            let sz = spx(scale, 28.0);
+            let ic_sz = spx(scale, 13.5);
+            let tok_colors = crate::shared_ui::filter_tab_colors(FilterTab::Tokens, p);
             let highlighted = matches!(action, Action::More(i) if btn_ctx.expanded_index == Some(i))
                 || matches!(action, Action::QuickAdd);
-            let (bg, fg) = if highlighted {
+            let (bg, fg) = if matches!(action, Action::QuickAdd) {
+                (tok_colors.soft, tok_colors.ink)
+            } else if highlighted {
                 (p.accent_blue_soft, p.accent_blue_ink)
             } else {
                 (gpui_kit::transparent_black(), p.text_secondary)
@@ -307,7 +310,7 @@ impl HistoryPanel {
     ) -> AnyElement {
         let p = chrome.palette;
         let scale = chrome.ui_scale;
-        let bar_h = spx(scale, 26.0);
+        let bar_h = spx(scale, crate::TOP_BAR_HEIGHT);
         let tooltip_ctx = TopbarTooltipContext {
             window_pinned: self.window_pinned,
             toolbox_open: false,
@@ -323,20 +326,41 @@ impl HistoryPanel {
             && !self.tokens.busy
             && !self.tokens.scanning();
         let mode = caption("tokens.device");
+        let tok_colors = crate::shared_ui::filter_tab_colors(FilterTab::Tokens, p);
         let heading = div()
             .id("token-heading")
             .flex_1()
             .min_w_0()
-            .truncate()
-            .text_size(px(spx(scale, DsType::BODY_PX)))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(p.text_primary)
-            .child(mode);
+            .flex()
+            .items_center()
+            .gap(px(spx(scale, 6.0)))
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(spx(scale, DsType::BODY_PX)))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text_primary)
+                    .child(mode),
+            )
+            .when(split && ready, |el| {
+                el.child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(spx(scale, 7.0)))
+                        .py(px(spx(scale, 1.5)))
+                        .rounded_full()
+                        .bg(tok_colors.soft)
+                        .text_size(px(spx(scale, 10.5)))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(tok_colors.ink)
+                        .child("TOTP"),
+                )
+            });
         let mut left = div()
             .flex()
             .items_center()
             .h_full()
-            .gap(px(spx(scale, 6.)))
+            .gap(px(spx(scale, 4.)))
             .when(split, |el| el.w(px(chrome.left_list_width)).flex_shrink_0())
             .when(!split, |el| el.flex_1().min_w_0())
             .child(brand_pin_slot);
@@ -344,7 +368,7 @@ impl HistoryPanel {
             .flex()
             .items_center()
             .gap(px(spx(scale, 4.)))
-            .when(split, |el| el.flex_1().min_w_0())
+            .when(split, |el| el.flex_1().min_w_0().pl(px(spx(scale, 5.0))))
             .when(!split, |el| el.flex_shrink_0());
 
         if ready && let Some(fields) = &self.tokens.fields {
@@ -359,15 +383,15 @@ impl HistoryPanel {
                 .bg(p.bg_subcard)
                 .border_1()
                 .border_color(if focused {
-                    p.accent_blue.opacity(0.78)
+                    tok_colors.main.opacity(0.78)
                 } else if self.tokens.finding {
-                    p.accent_blue.opacity(0.40)
+                    tok_colors.main.opacity(0.45)
                 } else {
                     neutral_hairline(p)
                 })
                 .when(focused, |el| {
                     el.shadow(vec![gpui_kit::BoxShadow {
-                        color: p.accent_blue.opacity(0.12),
+                        color: tok_colors.soft,
                         offset: gpui_kit::point(px(0.), px(0.)),
                         blur_radius: px(0.),
                         spread_radius: px(spx(scale, 2.)),
@@ -405,18 +429,8 @@ impl HistoryPanel {
                                 .into_any_element(),
                         )),
                 );
-            left = left.child(search);
-            if split {
-                right = right.child(heading);
-            }
-        } else {
-            left = left.child(heading);
-            if split {
-                right = right.child(div().flex_1());
-            }
-        }
-        if ready {
-            right = right
+            left = left
+                .child(search)
                 .child(self.make_token_button(
                     btn_ctx,
                     "token-add",
@@ -426,6 +440,14 @@ impl HistoryPanel {
                     cx,
                 ))
                 .child(self.render_compact_button(chrome, tooltip_ctx, cx));
+            if split {
+                right = right.child(heading);
+            }
+        } else {
+            left = left.child(heading);
+            if split {
+                right = right.child(div().flex_1());
+            }
         }
         if split || !ready {
             right = right.child(attach_topbar_tooltip(
@@ -441,7 +463,7 @@ impl HistoryPanel {
                     .items_center()
                     .justify_center()
                     .on_click(cx.listener(|this, _, _, cx| this.request_hide_window(cx)))
-                    .child(app_icon(AppIcon::Close, spx(scale, 14.), p.text_muted)),
+                    .child(app_icon(AppIcon::Close, spx(scale, 17.), p.text_secondary)),
                 TopbarTooltipSpec {
                     label: caption("context_menu.close"),
                     shortcut: None,

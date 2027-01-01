@@ -533,6 +533,20 @@ impl HistoryPanel {
         let use_cmd = primary_modifier_is_command();
 
         let category_header = self.render_history_category_header(ctx, cx);
+        let wrap_list = |body: AnyElement| {
+            if let Some(header) = category_header {
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(spx(ui_scale, 5.0)))
+                    .child(header)
+                    .child(div().flex_1().min_h_0().w_full().child(body))
+                    .into_any_element()
+            } else {
+                body
+            }
+        };
 
         let rows_snapshot = Rc::clone(&self.rows);
         if rows_snapshot.is_empty() {
@@ -550,20 +564,8 @@ impl HistoryPanel {
                 },
                 ui_scale,
                 ctx.palette,
-                ctx.vibrancy,
             );
-            return if let Some(header) = category_header {
-                div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .gap(px(spx(ui_scale, 5.0)))
-                    .child(header)
-                    .child(div().flex_1().min_h_0().w_full().child(empty_view))
-                    .into_any_element()
-            } else {
-                empty_view
-            };
+            return wrap_list(empty_view);
         }
 
         let active_index = self.active_index;
@@ -731,18 +733,7 @@ impl HistoryPanel {
         .size_full()
         .into_any_element();
 
-        if let Some(header) = category_header {
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .gap(px(spx(ui_scale, 5.0)))
-                .child(header)
-                .child(div().flex_1().min_h_0().w_full().child(virtual_list))
-                .into_any_element()
-        } else {
-            virtual_list
-        }
+        wrap_list(virtual_list)
     }
 
     fn render_history_category_header(

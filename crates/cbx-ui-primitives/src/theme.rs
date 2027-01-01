@@ -300,6 +300,43 @@ impl ThemePalette {
         self.classic_badge_tiles[tone.index()]
     }
 
+    /// Unified translucent window surface alpha shared by History, Tokens, and Settings so
+    /// light text stays legible over dark desktops/terminals and dark text stays legible over
+    /// bright wallpapers while preserving soft vibrancy.
+    pub fn frosted_window_bg(&self, vibrancy: bool) -> Hsla {
+        let alpha = if !vibrancy {
+            1.0
+        } else if self.is_dark {
+            0.90
+        } else {
+            0.88
+        };
+        self.bg_window.opacity(alpha)
+    }
+
+    /// Unified translucent content card surface layered inside [`Self::frosted_window_bg`].
+    pub fn frosted_content_surface(&self, vibrancy: bool) -> Hsla {
+        self.bg_surface.opacity(if vibrancy { 0.64 } else { 1.0 })
+    }
+
+    /// Crisp 1px perimeter hairline for top-level frosted windows.
+    pub fn frosted_window_hairline(&self) -> Hsla {
+        if self.is_dark {
+            self.text_primary.opacity(0.095)
+        } else {
+            self.divider_subtle.opacity(0.68)
+        }
+    }
+
+    /// Crisp 1px inner hairline for frosted content islands and list cards.
+    pub fn frosted_surface_hairline(&self) -> Hsla {
+        if self.is_dark {
+            self.text_primary.opacity(0.085)
+        } else {
+            self.divider_subtle.opacity(0.62)
+        }
+    }
+
     /// Resolves `(background, foreground)` colors for a semantic [`BadgeTone`].
     pub fn badge_tone_colors(&self, tone: BadgeTone) -> (Hsla, Hsla) {
         match tone {
@@ -1001,5 +1038,45 @@ mod theme_sync_contrast_tests {
             "contrasting_fg_for_hex must not panic on non-ASCII input"
         );
         let _ = contrasting_fg_for_hex("#RGB");
+    }
+
+    #[test]
+    fn frosted_window_bg_preserves_text_contrast_over_worst_case_backdrop() {
+        fn composite(fg: Hsla, backdrop: RgbColor) -> RgbColor {
+            let rgba: Rgba = fg.into();
+            let a = rgba.a.clamp(0.0, 1.0);
+            let ch = |f: f32, b: u8| -> u8 {
+                ((f * 255.0) * a + f32::from(b) * (1.0 - a))
+                    .round()
+                    .clamp(0.0, 255.0) as u8
+            };
+            RgbColor::new(
+                ch(rgba.r, backdrop.r),
+                ch(rgba.g, backdrop.g),
+                ch(rgba.b, backdrop.b),
+            )
+        }
+
+        for &id in ThemeId::ALL {
+            let tokens = id.tokens();
+            let dark = id.is_dark();
+            let palette = ThemePalette::from_tokens(tokens, dark);
+            let worst_backdrop = if dark {
+                RgbColor::from_hex(0xFFFFFF)
+            } else {
+                RgbColor::from_hex(0x000000)
+            };
+            let effective_bg = composite(palette.frosted_window_bg(true), worst_backdrop);
+            assert!(
+                tokens.text_primary.contrast_ratio(effective_bg) >= 7.0,
+                "theme {id:?} text_primary loses contrast over worst-case backdrop: ratio={}",
+                tokens.text_primary.contrast_ratio(effective_bg)
+            );
+            assert!(
+                tokens.text_secondary.contrast_ratio(effective_bg) >= 4.5,
+                "theme {id:?} text_secondary loses contrast over worst-case backdrop: ratio={}",
+                tokens.text_secondary.contrast_ratio(effective_bg)
+            );
+        }
     }
 }

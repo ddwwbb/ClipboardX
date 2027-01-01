@@ -1,4 +1,4 @@
-//! Slim <-> dual-pane spring drawer transitions, settings page cross-fades, global 280ms
+//! Slim <-> dual-pane drawer transitions, settings page cross-fades, global 280ms
 //! theme palette interpolation, and VSync animation frame stepping.
 
 use std::sync::Arc;
@@ -7,8 +7,8 @@ use std::time::Instant;
 use cbx_domain::LayoutSpec;
 use cbx_shell_fsm::{DOCK_MARGIN_LOGICAL, compute_slim_collapse_target};
 use cbx_ui_primitives::{
-    MotionSpec, SpringConfig, SpringState, ThemePalette, ThemeSignature, ease_out_expo_cubic,
-    lerp_f32, sync_component_theme,
+    MotionSpec, SpringState, ThemePalette, ThemeSignature, ease_out_expo_cubic, lerp_f32,
+    sync_component_theme,
 };
 use gpui_kit::{Context, Window};
 
@@ -168,24 +168,6 @@ impl ShellMorphAnim {
         matches!(self.completion, MorphCompletion::ShrinkToCapsuleIdle { .. })
     }
 
-    /// Evaluates the current spring velocity (in normalized progress units/sec) for seamless
-    /// momentum inheritance when reversing an in-flight drawer transition.
-    pub(super) fn current_velocity(&self, now: Instant) -> f32 {
-        if self.hold_at_start {
-            return 0.0;
-        }
-        if let Some(mut spring) = self.spring {
-            let dt = now
-                .saturating_duration_since(self.last_step_at)
-                .as_secs_f32();
-            if dt > 0.0 {
-                spring.step(dt);
-            }
-            return spring.velocity;
-        }
-        0.0
-    }
-
     /// Advances the optional physical spring in-place up to `now` and returns the sampled frame.
     pub(super) fn advance(&mut self, now: Instant) -> (f32, f32, f32, f32, f32, f32, bool) {
         if self.hold_at_start {
@@ -223,7 +205,12 @@ impl ShellMorphAnim {
             return self.lerp_frame(p, done);
         }
         let raw = self.raw_progress(now);
-        self.lerp_frame(ease_out_expo_cubic(raw), raw >= 1.0)
+        let p = if self.fluid_drawer.is_some() {
+            1.0 - (1.0 - raw).powi(3)
+        } else {
+            ease_out_expo_cubic(raw)
+        };
+        self.lerp_frame(p, raw >= 1.0)
     }
 
     pub(super) fn sample_drawer_visual(&self, now: Instant) -> Option<DrawerTransitionVisual> {
@@ -433,7 +420,7 @@ impl AppWorkspaceView {
 
     /// Performs a zero-reflow pure-GPU `ShellMorphAnim` drawer toggle between slim and dual-pane
     /// modes (`180ms`), supporting edge-docked atomic freeze-curtain handoffs, mid-animation
-    /// seamless momentum reversals, high-DPI physical metrics, and custom width preservation.
+    /// continuous position reversals, high-DPI physical metrics, and custom width preservation.
     pub fn toggle_compact_animated(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.page != ActivePage::History || self.stage != FloatingStage::FullPanel {
             return;
@@ -465,24 +452,19 @@ impl AppWorkspaceView {
         let geom_token = self.cancel_pending_geometry();
         self.update_history(cx, |h, cx| h.set_drawer_transition(None, cx));
 
+        let animate = cfg.portable.smooth_collapse_animation && !cx.reduce_motion();
         if !target_slim {
-            self.expand_from_slim_to_dual(
-                geom_token,
-                &metrics,
-                cfg.portable.smooth_collapse_animation,
-                window,
-                cx,
-            );
+            self.expand_from_slim_to_dual(geom_token, &metrics, animate, window, cx);
             return;
         }
 
         let prep = self.prepare_slim_collapse(&metrics, window, cx);
-        if !cfg.portable.smooth_collapse_animation {
+        if !animate {
             self.spawn_instant_slim_collapse(geom_token, &prep, &metrics, window, cx);
             return;
         }
 
-        let (from_rect, from_open, duration_ms, inherited_vel) = match interrupted_morph {
+        let (from_rect, from_open, duration_ms) = match interrupted_morph {
             Some((m, (mx, my, mw, mh, mr, _, _)))
                 if !m.hold_at_start && matches!(m.completion, MorphCompletion::None) =>
             {
@@ -490,20 +472,16 @@ impl AppWorkspaceView {
                 let remaining_span = (mw - metrics.slim_w).abs().max(1.0);
                 let remaining_ratio = (remaining_span / total_span).clamp(0.38, 1.0);
                 let cur_open = m.sample_drawer_visual(now).map_or(0.5, |d| d.open);
-                let old_span = (m.to_w - m.from_w).abs();
-                let vel = (-m.current_velocity(now) * old_span / remaining_span).clamp(-12.0, 12.0);
                 (
                     (mx, my, mw, mh, mr),
                     cur_open,
                     (MotionSpec::DRAWER_COLLAPSE_MS * remaining_ratio).max(70.0),
-                    vel,
                 )
             }
             _ => (
                 (0.0, 0.0, prep.start_dual_w, metrics.cur_h, metrics.r),
                 1.0,
                 MotionSpec::DRAWER_COLLAPSE_MS,
-                0.0,
             ),
         };
 
@@ -530,13 +508,7 @@ impl AppWorkspaceView {
             target_origin: prep.target_origin,
             target_width: metrics.slim_w,
             target_height: metrics.cur_h,
-        })
-        .with_spring(SpringState::with_velocity(
-            0.0,
-            1.0,
-            inherited_vel,
-            SpringConfig::drawer(),
-        ));
+        });
         let initial_vis = morph.sample_drawer_visual(now);
         self.update_history(cx, |h, cx| h.set_drawer_transition(initial_vis, cx));
         self.shell_morph = Some(morph);
@@ -567,15 +539,15 @@ impl AppWorkspaceView {
             return false;
         };
         let _ = self.cancel_pending_geometry();
-        let target_w = morph.from_w.max(mw);
+        let target_w = morph
+            .fluid_drawer
+            .map_or(morph.from_w, |d| d.dual_w)
+            .max(mw);
         let total_span = (target_w - morph.to_w).abs().max(1.0);
         let remaining_span = (target_w - mw).abs().max(1.0);
         let remaining_ratio = (remaining_span / total_span).clamp(0.38, 1.0);
         let from_open = morph.sample_drawer_visual(m.now).map_or(0.5, |d| d.open);
         let spec_slim_w = morph.fluid_drawer.map_or(m.slim_w, |f| f.slim_w);
-        let old_span = (morph.to_w - morph.from_w).abs();
-        let inherited_vel =
-            (-morph.current_velocity(m.now) * old_span / remaining_span).clamp(-12.0, 12.0);
         let next_morph = ShellMorphAnim::new(
             (mx, my, mw, mh, mr),
             (0.0, 0.0, target_w, m.cur_h, m.r),
@@ -588,13 +560,7 @@ impl AppWorkspaceView {
             to_open: 1.0,
             slim_w: spec_slim_w,
             dual_w: target_w,
-        })
-        .with_spring(SpringState::with_velocity(
-            0.0,
-            1.0,
-            inherited_vel,
-            SpringConfig::drawer(),
-        ));
+        });
         let initial_vis = next_morph.sample_drawer_visual(m.now);
         self.update_history(cx, |h, cx| {
             h.apply_slim_mode(false, window, cx);
@@ -654,8 +620,7 @@ impl AppWorkspaceView {
                 target_origin,
                 target_width: m.dual_w,
                 target_height: m.cur_h,
-            })
-            .with_spring(SpringState::new(0.0, 1.0, SpringConfig::drawer()));
+            });
             let initial_vis = morph.sample_drawer_visual(m.now);
             self.update_history(cx, |h, cx| {
                 h.apply_slim_mode(false, window, cx);
@@ -870,6 +835,39 @@ mod tests {
     use super::*;
     use crate::CAPSULE_IDLE_RADIUS;
     use crate::capsule::{CAPSULE_IDLE_HEIGHT, CAPSULE_IDLE_WIDTH};
+
+    #[test]
+    fn drawer_reaches_both_endpoints_in_180_ms() {
+        let start = Instant::now();
+        for (from, to, open, ms) in [
+            (300., 732., 0., MotionSpec::DRAWER_EXPAND_MS),
+            (732., 300., 1., MotionSpec::DRAWER_COLLAPSE_MS),
+        ] {
+            let mut anim = ShellMorphAnim::new(
+                (0., 0., from, 440., 16.),
+                (0., 0., to, 440., 16.),
+                (732., 440.),
+                start,
+                ms,
+            )
+            .with_drawer(FluidDrawerSpec {
+                from_open: open,
+                to_open: 1. - open,
+                slim_w: 300.,
+                dual_w: 732.,
+            });
+            let mut prev = from;
+            for tick in [0, 8, 30, 74, 105, 151, 179, 180] {
+                let now = start + Duration::from_millis(tick);
+                let (_, _, width, _, _, _, done) = anim.advance(now);
+                assert_eq!(done, tick == 180);
+                assert!((width - prev) * (to - from) >= 0.);
+                assert_eq!(width, anim.sample_drawer_visual(now).unwrap().current_w);
+                prev = width;
+            }
+            assert_eq!(prev, to);
+        }
+    }
 
     #[test]
     fn shell_morph_interpolates_offsets_dimensions_and_radius_smoothly() {

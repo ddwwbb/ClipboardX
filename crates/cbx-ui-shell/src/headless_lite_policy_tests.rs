@@ -678,8 +678,8 @@ fn token_entry_is_separate_from_history_filters_in_both_layouts(cx: &mut TestApp
             assert_eq!(token.center().y, files.center().y);
             assert_eq!(token.size.height, files.size.height);
             assert!(
-                (token.size.width - files.size.width).abs() <= px(1.),
-                "{files:?} {token:?}"
+                token.size.width >= px(24.) && token.size.width <= px(34.),
+                "compact key-icon button: {files:?} {token:?}"
             );
             assert_eq!(original, token, "switching tabs must not move the strip");
             click_debug_selector(&mut vcx, selector, Modifiers::none());
@@ -705,4 +705,173 @@ fn token_entry_is_separate_from_history_filters_in_both_layouts(cx: &mut TestApp
         runtime.shell().shutdown_gracefully();
         runtime.history().shutdown();
     }
+}
+
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "GPUI debug selectors stripped in release"
+)]
+#[gpui_kit::test]
+fn history_background_matches_preview_with_and_without_rows(cx: &mut TestAppContext) {
+    use cbx_domain::ThemeMode::{AlwaysDark, AlwaysLight};
+    let _guard = acquire_headless_ui_test_lock();
+    cx.update(gpui_kit::init);
+    for (compact, mode, vibrancy, alpha) in [
+        (false, AlwaysLight, true, 0.64),
+        (false, AlwaysDark, true, 0.64),
+        (true, AlwaysLight, true, 0.64),
+        (true, AlwaysDark, true, 0.64),
+        (false, AlwaysLight, false, 1.0),
+    ] {
+        let dir = IsolatedTestDir::new("history-pane-background");
+        let runtime = build_test_runtime(&dir).expect("isolated runtime");
+        runtime.config().update_config(|cfg| {
+            cfg.window.is_compact_mode = compact;
+            cfg.portable.window_vibrancy = vibrancy;
+            cfg.portable.theme_mode = mode;
+            cfg.portable.smooth_collapse_animation = false;
+        });
+        ingest_text(&runtime, "history surface", "Notes", 1_700_600_001_000);
+        runtime.history().sync_barrier().expect("history ready");
+        let rt = runtime.clone();
+        let width = if compact { 300. } else { 820. };
+        let handle = cx.open_window(size(px(width), px(540.)), move |window, cx| {
+            let view = cx.new(|cx| AppWorkspaceView::new_standalone(rt, window, cx));
+            gpui_kit::base::Root::new(view, window, cx).bg(gpui_kit::transparent_black())
+        });
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        redraw_headless(&mut vcx);
+        for has_rows in [true, false] {
+            if !has_rows {
+                click_debug_selector(&mut vcx, "tab-filter.favorites", Modifiers::none());
+                vcx.run_until_parked();
+                redraw_headless(&mut vcx);
+            }
+            assert_eq!(vcx.debug_bounds("clip-row-ix-0").is_some(), has_rows);
+            let list = vcx
+                .debug_bounds("history-list-surface")
+                .expect("history surface");
+            let preview = vcx.debug_bounds("history-preview-surface");
+            assert_eq!(preview.is_some(), !compact);
+            vcx.update(|window, _| {
+                let quads = window.painted_quads();
+                let pane_fill = |bounds: gpui_kit::Bounds<gpui_kit::Pixels>| {
+                    let scaled = bounds.scale(window.scale_factor());
+                    // GPUI splits rounded fills into an interior and disjoint edge strips.
+                    let mut fills = quads.iter().filter(|q| q.bounds == scaled).filter_map(|q| {
+                        let color = q.background.as_solid().filter(|c| c.a > 0.0)?;
+                        Some((color, scaled.intersect(&q.content_mask.bounds)))
+                    });
+                    let (fill, first) = fills.next().expect("full pane background");
+                    let mut regions = vec![first];
+                    for (color, region) in fills {
+                        assert_eq!(color, fill);
+                        assert!(
+                            regions.iter().all(|r| r.intersect(&region).is_empty()),
+                            "pane background painted twice"
+                        );
+                        regions.push(region);
+                    }
+                    // Count physical pixels between shared mask edges, which can be fractional.
+                    let area: f32 = regions
+                        .iter()
+                        .map(|r| {
+                            (r.right().0.round() - r.left().0.round())
+                                * (r.bottom().0.round() - r.top().0.round())
+                        })
+                        .sum();
+                    assert_eq!(area, scaled.size.width.0 * scaled.size.height.0);
+                    fill
+                };
+                let fill = pane_fill(list);
+                assert!((fill.a - alpha).abs() < 0.001, "{fill:?}");
+                if let Some(preview) = preview {
+                    assert_eq!(fill, pane_fill(preview));
+                }
+            });
+        }
+        runtime.shell().shutdown_gracefully();
+        runtime.history().shutdown();
+    }
+}
+
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "GPUI debug selectors stripped in release"
+)]
+#[gpui_kit::test]
+fn drawer_keeps_search_controls_and_first_row_stationary(cx: &mut TestAppContext) {
+    let _guard = acquire_headless_ui_test_lock();
+    let dir = IsolatedTestDir::new("drawer-search-bounds");
+    let runtime = build_test_runtime(&dir).expect("isolated runtime");
+    runtime.config().update_config(|cfg| {
+        cfg.window.is_compact_mode = false;
+        cfg.portable.window_vibrancy = true;
+        cfg.window.remembered_slim_width = Some(350.0);
+        cfg.window.remembered_dual_width = Some(820.0);
+    });
+    ingest_text(&runtime, "test 1", "Notes", 1_700_600_001_000);
+    runtime.history().sync_barrier().expect("history ready");
+    cx.update(gpui_kit::init);
+    let mounted = Rc::new(RefCell::new(None));
+    let slot = mounted.clone();
+    let rt = runtime.clone();
+    let handle = cx.open_window(size(px(820.), px(540.)), move |window, cx| {
+        let view = cx.new(|cx| AppWorkspaceView::new_standalone(rt, window, cx));
+        *slot.borrow_mut() = Some(view.clone());
+        gpui_kit::base::Root::new(view, window, cx).bg(gpui_kit::transparent_black())
+    });
+    let workspace = mounted.borrow_mut().take().expect("workspace");
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+    redraw_headless(&mut vcx);
+    let history = vcx.read(|cx| workspace.read(cx).test_history());
+    click_debug_selector(&mut vcx, "topbar-search-box", Modifiers::none());
+    vcx.simulate_keystrokes("1");
+    vcx.run_until_parked();
+    redraw_headless(&mut vcx);
+    let selectors = [
+        "topbar-search-box",
+        "topbar-toolbox-btn",
+        "btn-compact",
+        "clip-row-ix-0",
+        "topbar-listening-status-pill",
+    ];
+    let initial = selectors.map(|s| vcx.debug_bounds(s).expect(s));
+    for (slim, open) in [
+        (true, Some(1.0)),
+        (true, Some(0.55)),
+        (true, Some(0.02)),
+        (true, None),
+        (false, Some(0.0)),
+        (false, Some(0.8)),
+        (false, None),
+    ] {
+        vcx.update(|window, cx| {
+            history.update(cx, |h, cx| {
+                if h.is_slim() != slim {
+                    h.apply_slim_mode(slim, window, cx);
+                }
+                h.set_drawer_transition(
+                    open.map(|open| cbx_ui_history::DrawerTransitionVisual {
+                        open,
+                        current_w: 350.0 + 470.0 * open,
+                        slim_w: 350.,
+                        dual_w: 820.,
+                    }),
+                    cx,
+                );
+            })
+        });
+        redraw_headless(&mut vcx);
+        for (selector, before) in selectors.into_iter().zip(initial) {
+            let after = vcx.debug_bounds(selector).expect(selector);
+            assert_eq!(before.origin, after.origin, "{selector}, open={open:?}");
+            if selector != "clip-row-ix-0" {
+                assert_eq!(before.size, after.size, "{selector}, open={open:?}");
+            }
+        }
+        assert!(vcx.update(|window, cx| history.read(cx).test_is_search_focused(window, cx)));
+    }
+    runtime.shell().shutdown_gracefully();
+    runtime.history().shutdown();
 }

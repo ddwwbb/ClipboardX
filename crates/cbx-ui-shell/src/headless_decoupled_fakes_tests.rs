@@ -1183,3 +1183,47 @@ fn manual_paste_notice_is_visible_outside_history_and_expires(cx: &mut TestAppCo
         cx.update(|cx| assert!(cx.windows().is_empty()));
     }
 }
+
+#[gpui_kit::test]
+fn occluded_settings_panel_counts_as_not_visible_so_single_hotkey_resummons(
+    cx: &mut TestAppContext,
+) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct ToggleForeground(Arc<AtomicBool>);
+    impl cbx_platform::WindowFocusBackend for ToggleForeground {
+        fn is_own_process_foreground(&self) -> bool {
+            self.0.load(Ordering::Acquire)
+        }
+    }
+
+    let _lock = acquire_headless_ui_test_lock();
+    cx.update(gpui_kit::init);
+    let fg = Arc::new(AtomicBool::new(true));
+    let (_fake, _, mut ports) = build_fake_bundles(Vec::new());
+    let mut platform = (*ports.platform).clone();
+    platform.window_focus = Arc::new(ToggleForeground(Arc::clone(&fg)));
+    ports.platform = Arc::new(platform);
+    let controller = cx.update(|cx| ShellController::build_with_ports(ports, cx));
+    cx.update(|cx| controller.borrow_mut().show_settings_inline(cx));
+    cx.run_until_parked();
+
+    cx.update(|cx| {
+        let shell = controller.borrow();
+        assert!(shell.is_full_panel_visible(cx));
+        assert!(
+            crate::effect_executor::is_panel_visible_on_target_monitor(&shell, false, cx),
+            "active foreground settings window should toggle closed on hotkey"
+        );
+    });
+
+    fg.store(false, Ordering::Release);
+    cx.update(|cx| {
+        let shell = controller.borrow();
+        assert!(shell.is_full_panel_visible(cx));
+        assert!(
+            !crate::effect_executor::is_panel_visible_on_target_monitor(&shell, false, cx),
+            "occluded background settings window must trigger Show on first hotkey"
+        );
+    });
+}

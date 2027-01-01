@@ -151,15 +151,27 @@ pub(super) fn is_cross_monitor_cursor_summon(
         .is_some_and(|win_work| win_work != cursor_work)
 }
 
-/// Returns `true` when the full panel is visible on the target summon monitor, returning `false`
-/// when `follow_cursor_monitor` should relocate an already-visible panel to the cursor's display
-/// instead of toggling it hidden.
+/// Returns `true` when the full panel is visibly presented on the target summon monitor,
+/// returning `false` when `follow_cursor_monitor` should relocate it to the cursor's display or
+/// when a non-topmost Settings window was occluded behind another foreground app and the next
+/// summon hotkey should bring it back to the front instead of silently hiding it.
 pub(super) fn is_panel_visible_on_target_monitor(
     shell: &ShellController,
     follow_cursor_monitor: bool,
     cx: &App,
 ) -> bool {
-    shell.is_full_panel_visible(cx)
+    if !shell.is_full_panel_visible(cx) {
+        return false;
+    }
+    let occluded_settings = shell.active_window.as_ref().is_some_and(|(_, view)| {
+        let ws = view.read(cx);
+        ws.is_on_settings() && !ws.is_window_pinned()
+    }) && !shell
+        .ports
+        .platform
+        .window_focus
+        .is_own_process_foreground();
+    !occluded_settings
         && !is_cross_monitor_cursor_summon(shell.ports.platform.as_ref(), follow_cursor_monitor)
 }
 
@@ -918,10 +930,7 @@ impl AppWorkspaceView {
                                         slim_w: clamped_slim_w,
                                         dual_w,
                                     })
-                                    .with_hold(hold_at_start)
-                                    .with_spring(
-                                        SpringState::new(0.0, 1.0, SpringConfig::drawer()),
-                                    ),
+                                    .with_hold(hold_at_start),
                                 );
                             }
                         }

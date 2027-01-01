@@ -636,7 +636,7 @@ unsafe extern "C" fn animate(_: Obj) {
                         return;
                     }
                     // Pure vertical Dock-style double hop avoids AppKit's bottom-left (0,0) scale anchor.
-                    let up = if msg_bool0(button, sel(c"isGeometryFlipped")) {
+                    let up = if msg_bool0(layer, sel(c"isGeometryFlipped")) {
                         -1.0
                     } else {
                         1.0
@@ -761,5 +761,26 @@ mod tests {
         let (native_plus, _) = glow_frame(Icon::Native, hold_angle, hold_scale, hold_glow, true);
         let left_wall = (26 * 44 + 10) * 4;
         assert_eq!(native_plus[left_wall..left_wall + 3], [0xF5, 0xF4, 0xF1]);
+    }
+
+    #[test]
+    fn bounce_queries_geometry_flipped_on_calayer_without_throwing() {
+        let _pool = AutoreleasePool::new();
+        // SAFETY: Allocates an isolated CALayer and queries `isGeometryFlipped` / attaches the
+        // bounce keyframe animation, preventing regression to sending `isGeometryFlipped` to NSView.
+        unsafe {
+            let layer = msg_ptr0(cls(c"CALayer"), sel(c"layer"));
+            assert!(!layer.is_null());
+            let flipped = msg_bool0(layer, sel(c"isGeometryFlipped"));
+            let up = if flipped { -1.0 } else { 1.0 };
+            add_keyframe(
+                layer,
+                "transform.translation.y",
+                "clipboardx.capture.bounce",
+                &[0.0, up * 3.6, 0.0, up * 1.4, 0.0],
+                &[0.0, 0.28, 0.56, 0.78, 1.0],
+                0.42,
+            );
+        }
     }
 }

@@ -57,8 +57,8 @@ use cbx_domain::{
 };
 use cbx_shell_fsm::{FocusStack, FocusTarget, SearchFocusTrigger, should_focus_search_input};
 use cbx_ui_primitives::{
-    SpringConfig, SpringState, ThemePalette, allows_search_focus, lerp_f32, spx,
-    sync_readonly_textarea, ui_font_family,
+    SpringConfig, SpringState, ThemePalette, allows_search_focus, spx, sync_readonly_textarea,
+    ui_font_family,
 };
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::prelude::*;
@@ -92,7 +92,13 @@ use cbx_ui_vault::VaultUiState;
 pub use self::overlays::ContextMenuAction;
 
 pub(crate) const WARM_THUMB_BATCH: usize = 12;
-pub(crate) const SLIM_LIST_TOP_LOGICAL_Y: f32 = 76.0;
+const TOP_BAR_HEIGHT: f32 = 32.0;
+pub(crate) const FILTER_HEIGHT: f32 = 36.0;
+const FOOTER_HEIGHT: f32 = 24.0;
+const PANEL_TOP: f32 = 10.0;
+const PANEL_GAP: f32 = 7.0;
+const SLIM_LIST_TOP_LOGICAL_Y: f32 = PANEL_TOP + TOP_BAR_HEIGHT + FILTER_HEIGHT + PANEL_GAP;
+const DOCK_BOTTOM: f32 = 9.0 + FOOTER_HEIGHT + PANEL_GAP + 12.0;
 pub(crate) const INITIAL_FETCH_LIMIT: usize = 120;
 pub(crate) const MAX_FETCH_LIMIT: usize = 10_000;
 pub(crate) const SEARCH_DEBOUNCE_MS: u64 = 60;
@@ -272,15 +278,13 @@ fn compute_drawer_layout(
     let pad_x = spx(ui_scale, 10.0);
     let dual_col_gap = spx(ui_scale, cbx_domain::LayoutSpec::DUAL_COLUMN_GAP);
 
-    let pad_top = lerp_f32(spx(ui_scale, 9.0), spx(ui_scale, 10.0), open);
+    let pad_top = spx(ui_scale, PANEL_TOP);
     let pad_bottom = spx(ui_scale, 9.0);
     let body_px = pad_x;
-    let outer_gap = lerp_f32(spx(ui_scale, 6.0), spx(ui_scale, 7.0), open);
-    let body_gap = lerp_f32(0.0, dual_col_gap, open);
-
-    let slim_inner_w = (dt.slim_w - pad_x * 2.0).max(120.0);
+    let outer_gap = spx(ui_scale, PANEL_GAP);
     let avail_w = (dt.current_w - body_px * 2.0).max(120.0);
-    let left_w = lerp_f32(slim_inner_w, left_list_width, open).min(avail_w);
+    let left_w = left_list_width.min(avail_w);
+    let body_gap = (avail_w - left_w).min(dual_col_gap);
     let right_viewport_w = (avail_w - left_w - body_gap).max(0.0);
     let target_right_w = (dt.dual_w - pad_x * 2.0 - left_list_width - dual_col_gap).max(160.0);
     let right_opacity = ((open - 0.10) / 0.72).clamp(0.0, 1.0);
@@ -334,6 +338,7 @@ pub struct HistoryPanel {
     pub(crate) lan_drop: Option<LanDropModalState>,
     pub(crate) group_popover: GroupPopoverState,
     pub(crate) toolbox_popover_open: bool,
+    preview_actions_id: Option<ClipItemId>,
     pub(crate) text_clean_session: Option<Rc<CapturedClipIntent>>,
     pub(crate) text_clean_copy_only: bool,
     pub(crate) text_clean_hovered_kind: Option<TextTransformKind>,
@@ -633,6 +638,7 @@ impl HistoryPanel {
             lan_drop: None,
             group_popover: GroupPopoverState::default(),
             toolbox_popover_open: false,
+            preview_actions_id: None,
             text_clean_session: None,
             text_clean_copy_only: false,
             text_clean_hovered_kind: None,
@@ -859,6 +865,8 @@ impl HistoryPanel {
             ActiveOverlay::ConfirmClear
         } else if self.is_toolbox_popover_open() {
             ActiveOverlay::ToolboxPopover
+        } else if self.preview_actions_id.is_some() {
+            ActiveOverlay::PreviewActions
         } else if self.text_clean_session.is_some() {
             ActiveOverlay::TextCleanPopover
         } else if self.is_group_popover_open() {
@@ -944,6 +952,7 @@ impl HistoryPanel {
     fn close_inline_popovers(&mut self) {
         self.close_toolbox_popover();
         self.close_group_popover();
+        self.preview_actions_id = None;
         self.text_clean_session = None;
         self.text_clean_hovered_kind = None;
     }
@@ -966,6 +975,7 @@ impl HistoryPanel {
         let had = stopped_lan_drop
             || self.is_group_popover_open()
             || self.is_toolbox_popover_open()
+            || self.preview_actions_id.is_some()
             || self.text_clean_session.is_some()
             || self.confirm_clear_open
             || (clear_batch && (self.batch_manage_mode || !self.multi_selection.is_empty()))
@@ -974,6 +984,7 @@ impl HistoryPanel {
             || self.revealed_vault_secret.is_some();
         self.close_group_popover();
         self.close_toolbox_popover();
+        self.preview_actions_id = None;
         self.text_clean_session = None;
         self.text_clean_hovered_kind = None;
         self.confirm_clear_open = false;
@@ -1160,6 +1171,7 @@ impl HistoryPanel {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.preview_actions_id = None;
         self.is_slim = target_slim;
         self.external_context_anchor_row = None;
         if target_slim {
@@ -1189,7 +1201,7 @@ impl HistoryPanel {
         if !target_slim {
             self.load_preview_entry(cx);
         }
-        self.sync_search_placeholder_for_tab(true, window, cx);
+        self.sync_search_placeholder_for_tab(false, window, cx);
         cx.notify();
     }
 

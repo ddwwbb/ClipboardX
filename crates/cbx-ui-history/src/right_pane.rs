@@ -9,7 +9,7 @@ use cbx_domain::{
     evaluate_totp_at,
 };
 use cbx_ui_primitives::{ThemePalette, selected_textarea_snippet, was_blind_drag_consumed};
-use gpui_kit::{AnyElement, Context, IntoElement, Window, div};
+use gpui_kit::{AnyElement, Context, InteractiveElement, IntoElement, Window, div};
 use zeroize::Zeroizing;
 
 use crate::preview::media_file::{clamp_preview_image_pan, step_preview_image_zoom};
@@ -86,13 +86,10 @@ struct PreviewClipOpCallbacks {
 
 /// Edit, restore, external editor, cleanup, delete, and reveal callbacks for the preview island.
 struct PreviewEditCallbacks {
-    on_edit_alias: WindowAction,
     on_edit_group: WindowAction,
-    on_edit_content: WindowAction,
     on_restore_original: ClipWindowAction,
     on_open_external_editor: Rc<dyn Fn(ClipItemId)>,
     on_toggle_text_clean: AppAction,
-    on_delete: SaveImageAction,
     on_toggle_reveal_sensitive: AppAction,
 }
 
@@ -398,7 +395,13 @@ impl HistoryPanel {
             return self.build_vault_right_pane(vault_unlocked, cfg, right_pane_width, palette, cx);
         }
         if self.rows.is_empty() && self.is_waiting_for_confirmed_rows() {
-            return div().into_any_element();
+            return crate::shared_ui::history_pane_surface(
+                palette,
+                cfg.portable.window_vibrancy,
+                cfg.ui_scale_factor(),
+            )
+            .debug_selector(|| "history-preview-surface".to_owned())
+            .into_any_element();
         }
 
         let callbacks = self.build_preview_callbacks(right_pane_width, cfg, cx);
@@ -496,13 +499,27 @@ impl HistoryPanel {
             on_toggle_top_pin: clip_ops.on_toggle_top_pin,
             on_pin_to_screen: clip_ops.on_pin_to_screen,
             on_jump_to_timeline: clip_ops.on_jump_to_timeline,
-            on_edit_alias: edits.on_edit_alias,
+            on_more: Rc::new({
+                let weak = cx.weak_entity();
+                let selected = self.selected_item.as_ref().map(|item| item.summary.id);
+                move |cx| {
+                    let _ = weak.update(cx, |panel, cx| {
+                        if panel.is_query_settled_for_activation()
+                            && !panel.is_slim
+                            && selected == panel.selected_item.as_ref().map(|item| item.summary.id)
+                        {
+                            panel.close_inline_popovers();
+                            panel.preview_actions_id = selected;
+                            panel.sync_focus_stack();
+                            cx.notify();
+                        }
+                    });
+                }
+            }),
             on_edit_group: edits.on_edit_group,
-            on_edit_content: edits.on_edit_content,
             on_restore_original: edits.on_restore_original,
             on_open_external_editor: edits.on_open_external_editor,
             on_toggle_text_clean: edits.on_toggle_text_clean,
-            on_delete: edits.on_delete,
             on_toggle_reveal_sensitive: edits.on_toggle_reveal_sensitive,
         }
     }
@@ -800,19 +817,9 @@ impl HistoryPanel {
     }
 
     fn build_preview_edit_callbacks(&self, cx: &mut Context<'_, Self>) -> PreviewEditCallbacks {
-        let weak_alias = cx.weak_entity();
         let weak_group = cx.weak_entity();
-        let weak_del = cx.weak_entity();
         let weak_rev = cx.weak_entity();
         PreviewEditCallbacks {
-            on_edit_alias: Rc::new(move |window, cx| {
-                if was_blind_drag_consumed() {
-                    return;
-                }
-                let _ = weak_alias.update(cx, |p, cx| {
-                    p.begin_alias_edit(window, cx);
-                });
-            }),
             on_edit_group: Rc::new(move |window, cx| {
                 if was_blind_drag_consumed() {
                     return;
@@ -820,17 +827,6 @@ impl HistoryPanel {
                 let _ = weak_group.update(cx, |p, cx| {
                     p.begin_group_edit(window, cx);
                 });
-            }),
-            on_edit_content: Rc::new({
-                let weak_content = cx.weak_entity();
-                move |window, cx| {
-                    if was_blind_drag_consumed() {
-                        return;
-                    }
-                    let _ = weak_content.update(cx, |p, cx| {
-                        p.begin_content_edit(window, cx);
-                    });
-                }
             }),
             on_restore_original: Rc::new({
                 let weak_restore = cx.weak_entity();
@@ -867,14 +863,6 @@ impl HistoryPanel {
                         cx.notify();
                     });
                 }
-            }),
-            on_delete: Rc::new(move |id, cx| {
-                if was_blind_drag_consumed() {
-                    return;
-                }
-                let _ = weak_del.update(cx, |panel, cx| {
-                    panel.delete_clip_with_undo(id, cx);
-                });
             }),
             on_toggle_reveal_sensitive: Rc::new({
                 move |cx| {

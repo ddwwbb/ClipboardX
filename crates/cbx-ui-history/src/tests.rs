@@ -39,10 +39,10 @@ fn fluid_drawer_layout_matches_exact_slim_and_dual_endpoints_without_overflow() 
         1.0,
     );
     assert!(!at_slim.show_right_drawer);
-    assert_eq!(at_slim.pad_top, 9.0);
+    assert_eq!(at_slim.pad_top, 10.0);
     assert_eq!(at_slim.pad_bottom, 9.0);
     assert_eq!(at_slim.body_px, 10.0);
-    assert_eq!(at_slim.outer_gap, 6.0);
+    assert_eq!(at_slim.outer_gap, 7.0);
     assert_eq!(at_slim.body_gap, 0.0);
     assert_eq!(at_slim.left_w, 280.0);
     assert_eq!(at_slim.right_viewport_w, 0.0);
@@ -112,6 +112,8 @@ fn property_drawer_transition_locks_left_column_width_and_zero_slide_across_full
             "left column width drifted at open={open}: {}",
             layout.left_w
         );
+        assert_eq!(layout.pad_top, 10.0);
+        assert_eq!(layout.outer_gap, 7.0);
         assert_eq!(layout.right_slide_x, 0.0);
         assert_eq!(layout.target_right_w, 422.0);
     }

@@ -19,7 +19,7 @@ pub use cbx_content::parsers::{
     parse_url_parts, tokenize_syntax,
 };
 use cbx_content::{analyze_semantics, strip_tracking_params};
-use cbx_domain::{ClipItem, ClipItemId, ClipKind, LayoutSpec, SemanticInsights, SmartSubtype};
+use cbx_domain::{ClipItem, ClipItemId, ClipKind, SemanticInsights, SmartSubtype};
 use cbx_platform_shared::{PreviewableImageFile, probe_previewable_image_file};
 use cbx_ui_primitives::{KitIcon, ThemePalette, spx};
 use gpui_kit::component::input::TextareaState;
@@ -118,13 +118,11 @@ pub struct PreviewCallbacks {
     pub on_toggle_top_pin: ToggleTopPinAction,
     pub on_pin_to_screen: Rc<dyn Fn(ClipItemId)>,
     pub on_jump_to_timeline: ClipWindowAction,
-    pub on_edit_alias: WindowAction,
+    pub on_more: AppAction,
     pub on_edit_group: WindowAction,
-    pub on_edit_content: WindowAction,
     pub on_restore_original: ClipWindowAction,
     pub on_open_external_editor: Rc<dyn Fn(ClipItemId)>,
     pub on_toggle_text_clean: AppAction,
-    pub on_delete: SaveImageAction,
     pub on_toggle_reveal_sensitive: AppAction,
 }
 
@@ -415,27 +413,10 @@ pub fn render_preview_card(
 ) -> AnyElement {
     let ui_scale = props.ui_scale;
     let custom_bottom_dock = props.custom_bottom_dock.take();
-    let radius = px(spx(ui_scale, LayoutSpec::RIGHT_SURFACE_RADIUS));
-    let surface = div()
-        .relative()
-        .size_full()
-        .rounded(radius)
-        .bg(crate::shared_ui::content_surface(palette, props.vibrancy))
-        .overflow_hidden()
+    let surface = crate::shared_ui::history_pane_surface(palette, props.vibrancy, ui_scale)
+        .debug_selector(|| "history-preview-surface".to_owned())
         .flex()
-        .flex_col()
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .rounded(radius)
-                .border_1()
-                .border_color(if palette.is_dark {
-                    palette.text_primary.opacity(0.085)
-                } else {
-                    palette.divider_subtle.opacity(0.62)
-                }),
-        );
+        .flex_col();
     let Some(item) = props.item else {
         let (title_text, hint_text) =
             resolve_preview_idle_copy(props.has_items, props.dual_click_previews);
@@ -545,21 +526,43 @@ pub fn render_preview_card(
     let bottom_actions = custom_bottom_dock
         .unwrap_or_else(|| render_clean_action_bar(item, prep, &props, palette, callbacks));
     surface
-        .py(px(spx(ui_scale, 12.0)))
-        .px(px(spx(ui_scale, 14.0)))
-        .gap(px(spx(ui_scale, 10.0)))
-        .child(top_meta)
-        .when_some(semantic_strip, |el, strip| el.child(strip))
+        .child(
+            div()
+                .w_full()
+                .min_h(px(spx(ui_scale, crate::FILTER_HEIGHT)))
+                .flex_shrink_0()
+                .px(px(spx(ui_scale, 12.0)))
+                .py(px(spx(ui_scale, 5.0)))
+                .border_b_1()
+                .border_color(crate::shared_ui::card_header_hairline(palette))
+                .flex()
+                .items_center()
+                .child(top_meta),
+        )
         .child(
             div()
                 .flex_1()
                 .w_full()
                 .min_w_0()
                 .min_h_0()
+                .py(px(spx(ui_scale, 10.0)))
+                .px(px(spx(ui_scale, 14.0)))
+                .flex()
+                .flex_col()
+                .gap(px(spx(ui_scale, 10.0)))
                 .overflow_hidden()
-                .child(main_body),
+                .when_some(semantic_strip, |el, strip| el.child(strip))
+                .child(
+                    div()
+                        .flex_1()
+                        .w_full()
+                        .min_w_0()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(main_body),
+                )
+                .child(bottom_actions),
         )
-        .child(bottom_actions)
         .into_any_element()
 }
 
